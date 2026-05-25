@@ -26,21 +26,43 @@ export default function ModelSelector() {
   const currentModel = provider?.model || "";
 
   // Build a flat list of enabled models from all enabled providers,
-  // filtered by the search query.
+  // filtered by the search query. Always include the currently active
+  // provider/model from runtime as a fallback, so the user can still see
+  // what they're using even if /api/providers is stale or filtered it out.
   const flatModels = useMemo<FlatModel[]>(() => {
-    if (!providers) return [];
     const result: FlatModel[] = [];
-    for (const [provName, info] of Object.entries(providers.providers)) {
-      if (info.enabled === false || !info.hasKey) continue;
-      for (const m of info.models ?? []) {
-        if (m.enabled === false) continue;
-        const q = search.toLowerCase().trim();
-        if (q && !m.id.toLowerCase().includes(q) && !provName.toLowerCase().includes(q)) continue;
-        result.push({ provName, modelId: m.id, source: info.source });
+    const seen = new Set<string>();
+    const q = search.toLowerCase().trim();
+    const matchesQuery = (modelId: string, provName: string) =>
+      !q || modelId.toLowerCase().includes(q) || provName.toLowerCase().includes(q);
+
+    if (providers) {
+      for (const [provName, info] of Object.entries(providers.providers)) {
+        if (info.enabled === false || !info.hasKey) continue;
+        for (const m of info.models ?? []) {
+          if (m.enabled === false) continue;
+          if (!matchesQuery(m.id, provName)) continue;
+          const key = `${provName}::${m.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          result.push({ provName, modelId: m.id, source: info.source });
+        }
+      }
+    }
+
+    if (currentName && currentModel) {
+      const key = `${currentName}::${currentModel}`;
+      if (!seen.has(key) && matchesQuery(currentModel, currentName)) {
+        const infoSource = providers?.providers[currentName]?.source;
+        result.unshift({
+          provName: currentName,
+          modelId: currentModel,
+          source: infoSource ?? "personal",
+        });
       }
     }
     return result;
-  }, [providers, search]);
+  }, [providers, search, currentName, currentModel]);
 
   // Reset selection when filter changes.
   useEffect(() => {

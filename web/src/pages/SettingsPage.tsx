@@ -370,7 +370,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   const [testError, setTestError] = useState<Record<string, string>>({})
 
   useEffect(() => {
-    if (!disk) { setDraft(null); return }
+    if (!disk) { setDraft({ default: "", providers: {} }); return }
     const next: ProvidersDraft = { default: "", providers: {} }
     for (const [name, val] of Object.entries(disk.providers)) {
       if (name === "default") {
@@ -505,7 +505,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       if (!d) return d
       if (d.providers[n]) return d
       return { ...d, providers: { ...d.providers, [n]: {
-        models: [], baseUrl: "", maxContextTokens: "", enabled: false,
+        models: [], baseUrl: "", maxContextTokens: "", enabled: true,
         apiKeyNewValue: "", apiKeyStored: false,
       } } }
     })
@@ -551,7 +551,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
     onChanged()
   }
 
-  if (!draft) return <div className="text-[12px] text-gray-400 italic">no providers yet</div>
+  if (!draft) return null
 
   return (
     <div className="flex flex-col gap-3">
@@ -810,7 +810,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                       models: p.models.map((id) => ({ id, enabled: true })),
                       baseUrl: p.baseUrl,
                       maxContextTokens: "",
-                      enabled: false,
+                      enabled: true,
                       apiKeyNewValue: "",
                       apiKeyStored: false,
                     },
