@@ -36,6 +36,9 @@ import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
+// `navigator.clipboard.writeText` requires a secure context (HTTPS / localhost);
+// on plain HTTP origins it's undefined. `copy-to-clipboard` handles the fallback.
+import copyToClipboard from "copy-to-clipboard"
 
 const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors disabled:bg-gray-50 disabled:text-gray-400"
 const inputClassSm = "w-full px-2 py-1 border border-gray-300 rounded text-[11px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors"
@@ -1012,10 +1015,10 @@ function GatewayTokensSection() {
 
   const handleCopy = () => {
     if (!newToken) return
-    navigator.clipboard.writeText(newToken).then(() => {
+    if (copyToClipboard(newToken)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 2000)
-    })
+    }
   }
 
   return (
