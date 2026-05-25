@@ -33,7 +33,7 @@ import { existsSync } from "node:fs"
 import { homedir } from "node:os"
 import { join } from "node:path"
 import { promisify } from "node:util"
-import { mkdir } from "node:fs/promises"
+import { mkdir, readFile } from "node:fs/promises"
 import {
   loopWorkdir,
   loopClaudeDir,
@@ -158,6 +158,48 @@ export const V_CONTEXT_REPOS = "/loopat/context/repos"
 export const V_CONTEXT_CHAT = "/loopat/context/chat"
 
 export type SandboxExtraEnv = Record<string, string>
+
+/**
+ * Best-effort parse of a `.gitconfig` file's `[user]` section. Returns the
+ * `name = ...` and `email = ...` values when both are present; otherwise
+ * returns null so callers can skip the env injection.
+ *
+ * Why a hand-rolled parser: full INI handling is overkill for this single
+ * use, and shelling out to `git config --file` adds a subprocess to every
+ * sandbox spawn. The format we care about (`[user]` + flat `key = value`
+ * lines) is trivially line-based.
+ */
+async function readUserGitIdentity(personalRoot: string): Promise<{ name: string; email: string } | null> {
+  const path = join(personalRoot, ".gitconfig")
+  let raw: string
+  try {
+    raw = await readFile(path, "utf8")
+  } catch {
+    return null
+  }
+  let inUserSection = false
+  let name: string | null = null
+  let email: string | null = null
+  for (const line of raw.split(/\r?\n/)) {
+    const trimmed = line.trim()
+    if (!trimmed || trimmed.startsWith("#") || trimmed.startsWith(";")) continue
+    const sectionMatch = trimmed.match(/^\[([^\]]+)\]/)
+    if (sectionMatch) {
+      inUserSection = sectionMatch[1].trim().toLowerCase() === "user"
+      continue
+    }
+    if (!inUserSection) continue
+    const kv = trimmed.match(/^([\w.-]+)\s*=\s*(.*?)\s*$/)
+    if (!kv) continue
+    const key = kv[1].toLowerCase()
+    // git tolerates surrounding quotes — strip just in case.
+    const value = kv[2].replace(/^["']|["']$/g, "")
+    if (key === "name") name = value
+    else if (key === "email") email = value
+  }
+  if (!name || !email) return null
+  return { name, email }
+}
 
 /**
  * Build bwrap argv list. Caller appends `[, "--", cmd, ...args]` and spawns.
@@ -378,6 +420,24 @@ export async function buildBwrapArgs(
     for (const [k, v] of Object.entries(miseEnv as Record<string, string>)) {
       args.push("--setenv", k, v)
     }
+  }
+
+  // Pin git author/committer to the active driver's identity. Reads the
+  // user's host-side `.gitconfig` (which is the source of truth they edit
+  // and `~/.gitconfig`-mount in their sandbox). Env vars take precedence
+  // over both `~/.gitconfig` and any per-repo `.git/config`, so this closes
+  // the spoofing hole where a checked-in repo had a stranger's `[user]`
+  // section in its local config (a recurring foot-gun on shared dev boxes).
+  // Best-effort: if the user hasn't filled in their .gitconfig, no injection
+  // happens and existing behavior is unchanged.
+  const gitIdentity = await readUserGitIdentity(personalDir(createdBy))
+  if (gitIdentity) {
+    args.push(
+      "--setenv", "GIT_AUTHOR_NAME", gitIdentity.name,
+      "--setenv", "GIT_AUTHOR_EMAIL", gitIdentity.email,
+      "--setenv", "GIT_COMMITTER_NAME", gitIdentity.name,
+      "--setenv", "GIT_COMMITTER_EMAIL", gitIdentity.email,
+    )
   }
 
   for (const [k, v] of Object.entries(extraSetenv)) {
