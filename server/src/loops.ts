@@ -132,6 +132,10 @@ export type LoopMeta = {
      * driver of this loop. Don't ship a UI that lets non-admins flip it.
      */
     mount_all_loops?: boolean
+    /** Session-scoped goal set via /goal. Displayed in UI and injected into the system prompt. */
+    goal?: string
+    goalSetAt?: string
+    goalStatus?: "active" | "completed"
   }
   /**
    * Archive = "hide + read-only". Hidden from default list, all writes
@@ -167,6 +171,19 @@ export type LoopMeta = {
     convId: string
     messageCount: number
     snapshotAt: string
+  }
+  /**
+   * Last metadata received from the external runtime gateway. Written by
+   * `recordExternalMeta` on each turn so the UI / admin can see which
+   * external platform and user this loop serves. Only present on loops
+   * created via the gateway SSE API.
+   */
+  lastExternalMeta?: {
+    source: string | null
+    userId: string | null
+    metadata: Record<string, unknown> | null
+    traceId: string | null
+    at: string
   }
 }
 

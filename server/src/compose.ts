@@ -25,6 +25,7 @@ import { dirname, isAbsolute, join, resolve as resolvePath } from "node:path"
 import { parse as tomlParse, stringify as tomlStringify } from "smol-toml"
 import {
   loopClaudeDir,
+  loopComposedAgentsDir,
   personalAgentsDir,
   personalClaudeDir,
   personalClaudeMdPath,
@@ -40,6 +41,47 @@ async function readJson<T = unknown>(path: string): Promise<T | null> {
     return JSON.parse(await readFile(path, "utf8")) as T
   } catch {
     return null
+  }
+}
+
+/**
+ * Fill `mergedSettings.mcpServers` with defaults from each enabled plugin's
+ * own `settings.json` mcpServers. Plugins are the lowest-priority source:
+ * a plugin's server is only added if no higher tier (team/profile/personal)
+ * already defines a server with the same name.
+ *
+ * Plugins shipping `.mcp.json` are NOT read here — loopat treats `.mcp.json`
+ * as deprecated; plugin authors should put mcpServers in `settings.json`.
+ */
+async function fillPluginMcpDefaults(mergedSettings: Record<string, any>): Promise<void> {
+  const enabled = Object.entries(
+    (mergedSettings.enabledPlugins ?? {}) as Record<string, boolean>,
+  )
+    .filter(([_, v]) => v)
+    .map(([k]) => k)
+  if (enabled.length === 0) return
+
+  const { lookupPluginInstallPath } = await import("./plugin-installer")
+  const existing = { ...((mergedSettings.mcpServers ?? {}) as Record<string, any>) }
+  const merged: Record<string, any> = { ...existing }
+
+  for (const spec of enabled) {
+    const pluginDir = await lookupPluginInstallPath(spec)
+    if (!pluginDir) continue
+    const ps = await readJson<{ mcpServers?: Record<string, any> }>(
+      join(pluginDir, "settings.json"),
+    )
+    const pluginServers = ps?.mcpServers
+    if (!pluginServers) continue
+    for (const [name, srv] of Object.entries(pluginServers)) {
+      if (merged[name] === undefined) {
+        merged[name] = srv
+      }
+    }
+  }
+
+  if (Object.keys(merged).length > 0) {
+    mergedSettings.mcpServers = merged
   }
 }
 
@@ -280,6 +322,13 @@ export async function composeFromPlan(loopId: string, plan: LoopPlan): Promise<C
     const obj = await readJson<Record<string, any>>(r.settings)
     if (obj) mergedSettings = mergeSettings(mergedSettings, obj, r.settings)
   }
+
+  // 1.5 Fill `mcpServers` defaults from enabled plugins (those plugins' own
+  // settings.json mcpServers — never `.mcp.json`, which loopat doesn't read).
+  // Plugins are the lowest priority: their entries only fill keys not
+  // already defined by team / profile / personal merge above.
+  await fillPluginMcpDefaults(mergedSettings)
+
   const settingsPath = join(dst, "settings.json")
   // Inject loopat-managed fields that downstream code expects.
   mergedSettings.autoMemoryEnabled = mergedSettings.autoMemoryEnabled ?? true
@@ -423,4 +472,89 @@ export async function composeFromPlan(loopId: string, plan: LoopPlan): Promise<C
  */
 export async function writeLoopSettings(_loopId: string): Promise<void> {
   // no-op
+}
+
+/**
+ * Metadata for a single sub-agent, parsed from its `.md` frontmatter. Shared
+ * shape between the `@`-mention dropdown (web/AgentMention) and the system
+ * prompt's @-mention block (system-prompt.ts).
+ */
+export interface AgentMeta {
+  /** Agent identifier — what CC's Agent tool wants in `subagent_type`. */
+  name: string
+  /** Short human description. May be empty if the file has none. */
+  description: string
+  /** Optional accent color from frontmatter (e.g. "blue"). UI hint only. */
+  color?: string
+}
+
+/**
+ * Pull `name` / `description` / `color` out of a CC-style agent `.md`
+ * frontmatter block. Minimal hand-rolled parser — frontmatter is small,
+ * single-line `key: value` pairs (with optional surrounding quotes). Block
+ * scalars / multi-line values are not supported (every agent we've seen uses
+ * single-line values; description can be long but stays on one line).
+ */
+function parseAgentFrontmatter(
+  text: string,
+): { name?: string; description?: string; color?: string } {
+  if (!text.startsWith("---")) return {}
+  const after = text.slice(4)
+  const endRel = after.search(/\n---\s*(\n|$)/)
+  if (endRel < 0) return {}
+  const body = after.slice(0, endRel)
+  const out: { name?: string; description?: string; color?: string } = {}
+  for (const raw of body.split("\n")) {
+    const m = raw.match(/^([a-zA-Z_][a-zA-Z0-9_-]*)\s*:\s*(.*?)\s*$/)
+    if (!m) continue
+    const key = m[1]
+    let val = m[2]
+    if (
+      (val.startsWith('"') && val.endsWith('"')) ||
+      (val.startsWith("'") && val.endsWith("'"))
+    ) {
+      val = val.slice(1, -1)
+    }
+    if (key === "name" || key === "description" || key === "color") {
+      out[key] = val
+    }
+  }
+  return out
+}
+
+/**
+ * Enumerate sub-agents composed into a loop's `.claude/agents/`. Returns `[]`
+ * if the dir doesn't exist or has no `.md` files. Filename (sans `.md`) is the
+ * fallback name when frontmatter has none. Broken symlinks / unreadable files
+ * are skipped.
+ */
+export async function listLoopAgents(loopId: string): Promise<AgentMeta[]> {
+  const dir = loopComposedAgentsDir(loopId)
+  if (!existsSync(dir)) return []
+  let entries: string[]
+  try {
+    entries = await readdir(dir)
+  } catch {
+    return []
+  }
+  const out: AgentMeta[] = []
+  for (const name of entries) {
+    if (!name.endsWith(".md") || name.startsWith(".")) continue
+    let text = ""
+    try {
+      text = await readFile(join(dir, name), "utf8")
+    } catch {
+      continue
+    }
+    const fm = parseAgentFrontmatter(text)
+    out.push({
+      name: fm.name ?? name.replace(/\.md$/, ""),
+      description: fm.description ?? "",
+      ...(fm.color ? { color: fm.color } : {}),
+    })
+  }
+  // Stable alpha order so the system-prompt block reads cleanly without
+  // depending on the client sort.
+  out.sort((a, b) => a.name.localeCompare(b.name))
+  return out
 }
