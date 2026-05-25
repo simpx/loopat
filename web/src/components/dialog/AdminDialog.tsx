@@ -412,7 +412,7 @@ export function WorkspacePanel() {
     setDraft((d) => {
       if (!d) return d
       return { ...d, providers: { ...d.providers, [n]: {
-        models: [], baseUrl: "", apiKey: "", keyDirty: false, hasKey: false, enabled: false,
+        models: [], baseUrl: "", apiKey: "", keyDirty: false, hasKey: false, enabled: true,
       } } }
     })
     setNewName("")
@@ -721,7 +721,7 @@ export function WorkspacePanel() {
                       apiKey: "",
                       keyDirty: false,
                       hasKey: false,
-                      enabled: false,
+                      enabled: true,
                     } satisfies WorkspaceDraft["providers"][string],
                   },
                 }

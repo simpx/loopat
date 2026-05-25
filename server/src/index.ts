@@ -204,7 +204,9 @@ app.get("/api/providers", requireAuth, async (c) => {
       }
     }
     active = pCfg.default || Object.keys(pCfg.providers)[0] || active
-  } catch {}
+  } catch (e: any) {
+    console.warn(`[loopat] /api/providers: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
+  }
   return c.json({ providers, default: active })
 })
 
