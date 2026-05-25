@@ -9,6 +9,10 @@ import {
   type PersonalStatus,
 } from "@/api"
 import { ArrowUp, ArrowDown, AlertTriangle, Check, X } from "lucide-react"
+// `navigator.clipboard.writeText` requires a secure context (HTTPS / localhost);
+// on plain HTTP origins it's undefined and direct calls fail silently. The
+// `copy-to-clipboard` package handles the cross-context fallback for us.
+import copyToClipboard from "copy-to-clipboard"
 
 /**
  * Personal-repo deploy-key flow, rendered as a settings panel.
@@ -60,22 +64,20 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
       .finally(() => setLoading(false))
   }, [])
 
-  const copyPub = async () => {
+  const copyPub = () => {
     if (!status?.publicKey) return
-    try {
-      await navigator.clipboard.writeText(status.publicKey)
+    if (copyToClipboard(status.publicKey)) {
       setCopiedPub(true)
       setTimeout(() => setCopiedPub(false), 1500)
-    } catch {}
+    }
   }
 
-  const copyBackup = async () => {
+  const copyBackup = () => {
     if (!backupKey) return
-    try {
-      await navigator.clipboard.writeText(backupKey)
+    if (copyToClipboard(backupKey)) {
       setBackupCopied(true)
       setTimeout(() => setBackupCopied(false), 1500)
-    } catch {}
+    }
   }
 
   const submit = async () => {
@@ -580,13 +582,12 @@ function ExportKeyFlow({ onDone }: { onDone: () => void }) {
     }
   }
 
-  const copy = async () => {
+  const copy = () => {
     if (!cryptKey) return
-    try {
-      await navigator.clipboard.writeText(cryptKey)
+    if (copyToClipboard(cryptKey)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    } catch {}
+    }
   }
 
   if (cryptKey) {
