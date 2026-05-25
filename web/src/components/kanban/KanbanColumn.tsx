@@ -143,7 +143,7 @@ export function KanbanColumn({
             <div className="px-4 py-3 space-y-3">
               <label className="flex flex-col gap-1"><span className="text-[10px] text-gray-400 uppercase tracking-wider">Title</span>
                 <input type="text" value={colTitle} onChange={(e) => setColTitle(e.target.value)} autoFocus
-                  onKeyDown={(e) => { if (e.key === "Enter") handleRename() }}
+                  onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) handleRename() }}
                   className="w-full text-[13px] border border-gray-300 rounded px-2 py-1.5 outline-none focus:border-gray-500" />
               </label>
               <label className="flex flex-col gap-1"><span className="text-[10px] text-gray-400 uppercase tracking-wider">Color</span>
