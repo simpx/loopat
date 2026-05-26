@@ -102,6 +102,9 @@ export type RegisterResult = {
   /** True iff user supplied a personalRepo AND publicKey was generated. The
    *  UI should walk them through the deploy-key + import step. */
   needsImport?: boolean
+  /** True iff the user opted into managed provisioning and the worker has
+   *  been enqueued. UI should poll /api/personal/status for ready/failed. */
+  managedQueued?: boolean
   error?: string
 }
 
@@ -109,6 +112,7 @@ export async function register(input: {
   username: string
   password: string
   personalRepo?: string
+  provisionManaged?: boolean
 }): Promise<RegisterResult> {
   const r = await apiFetch("/api/auth/register", {
     method: "POST",
@@ -122,7 +126,17 @@ export async function register(input: {
     publicKey: j.publicKey,
     personalRepo: j.personalRepo ?? null,
     needsImport: !!j.needsImport,
+    managedQueued: !!j.managedQueued,
   }
+}
+
+/** Public pre-auth probe: does the workspace have a configured git provider
+ *  the register form can offer as "loopat creates a repo for me"? Returns
+ *  the kind so the toggle can be labeled. */
+export async function getManagedRepoAvailability(): Promise<{ available: boolean; kind?: "antcode" | "github" }> {
+  const r = await apiFetch("/api/auth/managed-available")
+  if (!r.ok) return { available: false }
+  return (await r.json()) as { available: boolean; kind?: "antcode" | "github" }
 }
 
 // ── personal repo bootstrap ──

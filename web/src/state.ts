@@ -38,12 +38,13 @@ export type WorkspaceState = {
   currentUser: User | null
   authLoading: boolean
   login: (username: string, password: string) => Promise<{ error?: string }>
-  register: (input: { username: string; password: string; personalRepo?: string }) => Promise<{
+  register: (input: { username: string; password: string; personalRepo?: string; provisionManaged?: boolean }) => Promise<{
     error?: string
     user?: User
     publicKey?: string | null
     personalRepo?: string | null
     needsImport?: boolean
+    managedQueued?: boolean
   }>
   logout: () => Promise<void>
 }
@@ -145,7 +146,7 @@ export function useWorkspaceState(): WorkspaceState {
   }, [])
 
   const register = useCallback(
-    async (input: { username: string; password: string; personalRepo?: string }) => {
+    async (input: { username: string; password: string; personalRepo?: string; provisionManaged?: boolean }) => {
       const r = await apiRegister(input)
       // Only seed currentUser when registration actually established a session.
       // Pending accounts (everyone except the very first user) must wait for
@@ -157,6 +158,7 @@ export function useWorkspaceState(): WorkspaceState {
         publicKey: r.publicKey,
         personalRepo: r.personalRepo,
         needsImport: r.needsImport,
+        managedQueued: r.managedQueued,
       }
     },
     [],

@@ -6,6 +6,7 @@ import {
   importPersonal,
   pullPersonalVault,
   pushPersonalVault,
+  retryManagedRepo,
   type PersonalStatus,
 } from "@/api"
 import { ArrowUp, ArrowDown, AlertTriangle, Check, X } from "lucide-react"
@@ -171,6 +172,36 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
           Done
         </button>
       </div>
+    )
+  }
+
+  // Managed provisioning still in flight (or failed). Take precedence over
+  // the manual deploy-key panel so the user doesn't get a confusing mix of
+  // "paste your deploy key" while a worker is creating one for them.
+  const managed = status.managedRepo
+  if (managed && managed.state !== "none" && managed.state !== "ready") {
+    return (
+      <ManagedStatePanel
+        managed={managed}
+        onChange={async () => {
+          const fresh = await getPersonalStatus()
+          setStatus(fresh)
+        }}
+      />
+    )
+  }
+  if (managed?.state === "ready" && !status.imported) {
+    // Managed provisioning is done but the import (clone + git-crypt) hasn't
+    // run yet. Same UX as failed: surface a single-click finish.
+    return (
+      <ManagedReadyPanel
+        repoUrl={managed.url ?? status.personalRepo ?? ""}
+        onDone={async () => {
+          const fresh = await getPersonalStatus()
+          setStatus(fresh)
+        }}
+        setBackupKey={setBackupKey}
+      />
     )
   }
 
@@ -883,6 +914,146 @@ function DeleteVaultFlow({
           Cancel
         </button>
       </div>
+    </div>
+  )
+}
+
+/**
+ * Live view of an in-flight or failed managed provisioning job. Polls
+ * /api/personal/status every 2s while state ∈ {queued, provisioning}; on
+ * state=ready/failed it calls onChange so the parent re-renders into the
+ * post-provisioning UI. Failure surfaces the worker's error message + a
+ * retry button.
+ */
+function ManagedStatePanel({
+  managed,
+  onChange,
+}: {
+  managed: NonNullable<PersonalStatus["managedRepo"]>
+  onChange: () => Promise<void>
+}) {
+  const [retrying, setRetrying] = useState(false)
+  useEffect(() => {
+    if (managed.state !== "queued" && managed.state !== "provisioning") return
+    let alive = true
+    const tick = async () => {
+      await onChange()
+      if (alive) setTimeout(tick, 2000)
+    }
+    const id = setTimeout(tick, 2000)
+    return () => {
+      alive = false
+      clearTimeout(id)
+    }
+  }, [managed.state, onChange])
+
+  if (managed.state === "failed") {
+    const retry = async () => {
+      if (retrying) return
+      setRetrying(true)
+      try {
+        await retryManagedRepo()
+        await onChange()
+      } finally {
+        setRetrying(false)
+      }
+    }
+    return (
+      <div className="flex flex-col gap-3">
+        <div className="text-sm font-semibold text-gray-900">Managed repo provisioning failed</div>
+        <div className="text-xs text-red-700 bg-red-50 border border-red-200 rounded p-2.5 leading-relaxed">
+          <div className="font-mono text-[10.5px] break-all">{managed.error ?? "unknown error"}</div>
+          <div className="mt-1 text-red-600">Attempt {managed.attempt}.</div>
+        </div>
+        <button
+          type="button"
+          onClick={retry}
+          disabled={retrying}
+          className="self-end px-3 h-8 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
+        >
+          {retrying ? "retrying…" : "Retry"}
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="text-sm font-semibold text-gray-900">Setting up your personal repo</div>
+      <div className="text-xs text-gray-600 leading-relaxed">
+        Loopat is creating an empty repo on the workspace's git provider,
+        wiring the deploy key, and bootstrapping git-crypt.
+      </div>
+      <div className="text-xs text-gray-700 bg-gray-50 border border-gray-200 rounded p-2.5 flex items-center gap-2">
+        <span className="inline-block w-1.5 h-1.5 rounded-full bg-gray-400 animate-pulse" />
+        <span>
+          {managed.state === "queued"
+            ? "Queued — worker will pick this up shortly…"
+            : "Provisioning on the git provider…"}
+        </span>
+      </div>
+    </div>
+  )
+}
+
+/**
+ * Managed provisioning succeeded but the import (clone + git-crypt init)
+ * never ran — usually because the user closed the wait panel during register.
+ * One-click finish; reuses importPersonal() with no args since personalRepo
+ * is already set on the user record server-side.
+ */
+function ManagedReadyPanel({
+  repoUrl,
+  onDone,
+  setBackupKey,
+}: {
+  repoUrl: string
+  onDone: () => Promise<void>
+  setBackupKey: (key: string | null) => void
+}) {
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const finish = async () => {
+    if (busy) return
+    setError(null)
+    setBusy(true)
+    try {
+      const r = await importPersonal()
+      if (!r.ok) {
+        setError(r.error ?? "import failed")
+        return
+      }
+      if (r.autoInitialized && r.cryptKey) {
+        setBackupKey(r.cryptKey)
+        return
+      }
+      await onDone()
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <div className="flex flex-col gap-3">
+      <div className="text-sm font-semibold text-gray-900">Finish managed repo setup</div>
+      <div className="text-xs text-gray-600 leading-relaxed">
+        Your repo{" "}
+        <code className="text-[11px] bg-gray-100 px-1 py-0.5 rounded break-all">{repoUrl}</code>{" "}
+        is ready and the deploy key is wired. One more click clones it and
+        runs <code className="bg-gray-100 px-1 rounded">git-crypt init</code>.
+      </div>
+      {error && (
+        <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded px-2 py-1.5">
+          {error}
+        </div>
+      )}
+      <button
+        type="button"
+        onClick={finish}
+        disabled={busy}
+        className="self-end px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
+      >
+        {busy ? "initializing…" : "Finish setup"}
+      </button>
     </div>
   )
 }

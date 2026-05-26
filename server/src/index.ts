@@ -53,7 +53,7 @@ import {
 } from "./paths"
 import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
 import { getGitProvider } from "./git-providers"
-import { recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
+import { enqueueProvision, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard } from "./kanban"
 import { printBootstrapBanner } from "./bootstrap"
 import {
@@ -259,15 +259,34 @@ app.post("/api/providers/test", requireAuth, async (c) => {
 })
 
 // ── auth (public) ──
+
+// Tiny pre-auth probe so the register form can decide whether to offer the
+// "let loopat create my repo" option. We leak only kind (antcode|github) so
+// the UI can label the toggle — nothing else about the workspace's provider
+// is visible without admin auth.
+app.get("/api/auth/managed-available", async (c) => {
+  const cfg = await loadConfig()
+  const gp = cfg.gitProvider
+  if (!gp || !gp.token) return c.json({ available: false })
+  return c.json({ available: true, kind: gp.kind })
+})
+
 app.post("/api/auth/register", async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : ""
   const password = typeof body.password === "string" ? body.password : ""
-  const personalRepo = typeof body.personalRepo === "string" && body.personalRepo.trim()
+  const provisionManaged = body.provisionManaged === true
+  const personalRepo = !provisionManaged && typeof body.personalRepo === "string" && body.personalRepo.trim()
     ? body.personalRepo.trim()
     : undefined
   if (!isValidUsername(username)) return c.json({ error: "invalid username" }, 400)
   if (!password) return c.json({ error: "password required" }, 400)
+  if (provisionManaged) {
+    const cfg = await loadConfig()
+    if (!cfg.gitProvider || !cfg.gitProvider.token) {
+      return c.json({ error: "managed repo unavailable — workspace gitProvider not configured" }, 400)
+    }
+  }
   try {
     const user = await createUser({ id: username, password, personalRepo })
     // Scaffold personal/<user>/ (empty git init + memory stub) and generate a
@@ -281,11 +300,19 @@ app.post("/api/auth/register", async (c) => {
       const token = createSession(user.id)
       setSessionCookie(c, token)
     }
+    // Fire-and-forget managed provisioning. Worker is async; UI polls
+    // /api/personal/status for state transitions (queued → ready/failed).
+    // We only enqueue for active accounts — pending users can't log in to
+    // see the result anyway, and the admin-activation flow will pick it up.
+    if (provisionManaged && user.status === "active") {
+      await enqueueProvision(user.id)
+    }
     return c.json({
       user: { id: user.id, role: user.role, status: user.status },
       publicKey,
       personalRepo: user.personalRepo ?? null,
-      needsImport: user.status === "active" && !!user.personalRepo && !!publicKey,
+      needsImport: user.status === "active" && !provisionManaged && !!user.personalRepo && !!publicKey,
+      managedQueued: provisionManaged && user.status === "active",
     })
   } catch (e: any) {
     return c.json({ error: e?.message ?? "register failed" }, 400)
