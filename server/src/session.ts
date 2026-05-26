@@ -1145,13 +1145,6 @@ class LoopSession {
     }
   }
 
-<<<<<<< HEAD
-  private async _pushUserMessage(
-    text: string,
-    permissionMode?: SdkPermissionMode,
-    images?: ImageInput[],
-  ) {
-=======
   /** Push a synthetic message through the broadcast pipeline. Used by the
    *  v1 API to dispatch control events (choice_resolved / interrupted) to
    *  all active SSE listeners without polluting persisted history. */
@@ -1169,8 +1162,11 @@ class LoopSession {
     return this.pendingQuestions.has(toolUseId)
   }
 
-  private async _pushUserMessage(text: string, permissionMode?: SdkPermissionMode) {
->>>>>>> upstream/main
+  private async _pushUserMessage(
+    text: string,
+    permissionMode?: SdkPermissionMode,
+    images?: ImageInput[],
+  ) {
     if (permissionMode && permissionMode !== this.currentPermissionMode) {
       this.currentPermissionMode = permissionMode
       patchLoopMeta(this.id, { config: { permission_mode: permissionMode } }).catch(() => {})

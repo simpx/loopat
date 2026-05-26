@@ -825,20 +825,17 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       setTurnStartedAt(now)
       try { sessionStorage.setItem(TURN_START_KEY, String(now)) } catch {}
     }
-<<<<<<< HEAD
-    const sendUser = (payloadText: string) => {
+    const sendUserWS = (payloadText: string) => {
       const payload: Record<string, unknown> = {
         type: "user",
         text: payloadText,
         permissionMode: permissionModeRef.current,
       }
       if (images && images.length > 0) payload.images = images
-      ws.send(JSON.stringify(payload))
+      ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(payload))
     }
-    // /goal: same frontend-side safeguard as in onNew.
-=======
 
-    // v1: POST /loops/{id}/messages. files attachments still go via WS until
+    // v1: POST /loops/{id}/messages. image attachments still go via WS until
     // v1 supports them (rare path: user pastes a screenshot or similar).
     const postV1 = (content: string) => {
       fetch(`/api/v1/loops/loop_${loopId}/messages`, {
@@ -846,13 +843,10 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
         headers: { "content-type": "application/json" },
         credentials: "include",
         body: JSON.stringify({ content, permission_mode: permissionModeRef.current }),
-        // Don't consume the SSE response body — the parallel /events listener
-        // (or WS) already delivers all SDK messages from this turn.
       }).catch(() => {})
     }
 
     // /goal: goal management stays on WS (operator-only feature).
->>>>>>> upstream/main
     const goalMatch = text.match(/^\/goal\s+(.+)/)
     const bareGoal = text.match(/^\/goal$/)
     if (goalMatch) {
@@ -865,28 +859,19 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
         ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: null }))
         return
       }
-<<<<<<< HEAD
-      ws.send(JSON.stringify({ type: "set_goal", goal: arg }))
-      sendUser(`My goal is: ${arg}`)
-=======
       ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: arg }))
-      if (files?.length) {
-        ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "user", text: `My goal is: ${arg}`, files, permissionMode: permissionModeRef.current }))
+      if (images && images.length > 0) {
+        sendUserWS(`My goal is: ${arg}`)
       } else {
         postV1(`My goal is: ${arg}`)
       }
->>>>>>> upstream/main
     } else if (bareGoal) {
       ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: null }))
-    } else if (files?.length) {
-      // Files attachment: still WS (v1 doesn't support file blocks yet).
-      ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "user", text, files, permissionMode: permissionModeRef.current }))
+    } else if (images && images.length > 0) {
+      // Images attachment: still WS (v1 doesn't support image blocks yet).
+      sendUserWS(text)
     } else {
-<<<<<<< HEAD
-      sendUser(text)
-=======
       postV1(text)
->>>>>>> upstream/main
     }
   }, [running, TURN_START_KEY, loopId])
 
