@@ -355,7 +355,9 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
     } else if (action === "delete") {
       const msg = isSecretFile(vault, node.path)
         ? `Delete encrypted credential "${node.name}"? This cannot be undone.`
-        : `Delete "${node.name}"?`
+        : isSecretsFolder(vault, node.path)
+          ? `Delete folder "${node.name}"? Only works if the folder is empty.`
+          : `Delete "${node.name}"?`
       if (!confirm(msg)) return
       vaultDeleteFile(vault, node.path).then((r) => {
         if (r.ok) {
@@ -372,12 +374,14 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
     if (node.type === "dir") {
       if (isSecretsFolder(vault, node.path)) {
         // Encrypted dir (vaults container, vault root, or any dir inside one):
-        // allow building out the credential tree but no Delete — wiping a
-        // whole vault subtree from here would orphan config.json references
-        // and silently break loops/profiles bound to it.
+        // building out the credential tree is fine; Delete only succeeds when
+        // the dir is empty (server uses rmdir, not rm -rf) — that way users
+        // can clean up empty leftovers without nuking a whole credential
+        // bundle that's still wired into config.json.
         return [
           { label: "New file", icon: <FilePlus size={12} />, action: "new-file" },
           { label: "New folder", icon: <FolderPlus size={12} />, action: "new-folder" },
+          { label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true },
         ]
       }
       return [
