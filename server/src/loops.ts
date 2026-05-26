@@ -576,7 +576,7 @@ async function autoInitGitCrypt(
 
   // Local-only commit author so this doesn't depend on global git config
   try {
-    await execFileP("git", ["-C", repoDir, "config", "user.email", "loopat@local"])
+    await execFileP("git", ["-C", repoDir, "config", "user.email", "loopat@alibaba-inc.com"])
     await execFileP("git", ["-C", repoDir, "config", "user.name", "loopat"])
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
@@ -807,7 +807,7 @@ export async function syncPersonalToRemote(
   // Author must be set for the commit step. Set locally so we don't rely
   // on the host's global git config.
   try {
-    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@local"])
+    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@alibaba-inc.com"])
     await execFileP("git", ["-C", dir, "config", "user.name", "loopat"])
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
@@ -986,7 +986,7 @@ export async function pushPersonalToRemote(
 
   // Author must be set
   try {
-    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@local"])
+    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@alibaba-inc.com"])
     await execFileP("git", ["-C", dir, "config", "user.name", "loopat"])
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
