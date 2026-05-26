@@ -1212,6 +1212,63 @@ export async function updateWorkspaceSettings(patch: {
   return r.ok
 }
 
+// ── git provider (admin) ──
+
+export type GitProviderKind = "antcode" | "github"
+
+/** Wire shape from GET — token is never sent down; `hasToken` is the only
+ *  signal. PUT accepts a `token` field with these semantics:
+ *    - non-empty string → replace token
+ *    - empty string     → keep existing token (so the UI can save other
+ *                         fields without re-typing the token) */
+export type GitProviderSettings = {
+  kind: GitProviderKind
+  apiBase: string
+  groupPath: string
+  repoNameTemplate: string
+  deployKeyTitle: string
+  sshHost: string
+  sshUser: string
+  knownHostsEntry?: string
+  hasToken: boolean
+}
+
+export async function getGitProvider(): Promise<GitProviderSettings | null> {
+  const r = await apiFetch("/api/admin/git-provider")
+  if (!r.ok) return null
+  const j = await r.json() as { provider: GitProviderSettings | null }
+  return j.provider
+}
+
+export async function saveGitProvider(p: Omit<GitProviderSettings, "hasToken"> & { token: string }): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch("/api/admin/git-provider", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ provider: p }),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `save failed (${r.status})` }
+  return { ok: true }
+}
+
+export async function testGitProviderConnection(): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch("/api/admin/git-provider/test", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (j.ok === true) return { ok: true }
+  return { ok: false, error: j.error ?? `test failed (${r.status})` }
+}
+
+export async function keyscanGitHost(host: string): Promise<{ ok: true; entry: string } | { ok: false; error: string }> {
+  const r = await apiFetch("/api/admin/git-provider/keyscan", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ host }),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (j.ok === true && typeof j.entry === "string") return { ok: true, entry: j.entry }
+  return { ok: false, error: j.error ?? `keyscan failed (${r.status})` }
+}
+
 export type DailyUsage = Record<string, Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens?: number; cacheCreationInputTokens?: number }>>
 
 export async function getDailyTokenUsage(): Promise<DailyUsage> {

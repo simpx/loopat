@@ -51,7 +51,8 @@ import {
   workspaceRepoDir,
   workspaceReposDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, type ProviderConfig, type ModelEntry } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
+import { getGitProvider } from "./git-providers"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard } from "./kanban"
 import { printBootstrapBanner } from "./bootstrap"
 import {
@@ -882,6 +883,89 @@ app.put("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
     return c.json({ ok: true })
   } catch (e: any) {
     return c.json({ error: e?.message ?? "save failed" }, 500)
+  }
+})
+
+// ── Admin: workspace-wide git provider for managed personal repos ──
+// Token storage follows the Workspace AI Providers pattern: token never leaves
+// the host; GET returns `hasToken:bool` only; PUT with an empty token field
+// preserves whatever was saved before (so the admin can edit other fields
+// without re-pasting the secret).
+
+app.get("/api/admin/git-provider", requireAuth, requireAdmin, async (c) => {
+  const cfg = await loadConfig()
+  const p = cfg.gitProvider
+  if (!p) return c.json({ provider: null })
+  const { token, ...safe } = p
+  return c.json({ provider: { ...safe, hasToken: !!token } })
+})
+
+app.put("/api/admin/git-provider", requireAuth, requireAdmin, async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  const kind = body.kind === "github" ? "github" : "antcode"
+  const required = ["apiBase", "groupPath", "repoNameTemplate", "deployKeyTitle", "sshHost", "sshUser"] as const
+  for (const f of required) {
+    if (typeof body[f] !== "string" || !body[f].trim()) {
+      return c.json({ ok: false, error: `${f} is required` }, 400)
+    }
+  }
+  const next: GitProviderConfig = {
+    kind,
+    apiBase: body.apiBase.trim(),
+    groupPath: body.groupPath.trim(),
+    token: typeof body.token === "string" ? body.token : "",
+    repoNameTemplate: body.repoNameTemplate.trim(),
+    deployKeyTitle: body.deployKeyTitle.trim(),
+    sshHost: body.sshHost.trim(),
+    sshUser: body.sshUser.trim(),
+    knownHostsEntry: typeof body.knownHostsEntry === "string" && body.knownHostsEntry.trim()
+      ? body.knownHostsEntry.trim()
+      : undefined,
+  }
+  try {
+    await saveWorkspaceConfig({ gitProvider: next })
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ ok: false, error: e?.message ?? "save failed" }, 500)
+  }
+})
+
+// Smoke-test the saved gitProvider config: hit the provider's API with the
+// stored token to confirm auth + group visibility. Used by the admin panel's
+// "Test Connection" button before relying on the config in registration.
+app.post("/api/admin/git-provider/test", requireAuth, requireAdmin, async (c) => {
+  const cfg = await loadConfig()
+  if (!cfg.gitProvider) return c.json({ ok: false, error: "no provider configured" }, 400)
+  if (!cfg.gitProvider.token) return c.json({ ok: false, error: "no token configured (save token first)" }, 400)
+  try {
+    const r = await getGitProvider(cfg.gitProvider).testConnection()
+    return c.json(r)
+  } catch (e: any) {
+    return c.json({ ok: false, error: e?.message ?? "test failed" })
+  }
+})
+
+// Run ssh-keyscan against a host on the server and return its output so the
+// admin doesn't have to copy-paste from a terminal. Host is validated against
+// a tight character class — execFile avoids shell parsing, but we still
+// reject anything outside hostname syntax to be safe.
+app.post("/api/admin/git-provider/keyscan", requireAuth, requireAdmin, async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  const host = typeof body.host === "string" ? body.host.trim() : ""
+  if (!host) return c.json({ ok: false, error: "host required" }, 400)
+  if (!/^[a-zA-Z0-9.\-]{1,253}$/.test(host)) {
+    return c.json({ ok: false, error: "invalid host (letters, digits, dot, hyphen only)" }, 400)
+  }
+  try {
+    const { execFile } = await import("node:child_process")
+    const { promisify } = await import("node:util")
+    const run = promisify(execFile)
+    const { stdout } = await run("ssh-keyscan", ["-T", "10", "-t", "rsa,ed25519,ecdsa", host], { timeout: 15_000 })
+    const entry = stdout.trim()
+    if (!entry) return c.json({ ok: false, error: "ssh-keyscan returned no keys (host unreachable or non-ssh)" })
+    return c.json({ ok: true, entry })
+  } catch (e: any) {
+    return c.json({ ok: false, error: `ssh-keyscan failed: ${e?.message ?? e}` })
   }
 })
 
