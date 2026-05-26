@@ -7,6 +7,7 @@
  */
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { getDefaultProfiles, getLoopStats, listProfiles, listRepos, listVaults, type LoopStats, type ProfileEntry, type RepoEntry } from "../../api"
+import { RepoSelect } from "./RepoSelect"
 
 export function NewLoopDialog({
   onClose,
@@ -114,19 +115,7 @@ export function NewLoopDialog({
         <div className="text-base font-semibold text-gray-900 mb-4">New loop</div>
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogField label="Repo" hint="Sets the workdir. Optional — leave (none) for an empty workdir.">
-            <select
-              value={repo}
-              onChange={(e) => setRepo(e.target.value)}
-              className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500 bg-white"
-            >
-              <option value="">(none — empty workdir)</option>
-              {repos.map((r) => (
-                <option key={r.name} value={r.name}>
-                  {r.name}
-                  {r.remote ? ` · ${r.remote}` : ""}
-                </option>
-              ))}
-            </select>
+            <RepoSelect value={repo} onChange={setRepo} repos={repos} />
             {repos.length === 0 && (
               <div className="text-[11px] text-gray-400 mt-1">
                 No repos registered. Run `git clone` into context/repos/&lt;name&gt;/.
