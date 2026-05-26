@@ -321,10 +321,6 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
     if (e.key !== "ArrowUp" && e.key !== "ArrowDown") {
       suppressSlashRef.current = false;
     }
-<<<<<<< HEAD
-    // Send / enqueue on Enter — covers both pending images (which need our
-    // own handler) and plain text. ComposerPrimitive.Send still works for
-    // mouse clicks on the text-only path.
     if (e.key === "Enter" && !e.shiftKey) {
       const hasPending = pendingImagesRef.current.length > 0;
       if (isRunning || hasPending) {
@@ -332,12 +328,6 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
         handleSend();
         return;
       }
-=======
-    if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.shiftKey && isRunning) {
-      e.preventDefault();
-      handleEnqueue();
-      return;
->>>>>>> upstream/main
     }
     if (e.key === "ArrowUp" && !e.shiftKey && !e.altKey && !e.metaKey && !e.ctrlKey) {
       if (history.length === 0) return;
