@@ -127,17 +127,36 @@ export async function register(input: {
 
 // ── personal repo bootstrap ──
 
+export type ManagedRepoState = "none" | "queued" | "provisioning" | "ready" | "failed"
+
+export type ManagedRepoInfo = {
+  state: ManagedRepoState
+  url?: string
+  error?: string
+  deployKeyId?: string
+  attempt: number
+  updatedAt: string
+}
+
 export type PersonalStatus = {
   userId: string
   personalRepo: string | null
   publicKey: string | null
   imported: boolean
+  managedRepo: ManagedRepoInfo | null
 }
 
 export async function getPersonalStatus(): Promise<PersonalStatus | null> {
   const r = await apiFetch("/api/personal/status")
   if (!r.ok) return null
   return (await r.json()) as PersonalStatus
+}
+
+export async function retryManagedRepo(): Promise<{ ok: true } | { ok: false; error: string }> {
+  const r = await apiFetch("/api/personal/managed/retry", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (j?.ok === true) return { ok: true }
+  return { ok: false, error: j?.error ?? `retry failed (${r.status})` }
 }
 
 export async function exportPersonalCryptKey(

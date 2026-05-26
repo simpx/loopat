@@ -53,6 +53,7 @@ import {
 } from "./paths"
 import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
 import { getGitProvider } from "./git-providers"
+import { recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard } from "./kanban"
 import { printBootstrapBanner } from "./bootstrap"
 import {
@@ -1198,7 +1199,19 @@ app.get("/api/personal/status", requireAuth, async (c) => {
     personalRepo: user.personalRepo ?? null,
     publicKey,
     imported,
+    managedRepo: user.managedRepo ?? null,
   })
+})
+
+// Retry a failed managed-repo provision. Caller is the user themselves (they
+// own the lifecycle of their own personal repo). Admin can also kick this
+// from the user-management UI via /api/admin/users/:id/managed/retry, which
+// reuses the same enqueue path.
+app.post("/api/personal/managed/retry", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const r = await requestRetry(userId)
+  if (!r.ok) return c.json({ ok: false, error: r.error }, 409)
+  return c.json({ ok: true })
 })
 
 // Export the user's git-crypt key (base64). Behind a fresh password check
@@ -3046,6 +3059,11 @@ const server = Bun.serve({
   hostname,
   fetch: app.fetch,
   websocket,
+  idleTimeout: 30,
 })
+
+// Re-enqueue managed-repo provisioning jobs that were mid-flight when the
+// previous process exited. Fire-and-forget — failure is logged inside.
+void recoverManagedRepoOnStartup()
 
 export { server }
