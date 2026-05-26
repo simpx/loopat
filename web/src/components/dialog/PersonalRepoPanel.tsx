@@ -147,6 +147,16 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
           Keychain). To later restore on a new host, paste this same value into the
           Recovery field on the new host's Personal repo settings.
         </div>
+        <div className="text-[11px] text-gray-500 leading-relaxed bg-gray-50 border border-gray-200 rounded p-2">
+          <b>Sharing the vault across loopat accounts:</b> when this personal repo is
+          bound to additional loopat users — typically public or bot accounts that
+          share a common pool of secrets (e.g. multiple team support bots sharing the
+          same LLM API keys and internal credentials) — each of those accounts needs
+          this recovery key on import to decrypt or write anything under{" "}
+          <code className="text-[11px] bg-white px-1 rounded">.loopat/vaults/</code>.
+          The deploy/SSH key alone only grants git access; it does not decrypt the
+          vault.
+        </div>
         <label className="flex items-center gap-2 text-xs text-gray-700">
           <input
             type="checkbox"
@@ -189,17 +199,35 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
   return (
     <div className="flex flex-col gap-3">
       <div className="text-xs text-gray-600 leading-relaxed">
-        Two steps:
-        <ol className="list-decimal pl-5 mt-1 space-y-0.5 text-gray-600">
+        Three steps:
+        <ol className="list-decimal pl-5 mt-1 space-y-1 text-gray-600">
           <li>
-            Create a <b>fresh, empty</b> private GitHub repo (no README, no
+            Create a <b>fresh, empty</b> private repo (no README, no{" "}
             <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code>).
           </li>
           <li>
-            Paste the public key below into that repo's{" "}
-            <i>Settings → Deploy keys → Add deploy key</i>, check{" "}
-            <b>Allow write access</b>, then put the repo URL here and Continue.
+            Add the public key below to that repo:
+            <ul className="list-disc pl-5 mt-1 space-y-1 text-gray-500">
+              <li>
+                <b className="text-gray-600">GitHub</b> — Settings → Deploy keys → Add deploy key, tick{" "}
+                <b>Allow write access</b>.
+              </li>
+              <li>
+                <b className="text-gray-600">code.alibaba-inc.com (internal)</b> — add it as an SSH key at{" "}
+                <a
+                  href="https://code.alibaba-inc.com/profile/keys"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-gray-700 underline hover:text-gray-900"
+                >
+                  code.alibaba-inc.com/profile/keys
+                </a>
+                . Aone's repo-level deploy keys are read-only, so loopat must use an
+                account-level SSH key to push.
+              </li>
+            </ul>
           </li>
+          <li>Put the repo URL here and Continue.</li>
         </ol>
         <div className="mt-2 text-[11px] text-gray-500">
           Loopat will run <code className="bg-gray-100 px-1 rounded">git-crypt init</code>{" "}
