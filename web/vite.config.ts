@@ -30,7 +30,7 @@ export default defineConfig({
   server: {
     host: process.env.HOST ?? "localhost",
     port: 5173,
-    allowedHosts: [".ngrok-free.app"],
+    allowedHosts: [".ngrok-free.app", ".alibaba-inc.com"],
     proxy: {
       "/api": { target: `http://${process.env.HOST ?? "localhost"}:${process.env.PORT ?? 7787}` },
       "/ws": {
