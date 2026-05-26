@@ -18,21 +18,22 @@ import {
   savePersonalDisk,
   writeVaultEnv,
   testProviderConnection,
-  listGatewayTokens,
-  createGatewayToken,
-  revokeGatewayToken,
+  listApiTokens,
+  createApiToken,
+  revokeApiToken,
   type PersonalConfigDisk,
   type ProviderDisk,
   type RefExistsMap,
   type ModelEntry,
-  type GatewayTokenEntry,
+  type ApiTokenEntry,
 } from "../api"
 import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel"
 import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel } from "../components/dialog/AdminDialog"
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
+import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
-import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy } from "lucide-react"
+import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
@@ -50,15 +51,16 @@ function providerEnvVarName(providerName: string): string {
   return `${sanitized || "PROVIDER"}_API_KEY`
 }
 
-type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "token-usage" | "gateway-tokens" | "admin-users" | "admin-workspace" | "admin-serve"
+type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "admin-users" | "admin-workspace" | "admin-serve"
 
 const TABS: { id: TabId; label: string; gated: boolean; description: string; icon: typeof User }[] = [
   { id: "personal-repo", label: "Personal Repo",          gated: false, description: "Your private repo carrying credentials + dotfiles.", icon: User },
   { id: "providers",     label: "AI Providers",           gated: true,  description: "Models, base URLs, API keys. Pick a default.",     icon: Cpu },
   { id: "shell",         label: "Terminal Shell",         gated: true,  description: "PTY shell binary used in loop terminals.",         icon: Terminal },
   { id: "claude-config", label: "Claude Config",          gated: true,  description: "Compose your .claude/ tiers — plugins, MCP servers, settings per tier.", icon: Layers },
+  { id: "mise-config",   label: "Mise Config",            gated: true,  description: "Configure mise toolchain tools per tier — mise.toml for each tier.", icon: Wrench },
   { id: "token-usage",   label: "Token Usage",            gated: false, description: "Token consumption across models, loops, and time.",icon: BarChart3 },
-  { id: "gateway-tokens",label: "Gateway Tokens",         gated: false, description: "API tokens for external platforms (DingTalk, Slack, etc.) to call loopat under your identity.", icon: KeyRound },
+  { id: "api-tokens",     label: "API Tokens",            gated: false, description: "Bearer tokens for external programs to drive your loops via the Loop API. See API docs below.", icon: KeyRound },
   { id: "admin-users",    label: "Users",                 gated: false, description: "Manage workspace members — activate, promote, remove.", icon: Users },
   { id: "admin-workspace",label: "Workspace AI Providers", gated: false, description: "Shared workspace provider configuration.", icon: Globe },
   { id: "admin-serve",    label: "Share Artifact Serve",   gated: false, description: "Public share domain and HTTPS settings.",   icon: Share2 },
@@ -305,11 +307,14 @@ export function SettingsPage() {
                   {active === "claude-config" && (
                     <ClaudeConfigPanel disabled={isGatedAndLocked} />
                   )}
+                  {active === "mise-config" && (
+                    <MiseConfigPanel disabled={isGatedAndLocked} />
+                  )}
                   {active === "token-usage" && (
                     <TokenUsagePage />
                   )}
-                  {active === "gateway-tokens" && (
-                    <GatewayTokensSection />
+                  {active === "api-tokens" && (
+                    <ApiTokensSection />
                   )}
                   {active === "admin-users" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><UsersPanel currentUserId={ws.currentUser?.id ?? ""} /></div>
@@ -976,8 +981,8 @@ function ShellSection({ disk, onChanged, disabled }: {
 // Gateway Tokens
 // ────────────────────────────────────────────────────────────────────────────
 
-function GatewayTokensSection() {
-  const [tokens, setTokens] = useState<GatewayTokenEntry[]>([])
+function ApiTokensSection() {
+  const [tokens, setTokens] = useState<ApiTokenEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [label, setLabel] = useState("")
   const [creating, setCreating] = useState(false)
@@ -987,7 +992,7 @@ function GatewayTokensSection() {
 
   const refresh = useCallback(async () => {
     setLoading(true)
-    const list = await listGatewayTokens()
+    const list = await listApiTokens()
     setTokens(list)
     setLoading(false)
   }, [])
@@ -997,7 +1002,7 @@ function GatewayTokensSection() {
   const handleCreate = async () => {
     if (creating) return
     setCreating(true)
-    const result = await createGatewayToken(label.trim() || "default")
+    const result = await createApiToken(label.trim() || "default")
     setCreating(false)
     if (result) {
       setNewToken(result.token)
@@ -1007,8 +1012,8 @@ function GatewayTokensSection() {
     }
   }
 
-  const handleRevoke = async (tokenHint: string) => {
-    await revokeGatewayToken(tokenHint)
+  const handleRevoke = async (tokenId: string) => {
+    await revokeApiToken(tokenId)
     setDeleteConfirm(null)
     refresh()
   }
@@ -1053,12 +1058,30 @@ function GatewayTokensSection() {
         </div>
       )}
 
+      {/* docs link */}
+      <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 flex items-center justify-between">
+        <div>
+          <h3 className="text-[13px] font-medium text-gray-900">Loop API documentation</h3>
+          <p className="text-[11px] text-gray-500 mt-0.5">
+            Interactive reference for the endpoints these tokens authenticate against.
+          </p>
+        </div>
+        <a
+          href="/api/v1/docs"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="shrink-0 inline-flex items-center gap-1.5 h-8 px-3 rounded text-[12px] border border-gray-300 hover:bg-gray-50 text-gray-700"
+        >
+          Open docs →
+        </a>
+      </div>
+
       {/* token list */}
       <div className="rounded-lg border border-gray-200 bg-white">
         <div className="px-4 py-3 border-b border-gray-100">
           <h3 className="text-[13px] font-medium text-gray-900">Your tokens</h3>
           <p className="text-[11px] text-gray-500 mt-0.5">
-            External platforms use these tokens to call loopat under your identity — your providers, API keys, and vault.
+            External programs use these tokens to call loopat under your identity — your providers, API keys, and vault.
           </p>
         </div>
 
@@ -1066,7 +1089,7 @@ function GatewayTokensSection() {
           <div className="px-4 py-8 text-center text-[12px] text-gray-400 italic">loading…</div>
         ) : tokens.length === 0 ? (
           <div className="px-4 py-8 text-center text-[12px] text-gray-400">
-            No gateway tokens yet. Create one below.
+            No API tokens yet. Create one below.
           </div>
         ) : (
           <table className="w-full text-[13px]">
@@ -1080,16 +1103,16 @@ function GatewayTokensSection() {
             </thead>
             <tbody>
               {tokens.map((t) => (
-                <tr key={t.tokenHint} className="border-b border-gray-50 hover:bg-gray-50">
+                <tr key={t.tokenId} className="border-b border-gray-50 hover:bg-gray-50">
                   <td className="px-4 py-2.5 text-gray-900">{t.label}</td>
-                  <td className="px-4 py-2.5 font-mono text-[12px] text-gray-500">{t.tokenHint}</td>
+                  <td className="px-4 py-2.5 font-mono text-[12px] text-gray-500">{t.tokenId}</td>
                   <td className="px-4 py-2.5 text-gray-500 text-[12px]">{new Date(t.createdAt).toLocaleDateString()}</td>
                   <td className="px-4 py-2.5">
-                    {deleteConfirm === t.tokenHint ? (
+                    {deleteConfirm === t.tokenId ? (
                       <div className="flex items-center gap-1">
                         <button
                           type="button"
-                          onClick={() => handleRevoke(t.tokenHint)}
+                          onClick={() => handleRevoke(t.tokenId)}
                           className="text-[11px] text-red-600 hover:text-red-800 font-medium"
                         >
                           confirm
@@ -1105,7 +1128,7 @@ function GatewayTokensSection() {
                     ) : (
                       <button
                         type="button"
-                        onClick={() => setDeleteConfirm(t.tokenHint)}
+                        onClick={() => setDeleteConfirm(t.tokenId)}
                         className="w-7 h-7 flex items-center justify-center rounded text-gray-400 hover:text-red-600 hover:bg-red-50"
                         title="revoke token"
                       >
