@@ -37,6 +37,7 @@ export default defineConfig({
         target: `ws://${process.env.HOST ?? "localhost"}:${process.env.PORT ?? 7787}`,
         ws: true,
       },
+      "/__deploy": { target: `http://${process.env.HOST ?? "localhost"}:9001` },
     },
   },
 })
