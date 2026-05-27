@@ -11,7 +11,7 @@ import { Panel, Group, Separator } from "react-resizable-panels"
 import ChatInterface from "@/components/chat/ChatInterface"
 import { useWorkspace } from "../ctx"
 import { useLoopRuntime, LoopRuntimeProvider } from "../useLoopRuntime"
-import { getContext, distillLoop, listProfiles, type ContextMount, type LoopMeta, markLoopViewed } from "../api"
+import { getContext, listProfiles, type ContextMount, type LoopMeta, markLoopViewed } from "../api"
 import { SharePage } from "./SharePage"
 import { useIsMobile } from "../lib/useIsMobile"
 import { useLoopStatus } from "../useLoopStatus"
@@ -593,7 +593,7 @@ function LoopHeader({
     if (distilling) return
     setDistilling(true)
     try {
-      const child = await distillLoop(meta.id)
+      const child = await ws.distillLoop(meta.id)
       if (child) navigate(`/loop/${child.id}`)
     } finally {
       setDistilling(false)
