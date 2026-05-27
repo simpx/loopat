@@ -2658,12 +2658,21 @@ app.get(
         },
       }
     }
+    // Read client dimensions from query params so we can resize the PTY
+    // before replaying scrollback — avoids displaying 80×24 content on a
+    // larger terminal, which misplaces the cursor.
+    const qCols = parseInt(c.req.query("cols") || "0")
+    const qRows = parseInt(c.req.query("rows") || "0")
     let attachedTerm: any = null
     return {
       async onOpen(_e, ws) {
         attachedTerm = ws
         try {
-          await attachTerm(id, ws)
+          if (qCols > 0 && qRows > 0) {
+            await attachTerm(id, ws, qCols, qRows)
+          } else {
+            await attachTerm(id, ws)
+          }
         } catch (e: any) {
           attachedTerm = null
           const msg = e?.message ?? String(e)
