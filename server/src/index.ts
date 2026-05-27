@@ -51,7 +51,7 @@ import {
   workspaceRepoDir,
   workspaceReposDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, type ProviderConfig, type ModelEntry } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, parseDefault, type ProviderConfig, type ModelEntry } from "./config"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard } from "./kanban"
 import { printBootstrapBanner } from "./bootstrap"
 import {
@@ -186,7 +186,10 @@ app.get("/api/providers", requireAuth, async (c) => {
       providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "workspace", enabled: hasKey ? p.enabled : false, hasKey }
     }
   }
-  let active = wCfg.default ?? ""
+  // Workspace default — only use if the provider is enabled and has a key.
+  const wDefault = wCfg.default ?? ""
+  const wDefaultProv = wDefault ? wCfg.providers?.[parseDefault(wDefault).providerName] : undefined
+  let active = (wDefaultProv && wDefaultProv.enabled !== false && wDefaultProv.apiKey) ? wDefault : ""
   const userId = c.get("userId") as string
   try {
     const pCfg = await loadPersonalConfig(userId)
@@ -213,7 +216,16 @@ app.get("/api/providers", requireAuth, async (c) => {
         }
       }
     }
-    active = pCfg.default || Object.keys(pCfg.providers)[0] || active
+    // Only use a provider as the active default if it's enabled and has a key.
+    const parsedDefault = pCfg.default ? parseDefault(pCfg.default) : null
+    const defaultEnabled = parsedDefault?.providerName
+      && pCfg.providers[parsedDefault.providerName]?.enabled !== false
+      && pCfg.providers[parsedDefault.providerName]?.apiKey
+    const firstEnabledPersonal = Object.entries(pCfg.providers)
+      .find(([, p]) => p.enabled !== false && p.apiKey)?.[0]
+    active = (defaultEnabled ? pCfg.default : null)
+      || firstEnabledPersonal
+      || active
   } catch (e: any) {
     console.warn(`[loopat] /api/providers: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
   }

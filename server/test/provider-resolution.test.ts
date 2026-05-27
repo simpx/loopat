@@ -156,6 +156,52 @@ describe("pickProvider — explicit candidate with provider/model syntax", () =>
   })
 })
 
+describe("pickProvider — disabled providers skipped", () => {
+  test("disabled default provider is skipped, falls through to next enabled", () => {
+    const disabled = { ...p(), enabled: false }
+    const r = pickProvider(
+      { default: "disabled-prov", providers: { "disabled-prov": disabled, "enabled-prov": p() } },
+      {},
+      [],
+      true,
+    )
+    expect(r?.name).toBe("enabled-prov")
+  })
+
+  test("disabled explicit candidate is skipped", () => {
+    const disabled = { ...p(), enabled: false }
+    const r = pickProvider(
+      { default: "", providers: { candidate: disabled, fallback: p() } },
+      {},
+      ["candidate"],
+      true,
+    )
+    expect(r?.name).toBe("fallback")
+  })
+
+  test("all personal disabled, falls through to workspace", () => {
+    const disabled = { ...p(), enabled: false }
+    const r = pickProvider(
+      { default: "personal-off", providers: { "personal-off": disabled } },
+      { default: "workspace-on", providers: { "workspace-on": p() } },
+      [],
+      true,
+    )
+    expect(r?.name).toBe("workspace-on")
+  })
+
+  test("returns null when all providers are disabled", () => {
+    const disabled = { ...p(), enabled: false }
+    const r = pickProvider(
+      { default: "a", providers: { a: disabled } },
+      { providers: { b: disabled } },
+      [],
+      true,
+    )
+    expect(r).toBeNull()
+  })
+})
+
 describe("pickProvider — dedup", () => {
   test("the same name appearing twice in candidates only resolves once", () => {
     const r = pickProvider(
