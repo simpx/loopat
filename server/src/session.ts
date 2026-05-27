@@ -483,6 +483,11 @@ class LoopSession {
       extraEnv.DISABLE_COMPACT = "1"
       extraEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(contextTokenOverride)
     }
+    // Mise toolchain: baked into the per-loop image at ensureLoopImage
+    // build time. The image's ENV puts /opt/loopat-mise/shims on PATH, so
+    // every process inside the container (SDK + PTY) finds the right
+    // toolchain — no host-side activation needed here.
+    //
     // Ensure the per-loop podman container exists and is running. Idempotent:
     // if the container is already up with the same config-hash, no-op. Both
     // this SDK driver AND the PTY (term.ts) call ensureContainer with the

@@ -2,7 +2,7 @@ import { spawn, type IPty } from "bun-pty"
 import type { WSContext } from "hono/ws"
 import { mkdir, chmod } from "node:fs/promises"
 import { join } from "node:path"
-import { ensureContainer, buildPodmanExecArgs, markActive, markInactive, V_LOOP_WORKDIR } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, markActive, markInactive, V_LOOP_WORKDIR, getLoopWarning } from "./podman"
 import { effectiveDriver, getLoop } from "./loops"
 import { loadPersonalConfig } from "./config"
 
@@ -42,7 +42,9 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
     let innerShell = personalCfg.shell
     if (!innerShell) innerShell = "/bin/bash"
     // `script -qfc "<shell> -i" /dev/null` gives the inner shell a fresh
-    // controlling tty so prompt + job control work cleanly.
+    // controlling tty so prompt + job control work cleanly. PATH (incl.
+    // the mise shims dir) is baked into the per-loop image's ENV, so the
+    // toolchain works in here without host-side activation.
     const innerCmd = `script -qfc "${innerShell} -i" /dev/null`
 
     // Fish (and other interactive shells) want XDG_DATA_HOME / XDG_RUNTIME_DIR
@@ -133,11 +135,21 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
 
 export async function attachTerm(loopId: string, ws: WSContext, initCols = 80, initRows = 24) {
   const t = await getOrSpawn(loopId, initCols, initRows)
-  // Don't replay scrollback — accumulated output from SIGWINCH redraws and
-  // prior connections causes duplicated prompt text. Instead trigger a
-  // fresh screen redraw via ^L (clear-screen in readline). The PTY is
-  // already at the correct size from initCols/initRows.
   t.subscribers.add(ws)
+  // If ensureLoopImage fell back to the base image because the loop's
+  // mise.toml failed to build, surface the reason to the user in-band.
+  // The loop is still usable — the user just doesn't get their toolchain
+  // until they fix mise.toml and restart the loop.
+  const warning = getLoopWarning(loopId)
+  if (warning) {
+    try {
+      ws.send(JSON.stringify({
+        type: "data",
+        data: `\r\n\x1b[33m⚠ ${warning}\x1b[0m\r\n`,
+      }))
+    } catch {}
+  }
+  // Send ^L so the inner shell redraws once the new viewer is attached.
   t.proc.write("\x0c")
 }
 
