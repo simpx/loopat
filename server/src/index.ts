@@ -312,9 +312,6 @@ app.post("/api/auth/login", async (c) => {
   if (!username || !password) return c.json({ error: "username + password required" }, 400)
   const user = await findUser(username)
   if (!user) return c.json({ error: "invalid credentials" }, 401)
-  // Owned (公共账号 / token-only) accounts cannot password-login. Reject with
-  // the same generic message — don't leak the account's existence.
-  if (user.ownerId) return c.json({ error: "invalid credentials" }, 401)
   const ok = await verifyPassword(password, user.salt, user.hash)
   if (!ok) return c.json({ error: "invalid credentials" }, 401)
   if (user.status !== "active") {
@@ -1270,9 +1267,12 @@ app.post("/api/personal/delete", requireAuth, async (c) => {
 })
 
 // Pull from remote. Stashes local changes, fetches, merges, then pops stash.
+// If `force: true` is passed in the body, discards all local changes instead
+// of stashing (for recovering from stash failures).
 app.post("/api/personal/pull", requireAuth, async (c) => {
   const userId = c.get("userId") as string
-  const r = await pullPersonalFromRemote(userId)
+  const body = await c.req.json().catch(() => ({}))
+  const r = await pullPersonalFromRemote(userId, { force: !!body.force })
   if (!r.ok) {
     const status: Record<string, unknown> = { error: r.error }
     if (r.conflicts) status.conflicts = r.conflicts
@@ -2992,11 +2992,28 @@ import "./serve"
 const serveHost = process.env.LOOPAT_SERVE_HOST ?? "127.0.0.1"
 const servePort = process.env.LOOPAT_SERVE_PORT ?? "7788"
 
-// Probe $HOME overlay support up front so the first user-facing spawn
-// doesn't pay for it (and the warning lands in boot logs, not mid-session).
-import { isHomeOverlaySupported } from "./bwrap"
-const overlayOk = await isHomeOverlaySupported()
-console.log(`[loopat] sandbox $HOME overlay: ${overlayOk ? "enabled" : "disabled (tmpfs fallback)"}`)
+// Probe podman availability up front so misconfigured hosts fail loudly on
+// boot rather than mid-session.
+import { probePodman, stopAllWorkspaceContainers } from "./podman"
+const podmanProbe = await probePodman()
+if (podmanProbe.ok) {
+  console.log(`[loopat] sandbox runtime: ${podmanProbe.version}`)
+} else {
+  console.warn(`[loopat] sandbox runtime: NOT AVAILABLE — ${podmanProbe.hint}`)
+  console.warn(`[loopat] chat / terminal will fail until podman is installed.`)
+}
+
+// On graceful shutdown, stop every loopat-managed container so the host
+// isn't left with orphaned sandbox processes after the server dies.
+const stopAllOnExit = async () => {
+  try {
+    await stopAllWorkspaceContainers()
+  } catch (e: any) {
+    console.warn(`[loopat] stop-all on exit failed: ${e?.message ?? e}`)
+  }
+}
+process.on("SIGINT", () => { void stopAllOnExit().finally(() => process.exit(0)) })
+process.on("SIGTERM", () => { void stopAllOnExit().finally(() => process.exit(0)) })
 
 // Plugin caching is delegated to CC itself — admin uses `claude plugin
 // install` inside each sandbox's .claude/ dir. No loopat-side prewarm.

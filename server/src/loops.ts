@@ -883,7 +883,9 @@ export type PersonalPullResult =
 
 export async function pullPersonalFromRemote(
   userId: string,
+  opts?: { force?: boolean },
 ): Promise<PersonalPullResult> {
+  const force = opts?.force ?? false
   const dir = personalDir(userId)
   if (!existsSyncBase(join(dir, ".git"))) {
     return { ok: false, error: "personal/ is not a git repo" }
@@ -913,6 +915,28 @@ export async function pullPersonalFromRemote(
     uncommitted = stdout.split("\n").filter((l) => l.trim().length > 0).length
   } catch {}
 
+  if (force) {
+    // Force pull: discard ALL local state and reset to origin/<branch>.
+    // Runs regardless of uncommitted count — works around broken git state
+    // (stuck merge, corrupted index, hook failures) that normal pull can't fix.
+    try {
+      const silentEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
+      // Abort any in-progress merge (ignore errors — there may not be one)
+      try { await execFileP("git", ["-C", dir, "merge", "--abort"], { env: silentEnv }) } catch {}
+      await execFileP("git", ["-C", dir, "reset", "--hard", "HEAD"], { env: silentEnv })
+      await execFileP("git", ["-C", dir, "clean", "-fd"], { env: silentEnv })
+      await execFileP("git", ["-C", dir, "fetch", "origin"], {
+        env: { ...silentEnv, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+        timeout: 30_000,
+      })
+      await execFileP("git", ["-C", dir, "reset", "--hard", `origin/${branch}`], { env: silentEnv })
+      await execFileP("git", ["-C", dir, "clean", "-fd"], { env: silentEnv })
+      return { ok: true, message: "force pulled — reset to origin/" + branch }
+    } catch (e: any) {
+      return { ok: false, error: `force pull failed: ${e?.stderr ?? e?.message ?? e}`, needsStash: true }
+    }
+  }
+
   if (uncommitted > 0) {
     // Stash changes before pull
     try {
@@ -932,20 +956,25 @@ export async function pullPersonalFromRemote(
     return { ok: false, error: `fetch failed: ${e?.stderr ?? e?.message ?? e}` }
   }
 
-  // Merge
+  // Merge — abort any stuck merge state first (e.g. leftover from a previous
+  // failure, or a git-crypt hook that bailed mid-way).
+  try { await execFileP("git", ["-C", dir, "merge", "--abort"]) } catch {}
+
   try {
-    await execFileP("git", ["-C", dir, "merge", `origin/${branch}`])
+    await execFileP("git", ["-C", dir, "merge", `origin/${branch}`], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    })
   } catch (e: any) {
     const stderr = (e?.stderr ?? "").toString()
+    // Always abort after a failed merge to leave the repo clean
+    try { await execFileP("git", ["-C", dir, "merge", "--abort"]) } catch {}
     if (stderr.includes("CONFLICT")) {
-      // Extract conflicted files
       const conflicts: string[] = []
       const lines = stderr.split("\n")
       for (const line of lines) {
         const match = line.match(/CONFLICT\s*\(.*?\):\s*Merge conflict in\s*(.+)/)
         if (match) conflicts.push(match[1].trim())
       }
-      // Also check git status for conflicts
       try {
         const { stdout } = await execFileP("git", ["-C", dir, "diff", "--name-only", "--diff-filter=U"])
         const statusConflicts = stdout.split("\n").filter((l) => l.trim())
@@ -953,7 +982,7 @@ export async function pullPersonalFromRemote(
       } catch {}
       return { ok: false, error: "merge conflicts", conflicts: [...new Set(conflicts)] }
     }
-    return { ok: false, error: `merge failed: ${stderr || e?.message || e}` }
+    return { ok: false, error: `merge failed: ${stderr || e?.message || e}`, needsStash: true }
   }
 
   // Pop stash if we stashed earlier
