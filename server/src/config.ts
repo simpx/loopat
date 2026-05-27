@@ -45,6 +45,24 @@ export type ModelEntry = {
   maxContextTokens?: number
 }
 
+export type ProviderPreset = {
+  name: string
+  baseUrl: string
+  models: string[]
+}
+
+export type MiseToolPreset = {
+  name: string
+  suggestedVersion: string
+  description?: string
+  backend?: string
+}
+
+export type PresetsData = {
+  providerPresets: ProviderPreset[]
+  miseToolPresets: MiseToolPreset[]
+}
+
 /**
  * On-disk shape of a provider. `apiKey` is a plain string that may contain
  * `${VAR}` references resolved against vault envs at load time. Empty / unset
@@ -126,6 +144,8 @@ export type WorkspaceConfig = {
   serveHttps?: boolean
   /** Custom port to show in share URL (does not affect actual server listen port). */
   serveDisplayPort?: number
+  /** Admin-managed presets for quick-add in provider/mise tool configs. */
+  presets?: PresetsData
 }
 
 /**
@@ -702,15 +722,22 @@ export async function saveWorkspaceConfig(cfg: Partial<WorkspaceConfig>): Promis
   const existing = await loadConfig()
   const merged: WorkspaceConfig = { ...existing }
   if (cfg.providers !== undefined) {
-    merged.providers = merged.providers ?? {}
+    // `cfg.providers` is the AUTHORITATIVE full set (the admin panel always
+    // sends every provider it's keeping). Build a fresh map so providers
+    // omitted here — i.e. removed in the UI — are actually dropped, instead
+    // of surviving via an additive merge (that was the "remove doesn't stick"
+    // bug). For each KEPT provider we still fall back to the existing value
+    // when a field is absent (notably apiKey, only sent when re-entered).
+    const existingProviders = existing.providers ?? {}
+    const nextProviders: Record<string, ProviderConfig> = {}
     for (const [name, p] of Object.entries(cfg.providers)) {
-      const existingProv = merged.providers[name]
+      const existingProv = existingProviders[name]
       const incoming = p as any
       // Normalize to canonical models[] format.
       const models: ModelEntry[] = incoming.models?.length > 0
         ? incoming.models.map((m: any) => ({ id: m.id, ...(m.enabled === false ? { enabled: false } : {}) }))
         : existingProv?.models ?? (incoming.model ? [{ id: incoming.model, enabled: true }] : [])
-      merged.providers[name] = {
+      nextProviders[name] = {
         models,
         baseUrl: incoming.baseUrl ?? existingProv?.baseUrl ?? "",
         ...(incoming.maxContextTokens ? { maxContextTokens: incoming.maxContextTokens } : {}),
@@ -718,6 +745,7 @@ export async function saveWorkspaceConfig(cfg: Partial<WorkspaceConfig>): Promis
         enabled: incoming.enabled !== undefined ? incoming.enabled : (existingProv?.enabled ?? true),
       } as any
     }
+    merged.providers = nextProviders
   }
   if (cfg.default !== undefined) merged.default = cfg.default
   if (cfg.knowledge !== undefined) merged.knowledge = cfg.knowledge
@@ -727,6 +755,7 @@ export async function saveWorkspaceConfig(cfg: Partial<WorkspaceConfig>): Promis
   if (cfg.serveWithPort !== undefined) merged.serveWithPort = cfg.serveWithPort
   if (cfg.serveHttps !== undefined) merged.serveHttps = cfg.serveHttps
   if (cfg.serveDisplayPort !== undefined) merged.serveDisplayPort = cfg.serveDisplayPort
+  if (cfg.presets !== undefined) merged.presets = cfg.presets
   await writeFile(configPath(), JSON.stringify(merged, null, 2) + "\n")
   cachedWorkspace = null
 }

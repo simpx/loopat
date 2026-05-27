@@ -116,6 +116,21 @@ function Shell({ ws }: { ws: WorkspaceState }) {
     })
   }, [shareMode])
 
+  // Cmd/Ctrl+Shift+L opens New Loop dialog. Chrome doesn't bind this combo,
+  // and it doesn't collide with the app's other shortcuts (Cmd/Ctrl+S save,
+  // Cmd/Ctrl+K model picker).
+  useEffect(() => {
+    if (shareMode || !loggedIn) return
+    const onKey = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.shiftKey && (e.key === "L" || e.key === "l")) {
+        e.preventDefault()
+        ws.setNewLoopDialogOpen(true)
+      }
+    }
+    window.addEventListener("keydown", onKey)
+    return () => window.removeEventListener("keydown", onKey)
+  }, [shareMode, loggedIn, ws])
+
   if (shareMode) {
     return (
       <div className="h-full w-full bg-white text-gray-900">
@@ -169,7 +184,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
           type="button"
           onClick={() => ws.setNewLoopDialogOpen(true)}
           className="flex items-center gap-1 md:gap-1.5 px-2 md:px-3 h-8 rounded text-sm bg-gray-900 text-white hover:bg-gray-700"
-          title="create new loop"
+          title="create new loop (⇧⌘L / Ctrl+Shift+L)"
         >
           <span className="text-base leading-none">+</span>
           <span className="hidden md:inline">New Loop</span>
@@ -230,6 +245,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                       try {
                         const m = await ws.createLoop({
                           title: "cross-loop distill",
+                          profiles: ["default"],
                           mountAllLoops: true,
                           knowledgeRw: true,
                         })
@@ -380,7 +396,20 @@ function LoopRedirect() {
   if (ws.loops.length === 0) {
     return <LoopEmpty loggedIn={!!ws.currentUser} onNew={() => ws.setNewLoopDialogOpen(true)} />
   }
-  return <Navigate to={`/loop/${ws.loops[0].id}`} replace />
+  // Prefer the current user's last-opened loop, then their newest loop,
+  // then fall back to the first loop in the list.
+  const lastLoopId = ws.currentUser?.id
+    ? localStorage.getItem(`loopat:lastLoop:${ws.currentUser.id}`)
+    : null
+  const myLoops = ws.currentUser?.id
+    ? ws.loops.filter((l) => l.createdBy === ws.currentUser!.id)
+    : []
+  const preferredId = (lastLoopId && ws.loops.some((l) => l.id === lastLoopId))
+    ? lastLoopId
+    : myLoops.length > 0
+      ? myLoops[0].id
+      : ws.loops[0].id
+  return <Navigate to={`/loop/${preferredId}`} replace />
 }
 
 function LoopEmpty({ loggedIn, onNew }: { loggedIn: boolean; onNew: () => void }) {

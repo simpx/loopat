@@ -132,6 +132,10 @@ export type LoopMeta = {
      * driver of this loop. Don't ship a UI that lets non-admins flip it.
      */
     mount_all_loops?: boolean
+    /** Session-scoped goal set via /goal. Displayed in UI and injected into the system prompt. */
+    goal?: string
+    goalSetAt?: string
+    goalStatus?: "active" | "completed"
   }
   /**
    * Archive = "hide + read-only". Hidden from default list, all writes
@@ -141,6 +145,13 @@ export type LoopMeta = {
    */
   archived?: boolean
   archivedAt?: string
+  /**
+   * Free-form key/value metadata attached by the caller of the v1 Loop API.
+   * Not interpreted by loopat; not exposed to the sandbox. Used by external
+   * integrations (e.g. a bot framework storing "slack_thread: C123:1234").
+   * Capped at 16 KB JSON-serialized.
+   */
+  metadata?: Record<string, unknown>
   /**
     * If true, this loop's chat (and only the chat) is readable by anonymous
     * visitors at `/share/:id`. Everything else (workspace, files, kanban, ...)
@@ -167,6 +178,19 @@ export type LoopMeta = {
     convId: string
     messageCount: number
     snapshotAt: string
+  }
+  /**
+   * Last metadata received from the external runtime gateway. Written by
+   * `recordExternalMeta` on each turn so the UI / admin can see which
+   * external platform and user this loop serves. Only present on loops
+   * created via the gateway SSE API.
+   */
+  lastExternalMeta?: {
+    source: string | null
+    userId: string | null
+    metadata: Record<string, unknown> | null
+    traceId: string | null
+    at: string
   }
 }
 
@@ -552,7 +576,7 @@ async function autoInitGitCrypt(
 
   // Local-only commit author so this doesn't depend on global git config
   try {
-    await execFileP("git", ["-C", repoDir, "config", "user.email", "loopat@local"])
+    await execFileP("git", ["-C", repoDir, "config", "user.email", "loopat@alibaba-inc.com"])
     await execFileP("git", ["-C", repoDir, "config", "user.name", "loopat"])
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
@@ -783,7 +807,7 @@ export async function syncPersonalToRemote(
   // Author must be set for the commit step. Set locally so we don't rely
   // on the host's global git config.
   try {
-    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@local"])
+    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@alibaba-inc.com"])
     await execFileP("git", ["-C", dir, "config", "user.name", "loopat"])
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
@@ -859,7 +883,9 @@ export type PersonalPullResult =
 
 export async function pullPersonalFromRemote(
   userId: string,
+  opts?: { force?: boolean },
 ): Promise<PersonalPullResult> {
+  const force = opts?.force ?? false
   const dir = personalDir(userId)
   if (!existsSyncBase(join(dir, ".git"))) {
     return { ok: false, error: "personal/ is not a git repo" }
@@ -889,6 +915,28 @@ export async function pullPersonalFromRemote(
     uncommitted = stdout.split("\n").filter((l) => l.trim().length > 0).length
   } catch {}
 
+  if (force) {
+    // Force pull: discard ALL local state and reset to origin/<branch>.
+    // Runs regardless of uncommitted count — works around broken git state
+    // (stuck merge, corrupted index, hook failures) that normal pull can't fix.
+    try {
+      const silentEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
+      // Abort any in-progress merge (ignore errors — there may not be one)
+      try { await execFileP("git", ["-C", dir, "merge", "--abort"], { env: silentEnv }) } catch {}
+      await execFileP("git", ["-C", dir, "reset", "--hard", "HEAD"], { env: silentEnv })
+      await execFileP("git", ["-C", dir, "clean", "-fd"], { env: silentEnv })
+      await execFileP("git", ["-C", dir, "fetch", "origin"], {
+        env: { ...silentEnv, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+        timeout: 30_000,
+      })
+      await execFileP("git", ["-C", dir, "reset", "--hard", `origin/${branch}`], { env: silentEnv })
+      await execFileP("git", ["-C", dir, "clean", "-fd"], { env: silentEnv })
+      return { ok: true, message: "force pulled — reset to origin/" + branch }
+    } catch (e: any) {
+      return { ok: false, error: `force pull failed: ${e?.stderr ?? e?.message ?? e}`, needsStash: true }
+    }
+  }
+
   if (uncommitted > 0) {
     // Stash changes before pull
     try {
@@ -908,20 +956,25 @@ export async function pullPersonalFromRemote(
     return { ok: false, error: `fetch failed: ${e?.stderr ?? e?.message ?? e}` }
   }
 
-  // Merge
+  // Merge — abort any stuck merge state first (e.g. leftover from a previous
+  // failure, or a git-crypt hook that bailed mid-way).
+  try { await execFileP("git", ["-C", dir, "merge", "--abort"]) } catch {}
+
   try {
-    await execFileP("git", ["-C", dir, "merge", `origin/${branch}`])
+    await execFileP("git", ["-C", dir, "merge", `origin/${branch}`], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    })
   } catch (e: any) {
     const stderr = (e?.stderr ?? "").toString()
+    // Always abort after a failed merge to leave the repo clean
+    try { await execFileP("git", ["-C", dir, "merge", "--abort"]) } catch {}
     if (stderr.includes("CONFLICT")) {
-      // Extract conflicted files
       const conflicts: string[] = []
       const lines = stderr.split("\n")
       for (const line of lines) {
         const match = line.match(/CONFLICT\s*\(.*?\):\s*Merge conflict in\s*(.+)/)
         if (match) conflicts.push(match[1].trim())
       }
-      // Also check git status for conflicts
       try {
         const { stdout } = await execFileP("git", ["-C", dir, "diff", "--name-only", "--diff-filter=U"])
         const statusConflicts = stdout.split("\n").filter((l) => l.trim())
@@ -929,7 +982,7 @@ export async function pullPersonalFromRemote(
       } catch {}
       return { ok: false, error: "merge conflicts", conflicts: [...new Set(conflicts)] }
     }
-    return { ok: false, error: `merge failed: ${stderr || e?.message || e}` }
+    return { ok: false, error: `merge failed: ${stderr || e?.message || e}`, needsStash: true }
   }
 
   // Pop stash if we stashed earlier
@@ -962,7 +1015,7 @@ export async function pushPersonalToRemote(
 
   // Author must be set
   try {
-    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@local"])
+    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@alibaba-inc.com"])
     await execFileP("git", ["-C", dir, "config", "user.name", "loopat"])
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }

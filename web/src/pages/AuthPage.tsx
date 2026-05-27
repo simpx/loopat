@@ -254,13 +254,27 @@ function ImportPanel({
         Loopat is about to clone{" "}
         <code className="text-[11px] bg-gray-100 px-1 py-0.5 rounded">{stage.personalRepo}</code>{" "}
         and bootstrap it with git-crypt. The repo must be a <b>fresh, empty</b>{" "}
-        private GitHub repo — no README, no <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code>.
-        <ul className="list-disc pl-5 mt-2 space-y-1 text-gray-500">
-          <li>GitHub → your repo → Settings → Deploy keys → Add deploy key</li>
-          <li>Tick <b>Allow write access</b> (loopat will push the encrypted scaffold)</li>
-          <li>Paste the public key below, Save</li>
-          <li>Come back and click Continue</li>
-        </ul>
+        private repo — no README, no <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code>.
+        <div className="mt-2 space-y-2 text-gray-500">
+          <div>
+            <b className="text-gray-600">GitHub</b> — Settings → Deploy keys → Add deploy key, tick{" "}
+            <b>Allow write access</b> (loopat will push the encrypted scaffold).
+          </div>
+          <div>
+            <b className="text-gray-600">code.alibaba-inc.com (internal)</b> — add the public key as an SSH key at{" "}
+            <a
+              href="https://code.alibaba-inc.com/profile/keys"
+              target="_blank"
+              rel="noreferrer"
+              className="text-gray-700 underline hover:text-gray-900"
+            >
+              code.alibaba-inc.com/profile/keys
+            </a>
+            . Aone's repo-level deploy keys are read-only, so loopat must use an
+            account-level SSH key to push.
+          </div>
+          <div>Then paste the public key below and click Continue.</div>
+        </div>
       </div>
       <div className="relative">
         <textarea
@@ -353,6 +367,16 @@ function BackupKeyPanel({
       <div className="text-[11px] text-gray-500 leading-relaxed bg-gray-50 border border-gray-200 rounded p-2">
         <b>Suggested:</b> stash this in your password manager. To restore on a new
         host later, paste this value into the Recovery field on the new host.
+      </div>
+      <div className="text-[11px] text-gray-500 leading-relaxed bg-gray-50 border border-gray-200 rounded p-2">
+        <b>Sharing the vault across loopat accounts:</b> when this personal repo is
+        bound to additional loopat users — typically public or bot accounts that
+        share a common pool of secrets (e.g. multiple team support bots sharing the
+        same LLM API keys and internal credentials) — each of those accounts needs
+        this recovery key on import to decrypt or write anything under{" "}
+        <code className="text-[11px] bg-white px-1 rounded">.loopat/vaults/</code>.
+        The deploy/SSH key alone only grants git access; it does not decrypt the
+        vault.
       </div>
       <label className="flex items-center gap-2 text-xs text-gray-700">
         <input

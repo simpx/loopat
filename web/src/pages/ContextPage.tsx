@@ -25,6 +25,9 @@ import {
   syncStatus,
   syncPull,
   syncPush,
+  getPersonalStatus,
+  pullPersonalVault,
+  pushPersonalVault,
   type VaultEntry,
   type VaultId,
   type RepoEntry,
@@ -32,6 +35,7 @@ import {
   type Backlink,
   type SyncResource,
   type RepoSyncStatus,
+  type PersonalStatus,
 } from "../api"
 import { useEffect, useState, useCallback, useRef, type FormEvent } from "react"
 import { useWorkspace } from "../ctx"
@@ -40,7 +44,7 @@ import { lazy, Suspense } from "react"
 const CodeEditor = lazy(() => import("../components/markdown/CodeEditor").then(m => ({ default: m.CodeEditor })))
 const Markdown = lazy(() => import("../components/markdown/Markdown").then(m => ({ default: m.Markdown })))
 const MilkdownEditor = lazy(() => import("../components/markdown/MilkdownEditor").then(m => ({ default: m.MilkdownEditor })))
-import { PanelLeftClose, PanelLeftOpen, Trash2, File, Eye, FilePlus, FolderPlus, Upload, RefreshCw } from "lucide-react"
+import { PanelLeftClose, PanelLeftOpen, Trash2, File, Eye, FilePlus, FolderPlus, Upload, RefreshCw, Maximize2, Minimize2 } from "lucide-react"
 import { Tree, type TreeNodeData, type TreeContextAction } from "../components/Tree"
 
 type SubId = VaultId
@@ -183,6 +187,74 @@ function SyncWidget({ resource, canPush = true }: { resource: SyncResource; canP
   )
 }
 
+// Sidebar-footer widget for the personal vault. Mirrors SyncWidget's look,
+// but calls /api/personal/{status,pull,push} — the personal vault has its own
+// git-crypt-aware sync flow and isn't exposed under /api/sync/*. Same backend
+// as the Settings → Personal panel, so behavior stays consistent across UIs.
+function PersonalSyncWidget() {
+  const [status, setStatus] = useState<PersonalStatus | null>(null)
+  const [loaded, setLoaded] = useState(false)
+  const [busy, setBusy] = useState<"pull" | "push" | null>(null)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
+
+  useEffect(() => {
+    void getPersonalStatus().then((s) => {
+      setStatus(s)
+      setLoaded(true)
+    })
+  }, [])
+
+  const onPull = async () => {
+    setBusy("pull"); setMsg(null)
+    const r = await pullPersonalVault()
+    setBusy(null)
+    if (r.ok) setMsg({ ok: true, text: r.message ?? "pulled" })
+    else if (r.conflicts?.length) setMsg({ ok: false, text: "conflicts — resolve in Settings" })
+    else setMsg({ ok: false, text: r.error ?? "pull failed" })
+  }
+  const onPush = async () => {
+    setBusy("push"); setMsg(null)
+    const r = await pushPersonalVault()
+    setBusy(null)
+    if (r.ok) setMsg({ ok: true, text: r.message ?? "pushed" })
+    else if (r.needsPull) setMsg({ ok: false, text: "needs pull first" })
+    else setMsg({ ok: false, text: r.error ?? "push failed" })
+  }
+
+  if (!loaded) return null
+  const noRemote = !status?.imported || !status?.personalRepo
+
+  return (
+    <div className="px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1 text-[11px]">
+      {noRemote ? (
+        <span className="text-gray-400">no remote</span>
+      ) : (
+        <div className="flex items-center gap-1">
+          <button
+            onClick={onPull}
+            disabled={busy !== null}
+            className="px-1.5 h-5 rounded border border-gray-200 hover:bg-gray-100 text-gray-700 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {busy === "pull" ? "pulling…" : "pull"}
+          </button>
+          <button
+            onClick={onPush}
+            disabled={busy !== null}
+            className="px-1.5 h-5 rounded border border-gray-200 hover:bg-gray-100 text-gray-700 disabled:opacity-40 disabled:cursor-not-allowed"
+          >
+            {busy === "push" ? "pushing…" : "push"}
+          </button>
+          {msg && (
+            <span className={"truncate flex-1 min-w-0 " + (msg.ok ? "text-emerald-700" : "text-red-600")} title={msg.text}>
+              {msg.text}
+            </span>
+          )}
+        </div>
+      )}
+    </div>
+  )
+}
+
 function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; initialFile?: string; initialEditing?: boolean }) {
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [flat, setFlat] = useState<VaultEntry[]>([])
@@ -201,7 +273,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
     }
   }, [pickedPath, searchParams, setSearchParams])
   const [reloadKey, setReloadKey] = useState(0)
-  const [showNewFile, setShowNewFile] = useState(false)
+  const [showNewFile, setShowNewFile] = useState<{ initialPath: string } | null>(null)
   const [query, setQuery] = useState("")
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const [creating, setCreating] = useState<{ type: "file" | "folder"; path: string } | null>(null)
@@ -245,13 +317,19 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
   const onCreate = async (path: string) => {
     const r = await vaultCreateFile(vault, path)
     if (r.ok) {
-      setShowNewFile(false)
+      setShowNewFile(null)
       setReloadKey((k) => k + 1)
       setPickedPath(path)
     } else {
       alert(`failed: ${r.error}`)
     }
   }
+
+  const handleAddInDir = useCallback((node: TreeNodeData) => {
+    // Pre-fill with `<dir>/` so user only types the filename. Trailing slash
+    // makes the cursor land where the user starts typing.
+    setShowNewFile({ initialPath: node.path ? node.path + "/" : "" })
+  }, [])
 
   const handleCreate = async () => {
     if (!creating || !newName.trim()) { setCreating(null); return }
@@ -275,7 +353,12 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
       setCreating({ type: action === "new-file" ? "file" : "folder", path: node.path })
       setNewName("")
     } else if (action === "delete") {
-      if (!confirm(`Delete "${node.name}"?`)) return
+      const msg = isSecretFile(vault, node.path)
+        ? `Delete encrypted credential "${node.name}"? This cannot be undone.`
+        : isSecretsFolder(vault, node.path)
+          ? `Delete folder "${node.name}"? Only works if the folder is empty.`
+          : `Delete "${node.name}"?`
+      if (!confirm(msg)) return
       vaultDeleteFile(vault, node.path).then((r) => {
         if (r.ok) {
           setPickedPath((p) => p === node.path ? null : p)
@@ -287,9 +370,24 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
     }
   }, [vault])
 
-  const getContextActions = useCallback((node: TreeNodeData): TreeContextAction[] => {
-    if (isSecretsFolder(vault, node.path)) return []
+  const getContextActions = useCallback((node: TreeNodeData, ctx: { children: TreeNodeData[] | null }): TreeContextAction[] => {
     if (node.type === "dir") {
+      if (isSecretsFolder(vault, node.path)) {
+        // Encrypted dir (vaults container, vault root, or any dir inside one):
+        // building out the credential tree is fine; Delete only appears when
+        // we've confirmed the dir is empty (children loaded, length === 0) so
+        // users can't even attempt to wipe a still-wired credential bundle.
+        // Server also uses rmdir as a backstop — but hiding the action keeps
+        // the UI honest about what's possible.
+        const empty = ctx.children !== null && ctx.children.length === 0
+        return [
+          { label: "New file", icon: <FilePlus size={12} />, action: "new-file" },
+          { label: "New folder", icon: <FolderPlus size={12} />, action: "new-folder" },
+          ...(empty
+            ? [{ label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true }]
+            : []),
+        ]
+      }
       return [
         { label: "New file", icon: <FilePlus size={12} />, action: "new-file" },
         { label: "New folder", icon: <FolderPlus size={12} />, action: "new-folder" },
@@ -297,7 +395,11 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
       ]
     }
     if (isSecretFile(vault, node.path)) {
-      return []
+      // Encrypted file: Delete only. No View (would expose redacted placeholder);
+      // edit is reached via the row click → DocView's blind-overwrite path.
+      return [
+        { label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true },
+      ]
     }
     return [
       { label: "View", icon: <Eye size={12} />, action: "view" },
@@ -353,7 +455,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
           className="flex-1 min-w-0 bg-transparent outline-none text-[12px] text-gray-700 placeholder:text-gray-400"
         />
         <button
-          onClick={() => setShowNewFile(true)}
+          onClick={() => setShowNewFile({ initialPath: "" })}
           className="text-gray-500 hover:text-gray-900 px-1.5 rounded hover:bg-gray-100 text-xs"
           title="new file"
         >
@@ -406,6 +508,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
               onAction={handleAction}
               nodeClassName={getNodeClassName}
               reloadKey={reloadKey}
+              onAddInDir={handleAddInDir}
             />
             {tree.length === 0 && (
               <div className="px-3 py-4 text-[12px] text-gray-400 italic">
@@ -421,6 +524,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
       {(vault === "knowledge" || vault === "notes") && (
         <SyncWidget resource={vault} />
       )}
+      {vault === "personal" && <PersonalSyncWidget />}
     </aside>
   )
 
@@ -466,7 +570,14 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
           </div>
         )}
       </main>
-      {showNewFile && <NewFileDialog vault={vault} onClose={() => setShowNewFile(false)} onCreate={onCreate} />}
+      {showNewFile && (
+        <NewFileDialog
+          vault={vault}
+          initialPath={showNewFile.initialPath}
+          onClose={() => setShowNewFile(null)}
+          onCreate={onCreate}
+        />
+      )}
       {creating && (
         <CreateItemDialog
           type={creating.type}
@@ -498,16 +609,16 @@ function SearchIcon() {
 /**
  * Anything under `.loopat/vaults/<vaultName>/...` is secret-bearing.
  *
- * "secrets folder" = the vault root and any directory inside it (gets the
- * amber "encrypted" treatment in the tree).
+ * "secrets folder" = the `.loopat/vaults` container, every vault root, and
+ * every directory inside a vault (gets the amber "encrypted" treatment in
+ * the tree). Including the container itself prevents a tree-menu "Delete"
+ * from nuking every vault at once.
  * "secret file" = any file inside a vault (Context page redacts on read,
  * lets the user overwrite blind on edit).
  */
 function isSecretsFolder(vault: VaultId, path: string): boolean {
   if (vault !== "personal") return false
-  if (!path.startsWith(".loopat/vaults/")) return false
-  const rest = path.slice(".loopat/vaults/".length)
-  return rest.length > 0
+  return path === ".loopat/vaults" || path.startsWith(".loopat/vaults/")
 }
 function isSecretFile(vault: VaultId, path: string): boolean {
   if (vault !== "personal") return false
@@ -539,7 +650,7 @@ function CreateItemDialog({ type, parentPath, value, onChange, onSubmit, onCance
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") onSubmit()
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) onSubmit()
             if (e.key === "Escape") onCancel()
           }}
           placeholder={placeholder}
@@ -581,7 +692,7 @@ function CreateInline({ depth, type, value, onChange, onSubmit, onCancel }: {
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") onSubmit()
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) onSubmit()
           if (e.key === "Escape") onCancel()
         }}
         placeholder={type === "file" ? "filename.md" : "folder-name"}
@@ -626,6 +737,7 @@ function DocView({
   const [lastCommit, setLastCommit] = useState<string | null>(null)
   const [showBacklinks, setShowBacklinks] = useState(false)
   const [milkdown, setMilkdown] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
   // Server flags secret files; the response never carries plaintext, so
   // `original` stays empty and the only way to mutate is to type a new value.
   const [secretFromServer, setSecretFromServer] = useState(false)
@@ -641,6 +753,7 @@ function DocView({
     }
     setMilkdown(false)
     setLastCommit(null)
+    setFullscreen(false)
     setSecretFromServer(false)
     vaultRead(vault, path).then((r) => {
       const c = r?.content ?? ""
@@ -800,12 +913,20 @@ function DocView({
         isSecret ? (
           // edit mode for a secret: single full-width editor starting empty;
           // save sends the typed value as a full replacement.
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col">
+          <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col" : "flex-1 min-h-0 min-w-0 flex flex-col"}>
             <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
               <span className="text-amber-700">🔒</span>
-              <span>new value · saved encrypted (whatever's currently stored will be replaced)</span>
+              <span>new value · saved encrypted</span>
+              <div className="flex-1" />
+              <button
+                onClick={() => setFullscreen(!fullscreen)}
+                className="text-gray-400 hover:text-gray-700 px-1 rounded hover:bg-gray-100"
+                title={fullscreen ? "restore" : "maximize"}
+              >
+                {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </button>
             </div>
-            <div className="flex-1 min-h-0">
+            <div className="flex-1 min-h-0 relative">
               <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}>
                 <CodeEditor path={path} value={draft} onChange={setDraft} />
               </Suspense>
@@ -813,20 +934,28 @@ function DocView({
           </div>
         ) : isMd && !milkdown ? (
           // edit mode for markdown: split source / preview
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col md:flex-row">
+          <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col md:flex-row" : "flex-1 min-h-0 min-w-0 flex flex-col md:flex-row"}>
             <div className="flex-1 min-w-0 min-h-0 border-r border-gray-200 flex flex-col">
               <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
                 <span>source · markdown</span>
                 <button
                   type="button"
                   onClick={() => setMilkdown(true)}
-                  className="ml-auto px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
+                  className="px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
                   title="Switch to WYSIWYG editor"
                 >
                   wysiwyg
                 </button>
+                <div className="flex-1" />
+                <button
+                  onClick={() => setFullscreen(!fullscreen)}
+                  className="text-gray-400 hover:text-gray-700 px-1 rounded hover:bg-gray-100"
+                  title={fullscreen ? "restore" : "maximize"}
+                >
+                  {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+                </button>
               </div>
-              <div className="flex-1 min-h-0">
+              <div className="flex-1 min-h-0 relative">
                 <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}><CodeEditor path={path} value={draft} onChange={setDraft} /></Suspense>
               </div>
             </div>
@@ -843,19 +972,27 @@ function DocView({
           </div>
         ) : isMd ? (
           // edit mode for markdown: WYSIWYG (Milkdown), no preview needed
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col">
+          <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col" : "flex-1 min-h-0 min-w-0 flex flex-col"}>
             <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
               <span>wysiwyg · milkdown</span>
               <button
                 type="button"
                 onClick={() => setMilkdown(false)}
-                className="ml-auto px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
+                className="px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
                 title="Switch to source editor"
               >
                 source
               </button>
+              <div className="flex-1" />
+              <button
+                onClick={() => setFullscreen(!fullscreen)}
+                className="text-gray-400 hover:text-gray-700 px-1 rounded hover:bg-gray-100"
+                title={fullscreen ? "restore" : "maximize"}
+              >
+                {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </button>
             </div>
-            <div className="flex-1 min-h-0">
+            <div className="flex-1 min-h-0 relative">
               <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}>
                 <MilkdownEditor value={draft} onChange={setDraft} />
               </Suspense>
@@ -863,7 +1000,7 @@ function DocView({
           </div>
         ) : (
           // edit mode for non-markdown: full-width editor
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col">
+          <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col" : "flex-1 min-h-0 min-w-0 flex flex-col"}>
             <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
               <span>source · {path.includes(".") ? path.split(".").pop() : "text"}</span>
               {path.endsWith(".json") && (
@@ -877,14 +1014,22 @@ function DocView({
                       alert("Invalid JSON: " + (e?.message ?? "parse error"))
                     }
                   }}
-                  className="ml-auto px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
+                  className="px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
                   title="Format JSON"
                 >
                   format
                 </button>
               )}
+              <div className="flex-1" />
+              <button
+                onClick={() => setFullscreen(!fullscreen)}
+                className="text-gray-400 hover:text-gray-700 px-1 rounded hover:bg-gray-100"
+                title={fullscreen ? "restore" : "maximize"}
+              >
+                {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </button>
             </div>
-            <div className="flex-1 min-h-0">
+            <div className="flex-1 min-h-0 relative">
               <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}><CodeEditor path={path} value={draft} onChange={setDraft} /></Suspense>
             </div>
           </div>
@@ -987,14 +1132,26 @@ function DocView({
 
 function NewFileDialog({
   vault,
+  initialPath = "",
   onClose,
   onCreate,
 }: {
   vault: VaultId
+  initialPath?: string
   onClose: () => void
   onCreate: (path: string) => void
 }) {
-  const [path, setPath] = useState("")
+  const [path, setPath] = useState(initialPath)
+  const inputRef = useRef<HTMLInputElement>(null)
+  // When opened with a pre-filled directory path (e.g. "foo/bar/"), put the
+  // cursor at the end so the user just types the filename.
+  useEffect(() => {
+    const el = inputRef.current
+    if (!el) return
+    el.focus()
+    const len = el.value.length
+    el.setSelectionRange(len, len)
+  }, [])
   return (
     <div className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center" onClick={onClose}>
       <div
@@ -1003,10 +1160,14 @@ function NewFileDialog({
       >
         <div className="text-base font-semibold text-gray-900 mb-3">new file in {vault}/</div>
         <input
-          autoFocus
+          ref={inputRef}
           type="text"
           value={path}
           onChange={(e) => setPath(e.target.value)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" && path.trim()) onCreate(path.trim())
+            if (e.key === "Escape") onClose()
+          }}
           placeholder="loopat/new-doc.md"
           className="w-full px-3 py-2 text-sm border border-gray-300 rounded outline-none focus:border-gray-500 font-mono"
         />

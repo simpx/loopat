@@ -9,6 +9,10 @@ import {
   type PersonalStatus,
 } from "@/api"
 import { ArrowUp, ArrowDown, AlertTriangle, Check, X } from "lucide-react"
+// `navigator.clipboard.writeText` requires a secure context (HTTPS / localhost);
+// on plain HTTP origins it's undefined and direct calls fail silently. The
+// `copy-to-clipboard` package handles the cross-context fallback for us.
+import copyToClipboard from "copy-to-clipboard"
 
 /**
  * Personal-repo deploy-key flow, rendered as a settings panel.
@@ -60,22 +64,20 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
       .finally(() => setLoading(false))
   }, [])
 
-  const copyPub = async () => {
+  const copyPub = () => {
     if (!status?.publicKey) return
-    try {
-      await navigator.clipboard.writeText(status.publicKey)
+    if (copyToClipboard(status.publicKey)) {
       setCopiedPub(true)
       setTimeout(() => setCopiedPub(false), 1500)
-    } catch {}
+    }
   }
 
-  const copyBackup = async () => {
+  const copyBackup = () => {
     if (!backupKey) return
-    try {
-      await navigator.clipboard.writeText(backupKey)
+    if (copyToClipboard(backupKey)) {
       setBackupCopied(true)
       setTimeout(() => setBackupCopied(false), 1500)
-    } catch {}
+    }
   }
 
   const submit = async () => {
@@ -147,6 +149,16 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
           Keychain). To later restore on a new host, paste this same value into the
           Recovery field on the new host's Personal repo settings.
         </div>
+        <div className="text-[11px] text-gray-500 leading-relaxed bg-gray-50 border border-gray-200 rounded p-2">
+          <b>Sharing the vault across loopat accounts:</b> when this personal repo is
+          bound to additional loopat users — typically public or bot accounts that
+          share a common pool of secrets (e.g. multiple team support bots sharing the
+          same LLM API keys and internal credentials) — each of those accounts needs
+          this recovery key on import to decrypt or write anything under{" "}
+          <code className="text-[11px] bg-white px-1 rounded">.loopat/vaults/</code>.
+          The deploy/SSH key alone only grants git access; it does not decrypt the
+          vault.
+        </div>
         <label className="flex items-center gap-2 text-xs text-gray-700">
           <input
             type="checkbox"
@@ -189,17 +201,35 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
   return (
     <div className="flex flex-col gap-3">
       <div className="text-xs text-gray-600 leading-relaxed">
-        Two steps:
-        <ol className="list-decimal pl-5 mt-1 space-y-0.5 text-gray-600">
+        Three steps:
+        <ol className="list-decimal pl-5 mt-1 space-y-1 text-gray-600">
           <li>
-            Create a <b>fresh, empty</b> private GitHub repo (no README, no
+            Create a <b>fresh, empty</b> private repo (no README, no{" "}
             <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code>).
           </li>
           <li>
-            Paste the public key below into that repo's{" "}
-            <i>Settings → Deploy keys → Add deploy key</i>, check{" "}
-            <b>Allow write access</b>, then put the repo URL here and Continue.
+            Add the public key below to that repo:
+            <ul className="list-disc pl-5 mt-1 space-y-1 text-gray-500">
+              <li>
+                <b className="text-gray-600">GitHub</b> — Settings → Deploy keys → Add deploy key, tick{" "}
+                <b>Allow write access</b>.
+              </li>
+              <li>
+                <b className="text-gray-600">code.alibaba-inc.com (internal)</b> — add it as an SSH key at{" "}
+                <a
+                  href="https://code.alibaba-inc.com/profile/keys"
+                  target="_blank"
+                  rel="noreferrer"
+                  className="text-gray-700 underline hover:text-gray-900"
+                >
+                  code.alibaba-inc.com/profile/keys
+                </a>
+                . Aone's repo-level deploy keys are read-only, so loopat must use an
+                account-level SSH key to push.
+              </li>
+            </ul>
           </li>
+          <li>Put the repo URL here and Continue.</li>
         </ol>
         <div className="mt-2 text-[11px] text-gray-500">
           Loopat will run <code className="bg-gray-100 px-1 rounded">git-crypt init</code>{" "}
@@ -431,6 +461,66 @@ function ImportedPanel({ status }: { status: PersonalStatus }) {
   )
 }
 
+function ForcePullButton({ onRetry }: { onRetry: () => void }) {
+  const [confirming, setConfirming] = useState(false)
+  const [forcePulling, setForcePulling] = useState(false)
+
+  const handleForcePull = async () => {
+    setForcePulling(true)
+    const r = await pullPersonalVault({ force: true })
+    setForcePulling(false)
+    setConfirming(false)
+    // Replace the parent's result with the force pull result
+    if (r.ok) {
+      onRetry() // Let parent refresh — the successful pull result will show
+    }
+  }
+
+  if (forcePulling) {
+    return (
+      <button disabled className="flex-1 px-3 h-8 text-sm rounded bg-red-700 text-white opacity-50">
+        Force pulling…
+      </button>
+    )
+  }
+
+  if (confirming) {
+    return (
+      <div className="flex gap-2">
+        <button
+          onClick={handleForcePull}
+          className="flex-1 px-3 h-8 text-sm rounded bg-red-700 text-white hover:bg-red-800"
+        >
+          Confirm — discard all local changes
+        </button>
+        <button
+          onClick={() => setConfirming(false)}
+          className="px-3 h-8 text-sm rounded border border-gray-200 text-gray-600 hover:bg-gray-100"
+        >
+          Cancel
+        </button>
+      </div>
+    )
+  }
+
+  return (
+    <div className="flex gap-2">
+      <button
+        onClick={() => setConfirming(true)}
+        className="flex-1 px-3 h-8 text-sm rounded bg-amber-600 text-white hover:bg-amber-700"
+      >
+        Discard changes & force pull
+      </button>
+      <button
+        onClick={onRetry}
+        className="px-3 h-8 text-sm rounded bg-red-700 text-white hover:bg-red-800"
+      >
+        Retry
+      </button>
+    </div>
+  )
+}
+
 function PullPushResultFlow({
   type,
   result,
@@ -511,9 +601,9 @@ function PullPushResultFlow({
         </>
       )}
 
-      {result.needsStash && (
+      {result.needsStash && result.error?.startsWith("pull succeeded") && (
         <div className="text-xs text-red-800 leading-relaxed">
-          Your local changes were stashed but couldn't be auto-applied after the pull.
+          Pull succeeded but local changes couldn't be auto-applied.
           Run <code className="bg-white/60 px-1 rounded">git stash pop</code> manually to resolve.
         </div>
       )}
@@ -524,14 +614,16 @@ function PullPushResultFlow({
         </div>
       )}
 
-      {!hasConflicts && !result.needsStash && !needsPull && (
+      {!hasConflicts && !needsPull && !(result.needsStash && result.error?.startsWith("pull succeeded")) && (
         <div className="text-xs text-red-800 leading-relaxed">
           {result.error}
         </div>
       )}
 
       <div className="flex gap-2 mt-1">
-        {hasConflicts || needsPull ? (
+        {result.needsStash ? (
+          <ForcePullButton onRetry={onRetry} />
+        ) : hasConflicts || needsPull ? (
           <button
             type="button"
             onClick={needsPull ? () => { onDone(); setTimeout(() => window.location.reload(), 100) } : onDone}
@@ -580,13 +672,12 @@ function ExportKeyFlow({ onDone }: { onDone: () => void }) {
     }
   }
 
-  const copy = async () => {
+  const copy = () => {
     if (!cryptKey) return
-    try {
-      await navigator.clipboard.writeText(cryptKey)
+    if (copyToClipboard(cryptKey)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    } catch {}
+    }
   }
 
   if (cryptKey) {
@@ -634,7 +725,7 @@ function ExportKeyFlow({ onDone }: { onDone: () => void }) {
         value={password}
         onChange={(e) => setPassword(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") submit()
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) submit()
         }}
         autoFocus
         autoComplete="current-password"
@@ -852,7 +943,7 @@ function DeleteVaultFlow({
         value={password}
         onChange={(e) => setPassword(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") submit(false)
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) submit(false)
         }}
         placeholder="confirm password"
         autoFocus

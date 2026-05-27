@@ -18,22 +18,33 @@ import {
   savePersonalDisk,
   writeVaultEnv,
   testProviderConnection,
+  listApiTokens,
+  createApiToken,
+  revokeApiToken,
   type PersonalConfigDisk,
   type ProviderDisk,
   type RefExistsMap,
   type ModelEntry,
+  type ApiTokenEntry,
 } from "../api"
 import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel"
-import { McpStatusPanel } from "../components/McpStatusPanel"
 import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel } from "../components/dialog/AdminDialog"
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
+import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
+import { PresetsPanel } from "../components/settings/PresetsPanel"
+import { getAdminPresets, type ProviderPreset } from "../api"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
-import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Cable, Layers, BarChart3, Users, Globe, Share2 } from "lucide-react"
+import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, Bookmark, GripVertical } from "lucide-react"
+import { DndContext, closestCenter, PointerSensor, TouchSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
+import { SortableContext, useSortable, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable"
+import { CSS } from "@dnd-kit/utilities"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
-import { useSearchParams } from "react-router-dom"
+// `navigator.clipboard.writeText` requires a secure context (HTTPS / localhost);
+// on plain HTTP origins it's undefined. `copy-to-clipboard` handles the fallback.
+import copyToClipboard from "copy-to-clipboard"
 
 const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors disabled:bg-gray-50 disabled:text-gray-400"
 const inputClassSm = "w-full px-2 py-1 border border-gray-300 rounded text-[11px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors"
@@ -45,18 +56,20 @@ function providerEnvVarName(providerName: string): string {
   return `${sanitized || "PROVIDER"}_API_KEY`
 }
 
-type TabId = "personal-repo" | "providers" | "shell" | "mcp" | "claude-config" | "token-usage" | "admin-users" | "admin-workspace" | "admin-serve"
+type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-presets"
 
 const TABS: { id: TabId; label: string; gated: boolean; description: string; icon: typeof User }[] = [
   { id: "personal-repo", label: "Personal Repo",          gated: false, description: "Your private repo carrying credentials + dotfiles.", icon: User },
   { id: "providers",     label: "AI Providers",           gated: true,  description: "Models, base URLs, API keys. Pick a default.",     icon: Cpu },
   { id: "shell",         label: "Terminal Shell",         gated: true,  description: "PTY shell binary used in loop terminals.",         icon: Terminal },
-  { id: "mcp",           label: "MCP",                    gated: true,  description: "OAuth tokens for MCP servers. Per-vault.",         icon: Cable },
   { id: "claude-config", label: "Claude Config",          gated: true,  description: "Compose your .claude/ tiers — plugins, MCP servers, settings per tier.", icon: Layers },
+  { id: "mise-config",   label: "Mise Config",            gated: true,  description: "Configure mise toolchain tools per tier — mise.toml for each tier.", icon: Wrench },
   { id: "token-usage",   label: "Token Usage",            gated: false, description: "Token consumption across models, loops, and time.",icon: BarChart3 },
+  { id: "api-tokens",     label: "API Tokens",            gated: false, description: "Bearer tokens for external programs to drive your loops via the Loop API. See API docs below.", icon: KeyRound },
   { id: "admin-users",    label: "Users",                 gated: false, description: "Manage workspace members — activate, promote, remove.", icon: Users },
   { id: "admin-workspace",label: "Workspace AI Providers", gated: false, description: "Shared workspace provider configuration.", icon: Globe },
   { id: "admin-serve",    label: "Share Artifact Serve",   gated: false, description: "Public share domain and HTTPS settings.",   icon: Share2 },
+  { id: "admin-presets",  label: "Presets",                gated: false, description: "Manage preset defaults — AI providers and Mise tool suggestions.", icon: Bookmark },
 ]
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -297,14 +310,17 @@ export function SettingsPage() {
                   {active === "shell" && (
                     <ShellSection disk={disk} onChanged={refresh} disabled={isGatedAndLocked} />
                   )}
-                  {active === "mcp" && (
-                    <div className="rounded-lg border border-gray-200 bg-white p-5"><McpSection disabled={isGatedAndLocked} /></div>
-                  )}
                   {active === "claude-config" && (
                     <ClaudeConfigPanel disabled={isGatedAndLocked} />
                   )}
+                  {active === "mise-config" && (
+                    <MiseConfigPanel disabled={isGatedAndLocked} />
+                  )}
                   {active === "token-usage" && (
                     <TokenUsagePage />
+                  )}
+                  {active === "api-tokens" && (
+                    <ApiTokensSection />
                   )}
                   {active === "admin-users" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><UsersPanel currentUserId={ws.currentUser?.id ?? ""} /></div>
@@ -314,6 +330,9 @@ export function SettingsPage() {
                   )}
                   {active === "admin-serve" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><ServePanel /></div>
+                  )}
+                  {active === "admin-presets" && (
+                    <PresetsPanel />
                   )}
                 </div>
                 </div>
@@ -329,11 +348,6 @@ export function SettingsPage() {
 // ────────────────────────────────────────────────────────────────────────────
 // Providers
 // ────────────────────────────────────────────────────────────────────────────
-
-/** Preset providers with Anthropic-compatible endpoints.
- *  loopat uses the Claude Agent SDK which speaks the Anthropic Messages API.
- *  Only providers that expose an Anthropic-compatible endpoint work directly. */
-import { PROVIDER_PRESETS as PRESETS } from "../../../server/src/presets"
 
 type ProvidersDraft = {
   default: string
@@ -356,6 +370,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   const [draft, setDraft] = useState<ProvidersDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
   const [newName, setNewName] = useState("")
   const [adding, setAdding] = useState(false)
   const [newModelName, setNewModelName] = useState<Record<string, string>>({})
@@ -366,10 +381,19 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   const [newModelIdValue, setNewModelIdValue] = useState("")
   const [testingModel, setTestingModel] = useState<Record<string, string>>({})
   const [testError, setTestError] = useState<Record<string, string>>({})
+  const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([])
+  const [providerOrder, setProviderOrder] = useState<string[]>([])
+  const dndSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
+  )
+
+  useEffect(() => { getAdminPresets().then(d => setProviderPresets(d.providerPresets)).catch(() => {}) }, [])
 
   useEffect(() => {
-    if (!disk) { setDraft(null); return }
+    if (!disk) { setDraft({ default: "", providers: {} }); setProviderOrder([]); return }
     const next: ProvidersDraft = { default: "", providers: {} }
+    const order: string[] = []
     for (const [name, val] of Object.entries(disk.providers)) {
       if (name === "default") {
         if (typeof val === "string") next.default = val
@@ -388,12 +412,14 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
           apiKeyNewValue: "",
           apiKeyStored: !!refInfo?.exists,
         }
+        order.push(name)
       }
     }
     setDraft(next)
+    setProviderOrder(order)
   }, [disk, refExists])
 
-  const names = draft ? Object.keys(draft.providers) : []
+  const names = providerOrder.filter(n => draft?.providers[n])
 
   const updateProv = (name: string, patch: Partial<ProvidersDraft["providers"][string]>) => {
     setDraft((d) => {
@@ -409,6 +435,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       const clearDefault = d.default === name || d.default.startsWith(`${name}/`)
       return { ...d, providers: rest, default: clearDefault ? "" : d.default }
     })
+    setProviderOrder((o) => o.filter(n => n !== name))
   }
 
   const updateModel = (provName: string, modelId: string, patch: Partial<ModelEntry>) => {
@@ -483,7 +510,6 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       if (!d || !d.providers[oldName]) return d
       if (d.providers[newName]) return d
       const { [oldName]: prov, ...rest } = d.providers
-      // Update default: if default starts with "oldName/" or equals oldName, rewrite to newName
       let newDefault = d.default
       if (d.default === oldName) {
         newDefault = newName
@@ -492,6 +518,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       }
       return { ...d, default: newDefault, providers: { ...rest, [newName]: prov } }
     })
+    setProviderOrder((o) => o.map(n => n === oldName ? newName : n))
     setEditingProvName(null)
   }
 
@@ -503,10 +530,11 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       if (!d) return d
       if (d.providers[n]) return d
       return { ...d, providers: { ...d.providers, [n]: {
-        models: [], baseUrl: "", maxContextTokens: "", enabled: false,
+        models: [], baseUrl: "", maxContextTokens: "", enabled: true,
         apiKeyNewValue: "", apiKeyStored: false,
       } } }
     })
+    setProviderOrder((o) => o.includes(n) ? o : [...o, n])
     setNewName("")
     setAdding(false)
     setErr(null)
@@ -527,7 +555,9 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
     }
     const providersOut: Record<string, ProviderDisk | string> = {}
     if (draft.default) providersOut.default = draft.default
-    for (const [name, p] of Object.entries(draft.providers)) {
+    for (const name of providerOrder) {
+      const p = draft.providers[name]
+      if (!p) continue
       const models: ModelEntry[] = p.models
         .filter(m => m.id.trim())
         .map(m => ({
@@ -546,21 +576,40 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
     const r = await savePersonalDisk({ providers: providersOut })
     setSaving(false)
     if (!r.ok) { setErr(r.error ?? "save failed"); return }
+    setSaved(true)
+    setTimeout(() => setSaved(false), 2500)
     onChanged()
   }
 
-  if (!draft) return <div className="text-[12px] text-gray-400 italic">no providers yet</div>
+  const handleDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event
+    if (!over || active.id === over.id) return
+    setProviderOrder((prev) => {
+      const oldIdx = prev.indexOf(active.id as string)
+      const newIdx = prev.indexOf(over.id as string)
+      if (oldIdx < 0 || newIdx < 0) return prev
+      return arrayMove(prev, oldIdx, newIdx)
+    })
+  }
+
+  if (!draft) return null
 
   return (
     <div className="flex flex-col gap-3">
+      <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+      <SortableContext items={names} strategy={verticalListSortingStrategy}>
       {names.map((name) => {
         const p = draft.providers[name]
         const isAddingModel = addingModel[name] ?? false
         const hasKey = p.apiKeyStored || p.apiKeyNewValue.trim() !== ""
         return (
-          <div key={name} className="bg-white border border-gray-200 rounded-lg overflow-hidden transition-shadow hover:shadow-sm">
+          <SortableProviderCard key={name} id={name}>
+            {(dragHandleProps) => (<>
             {/* Provider header */}
             <div className="flex items-center gap-3 px-4 py-2.5 bg-gray-50/50 border-b border-gray-100">
+              <button type="button" className="shrink-0 cursor-grab text-gray-300 hover:text-gray-500 active:cursor-grabbing touch-none" {...dragHandleProps} title="drag to reorder">
+                <GripVertical size={14} />
+              </button>
               <label className="flex items-center gap-2.5 flex-1 min-w-0 select-none">
                 <Switch
                   checked={p.enabled}
@@ -575,7 +624,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                     onChange={(e) => setProvRenameValue(e.target.value)}
                     onBlur={() => renameProvider(name)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") renameProvider(name)
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) renameProvider(name)
                       if (e.key === "Escape") setEditingProvName(null)
                     }}
                     className={cn(inputClass, "text-[13px] font-semibold flex-1 min-w-0")}
@@ -655,7 +704,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                       autoFocus
                       value={newModelName[name] ?? ""}
                       onChange={(e) => setNewModelName((a) => ({ ...a, [name]: e.target.value }))}
-                      onKeyDown={(e) => { if (e.key === "Enter") addModel(name); if (e.key === "Escape") setAddingModel((a) => ({ ...a, [name]: false })) }}
+                      onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addModel(name); if (e.key === "Escape") setAddingModel((a) => ({ ...a, [name]: false })) }}
                       placeholder="model ID (e.g. claude-sonnet-4-20250514)"
                       className={cn(inputClass, "flex-1 text-[11px]")}
                     />
@@ -701,7 +750,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                             onChange={(e) => setNewModelIdValue(e.target.value)}
                             onBlur={() => renameModel(name, m.id)}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter") renameModel(name, m.id)
+                              if (e.key === "Enter" && !e.nativeEvent.isComposing) renameModel(name, m.id)
                               if (e.key === "Escape") setEditingModelKey(null)
                             }}
                             className={cn(inputClass, "text-[11px] flex-1 min-w-0")}
@@ -787,13 +836,24 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                 </div>
               </div>
             </div>
-          </div>
+          </>)}
+          </SortableProviderCard>
         )
       })}
+      </SortableContext>
+      </DndContext>
+
+      {/* Fallback order hint */}
+      {names.length > 1 && (
+        <div className="text-[11px] text-gray-400 px-1 flex items-center gap-1">
+          <GripVertical size={10} className="inline shrink-0" />
+          Drag to reorder — when a provider is unavailable, the next enabled one is used as fallback.
+        </div>
+      )}
 
       {/* Preset provider shortcuts */}
       <div className="flex flex-wrap items-center gap-1.5">
-        {PRESETS.filter((p) => !draft.providers[p.name]).map((p) => (
+        {providerPresets.filter((p) => !draft.providers[p.name]).map((p) => (
           <button
             key={p.name}
             type="button"
@@ -808,13 +868,14 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                       models: p.models.map((id) => ({ id, enabled: true })),
                       baseUrl: p.baseUrl,
                       maxContextTokens: "",
-                      enabled: false,
+                      enabled: true,
                       apiKeyNewValue: "",
                       apiKeyStored: false,
                     },
                   },
                 }
               })
+              setProviderOrder((o) => o.includes(p.name) ? o : [...o, p.name])
             }}
             className="px-2 py-0.5 rounded border border-gray-200 bg-white text-[10px] text-gray-500 hover:text-gray-900 hover:border-gray-400 transition-colors"
             title={`Add ${p.name} preset`}
@@ -830,7 +891,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
             autoFocus
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") addProvider(); if (e.key === "Escape") setAdding(false) }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addProvider(); if (e.key === "Escape") setAdding(false) }}
             placeholder="provider name"
             className={cn(inputClass, "flex-1")}
           />
@@ -848,11 +909,26 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
 
       <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-gray-100">
         {err && <span className="text-xs text-red-600">{err}</span>}
+        {saved && !err && <span className="text-xs text-emerald-700 flex items-center gap-1"><Check size={12} /> saved</span>}
         <Button size="sm" onClick={save} disabled={saving || disabled}>
           {saving ? "saving…" : "save providers"}
         </Button>
       </div>
 
+    </div>
+  )
+}
+
+function SortableProviderCard({ id, children }: { id: string; children: (dragHandleProps: Record<string, unknown>) => ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : undefined,
+  }
+  return (
+    <div ref={setNodeRef} style={style} className="bg-white border border-gray-200 rounded-lg overflow-hidden transition-shadow hover:shadow-sm">
+      {children({ ...attributes, ...listeners })}
     </div>
   )
 }
@@ -968,53 +1044,219 @@ function ShellSection({ disk, onChanged, disabled }: {
 }
 
 // ────────────────────────────────────────────────────────────────────────────
-// MCP section — thin wrapper over the shared McpStatusPanel. Adds the
-// "auth completed" flash for the OAuth redirect-back, since this is the
-// landing page after a successful /api/mcp-auth/callback round-trip.
+// Gateway Tokens
 // ────────────────────────────────────────────────────────────────────────────
 
-function McpSection({ disabled }: { disabled: boolean }) {
-  const [searchParams, setSearchParams] = useSearchParams()
-  const [flash, setFlash] = useState<{ kind: "ok" | "error"; text: string } | null>(null)
+function ApiTokensSection() {
+  const [tokens, setTokens] = useState<ApiTokenEntry[]>([])
+  const [loading, setLoading] = useState(true)
+  const [label, setLabel] = useState("")
+  const [creating, setCreating] = useState(false)
+  const [newToken, setNewToken] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+  const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
-  useEffect(() => {
-    const s = searchParams.get("status")
-    if (!s) return
-    if (s === "ok") {
-      const server = searchParams.get("server") ?? ""
-      setFlash({ kind: "ok", text: `Connected to ${server} ✓` })
-    } else if (s === "error") {
-      const reason = searchParams.get("reason") ?? "unknown error"
-      setFlash({ kind: "error", text: `Auth failed: ${reason}` })
-    }
-    const next = new URLSearchParams(searchParams)
-    next.delete("status"); next.delete("server"); next.delete("reason")
-    setSearchParams(next, { replace: true })
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+  const refresh = useCallback(async () => {
+    setLoading(true)
+    setError(null)
+    const list = await listApiTokens()
+    setTokens(list)
+    setLoading(false)
   }, [])
 
+  useEffect(() => { refresh() }, [refresh])
+
+  const handleCreate = async () => {
+    if (creating) return
+    setCreating(true)
+    setError(null)
+    const result = await createApiToken(label.trim() || "default")
+    setCreating(false)
+    if (result) {
+      setNewToken(result.token)
+      setLabel("")
+      setCopied(false)
+      refresh()
+    } else {
+      setError("Failed to create token")
+    }
+  }
+
+  const handleRevoke = async (tokenId: string) => {
+    setError(null)
+    const ok = await revokeApiToken(tokenId)
+    setDeleteConfirm(null)
+    if (ok) refresh()
+    else setError("Failed to revoke token")
+  }
+
+  const handleCopy = () => {
+    if (!newToken) return
+    if (copyToClipboard(newToken)) {
+      setCopied(true)
+      setTimeout(() => setCopied(false), 2000)
+    }
+  }
+
   return (
-    <div className="relative">
-      {disabled && (
-        <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/60 backdrop-blur-[1px] rounded-lg">
-          <Lock size={24} className="text-gray-300" />
-          <span className="text-[13px] text-gray-500 font-medium">Set up your personal repo first</span>
+    <div className="space-y-4">
+      {/* Error banner */}
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[12px] text-red-700 flex items-center gap-2">
+          <AlertCircle size={14} /> {error}
         </div>
       )}
-      <div className={disabled ? "opacity-30" : ""}>
-      {flash && (
-        <div
-          className={`mb-3 rounded px-3 py-2 text-[12px] ${
-            flash.kind === "ok"
-              ? "bg-green-50 text-green-800 border border-green-200"
-              : "bg-red-50 text-red-800 border border-red-200"
-          }`}
+
+      {/* new token reveal banner */}
+      {newToken && (
+        <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
+          <div className="flex items-center gap-2 mb-2">
+            <Check size={14} className="text-emerald-600" />
+            <span className="text-[13px] font-medium text-emerald-900">Token created — copy it now, it won't be shown again</span>
+          </div>
+          <div className="flex items-center gap-2">
+            <code className="flex-1 text-[12px] bg-white border border-emerald-200 rounded px-3 py-2 font-mono text-gray-800 select-all break-all">
+              {newToken}
+            </code>
+            <button
+              type="button"
+              onClick={handleCopy}
+              className="shrink-0 h-8 px-3 rounded text-xs border border-emerald-300 hover:bg-emerald-100 text-emerald-800 flex items-center gap-1.5"
+            >
+              {copied ? <Check size={12} /> : <Copy size={12} />}
+              {copied ? "copied" : "copy"}
+            </button>
+          </div>
+          <button
+            type="button"
+            onClick={() => setNewToken(null)}
+            className="mt-2 text-[11px] text-emerald-700 hover:text-emerald-900 underline"
+          >
+            dismiss
+          </button>
+        </div>
+      )}
+
+      {/* docs link */}
+      <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 flex items-center justify-between">
+        <div>
+          <h3 className="text-[13px] font-medium text-gray-900">Loop API documentation</h3>
+          <p className="text-[11px] text-gray-500 mt-0.5">
+            Interactive reference for the endpoints these tokens authenticate against.
+          </p>
+        </div>
+        <a
+          href="/api/v1/docs"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="shrink-0 inline-flex items-center gap-1.5 h-8 px-3 rounded text-[12px] border border-gray-300 hover:bg-gray-50 text-gray-700"
         >
-          {flash.text}
+          Open docs →
+        </a>
+      </div>
+
+      {/* token list */}
+      <div className="rounded-lg border border-gray-200 bg-white">
+        <div className="px-4 py-3 border-b border-gray-100">
+          <h3 className="text-[13px] font-medium text-gray-900">Your tokens</h3>
+          <p className="text-[11px] text-gray-500 mt-0.5">
+            External programs use these tokens to call loopat under your identity — your providers, API keys, and vault.
+          </p>
         </div>
-      )}
-      <McpStatusPanel variant="settings" />
-    </div>
+
+        {loading ? (
+          <div className="px-4 py-8 text-center text-[12px] text-gray-400 italic">loading…</div>
+        ) : tokens.length === 0 ? (
+          <div className="px-4 py-8 text-center text-[12px] text-gray-400">
+            No API tokens yet. Create one below.
+          </div>
+        ) : (
+          <table className="w-full text-[13px]">
+            <thead>
+              <tr className="border-b border-gray-100 text-left text-[11px] text-gray-500 uppercase tracking-wider">
+                <th className="px-4 py-2 font-medium">Label</th>
+                <th className="px-4 py-2 font-medium">Token</th>
+                <th className="px-4 py-2 font-medium">Created</th>
+                <th className="px-4 py-2 font-medium w-10"></th>
+              </tr>
+            </thead>
+            <tbody>
+              {tokens.map((t) => (
+                <tr key={t.tokenId} className="border-b border-gray-50 hover:bg-gray-50">
+                  <td className="px-4 py-2.5 text-gray-900">{t.label}</td>
+                  <td className="px-4 py-2.5 font-mono text-[12px] text-gray-500">{t.tokenId}</td>
+                  <td className="px-4 py-2.5 text-gray-500 text-[12px]">{new Date(t.createdAt).toLocaleDateString()}</td>
+                  <td className="px-4 py-2.5">
+                    {deleteConfirm === t.tokenId ? (
+                      <div className="flex items-center gap-1">
+                        <button
+                          type="button"
+                          onClick={() => handleRevoke(t.tokenId)}
+                          className="text-[11px] text-red-600 hover:text-red-800 font-medium"
+                        >
+                          confirm
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => setDeleteConfirm(null)}
+                          className="text-[11px] text-gray-400 hover:text-gray-600"
+                        >
+                          cancel
+                        </button>
+                      </div>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => setDeleteConfirm(t.tokenId)}
+                        className="w-7 h-7 flex items-center justify-center rounded text-gray-400 hover:text-red-600 hover:bg-red-50"
+                        title="revoke token"
+                      >
+                        <Trash2 size={13} />
+                      </button>
+                    )}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      {/* create form */}
+      <div className="rounded-lg border border-gray-200 bg-white p-4">
+        <h3 className="text-[13px] font-medium text-gray-900 mb-2">Create new token</h3>
+        <div className="flex items-center gap-2">
+          <input
+            value={label}
+            onChange={(e) => setLabel(e.target.value)}
+            placeholder="label (e.g. dingtalk-bot)"
+            className="flex-1 px-2.5 py-1.5 border border-gray-300 rounded text-[13px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900"
+            onKeyDown={(e) => e.key === "Enter" && handleCreate()}
+          />
+          <button
+            type="button"
+            onClick={handleCreate}
+            disabled={creating}
+            className="h-8 px-3 rounded text-xs bg-gray-900 hover:bg-gray-800 text-white flex items-center gap-1.5 disabled:opacity-50"
+          >
+            <Plus size={12} />
+            {creating ? "creating…" : "create token"}
+          </button>
+        </div>
+      </div>
+
+      {/* usage hint */}
+      <div className="rounded-lg border border-gray-100 bg-gray-50 px-4 py-3">
+        <p className="text-[11px] text-gray-500 leading-relaxed">
+          <strong className="text-gray-700">Usage:</strong> pass the token as{" "}
+          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">Authorization: Bearer &lt;token&gt;</code>{" "}
+          when calling{" "}
+          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">POST /api/runtime/v1/turn/stream</code>.
+          The request will run under your identity with your configured providers and API keys.
+        </p>
+      </div>
     </div>
   )
 }
+

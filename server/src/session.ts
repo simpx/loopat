@@ -1,4 +1,4 @@
-import { query, type Query, type SDKMessage, type SDKUserMessage, type PermissionMode as SdkPermissionMode } from "@anthropic-ai/claude-agent-sdk"
+import { query, type Query, type SDKMessage, type SDKUserMessage, type PermissionMode as SdkPermissionMode, type StopHookInput } from "@anthropic-ai/claude-agent-sdk"
 import type { WSContext } from "hono/ws"
 import { appendFile, readFile, readdir, rm, writeFile, mkdir } from "node:fs/promises"
 import { createWriteStream, mkdirSync, existsSync } from "node:fs"
@@ -12,11 +12,19 @@ import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
 import { effectiveDriver, getLoop, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
-import { buildBwrapArgs, prepareSandboxOverlay, buildSandboxSpawnArgv, isHomeOverlaySupported, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./bwrap"
+import { ensureContainer, buildPodmanExecArgs, markActive, markInactive, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
 import { updateLoopStatus } from "./loop-status"
 import { maybeAutoName } from "./auto-name"
 
-const CLAUDE_BINARY = resolveClaudeBinary()
+// Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
+// reads stream-json from stdin and writes canned messages back) so we can
+// exercise the full chat pipeline without burning real API credits.
+// Resolved lazily — each spawn re-reads the env var so the full-suite test
+// run, where module load order isn't guaranteed, sees the test's override
+// even if session.ts was imported earlier with the env var unset.
+function getClaudeBinary(): string {
+  return process.env.LOOPAT_CLAUDE_BIN || resolveClaudeBinary()
+}
 const DEBUG = !!process.env.LOOPAT_DEBUG || !!process.env.LOOPAT_DEBUG_SPAWN
 
 function parseSkillDescription(content: string): string | undefined {
@@ -68,7 +76,7 @@ export function pickProvider(
     if (seen.has(name)) continue
     seen.add(name)
     const p = pCfg.providers[name] ?? wCfg.providers?.[name]
-    if (p && (!requireKey || p.apiKey)) return { name, provider: p }
+    if (p && p.enabled !== false && (!requireKey || p.apiKey)) return { name, provider: p }
   }
   return null
 }
@@ -220,6 +228,8 @@ type QueuedMessage = {
   images?: ImageInput[]
 }
 
+export type LoopSessionMessageListener = (msg: any) => void
+
 class LoopSession {
   id: string
   private q: Query | null = null
@@ -229,8 +239,14 @@ class LoopSession {
   private historyLoaded: Promise<void>
   private pendingQuestions = new Map<string, AskQuestionPending>()
   private pendingPermissions = new Map<string, PermissionPending>()
+  private messageListeners = new Set<LoopSessionMessageListener>()
   private providerOverride: string | null = null
   private currentPermissionMode: SdkPermissionMode = "bypassPermissions"
+  private currentGoal: string | null = null
+  private goalSetAt: string | null = null
+  private goalStatus: "active" | "completed" | null = null
+  /** Set of CC task_ids spawned while this goal was active. Used to gauge progress. */
+  private goalTaskIds = new Set<string>()
   private idleTimer: ReturnType<typeof setTimeout> | null = null
   private consuming = false
   private generating = false
@@ -290,6 +306,44 @@ class LoopSession {
     this.providerOverride = name
     this.restartOnNextMessage()
     return true
+  }
+
+  /** Set the active goal. Broadcasts to all subscribers and restarts the
+   *  query so the next system prompt includes the goal. Pass null to clear. */
+  setGoal(goal: string | null, setAt?: string, status?: "active" | "completed") {
+    this.currentGoal = goal
+    this.goalSetAt = setAt ?? (goal ? new Date().toISOString() : null)
+    this.goalStatus = goal ? (status ?? "active") : null
+    if (goal) {
+      this.goalTaskIds = new Set()
+    }
+    this.broadcast({
+      type: "goal",
+      goal,
+      setAt: this.goalSetAt,
+      status: this.goalStatus,
+    })
+    if (this.q) {
+      // Re-compose: the next ensureStarted picks up the goal via buildLoopatAppend.
+      this.restartOnNextMessage()
+    }
+  }
+
+  /** Mark the current goal as completed. Called by the user or by detecting
+   *  an AI self-report. */
+  completeGoal() {
+    if (!this.currentGoal || this.goalStatus !== "active") return
+    this.goalStatus = "completed"
+    this.broadcast({
+      type: "goal",
+      goal: this.currentGoal,
+      setAt: this.goalSetAt,
+      status: "completed",
+    })
+  }
+
+  getGoal(): string | null {
+    return this.currentGoal
   }
 
   /**
@@ -396,8 +450,9 @@ class LoopSession {
     }
 
     // Build sandbox env. Order matters: vault envs first (so the spawned binary
-    // can substitute ${VAR} in mcpServers headers / .mcp.json), then platform-
-    // controlled vars (which can't be overridden by a stray vault env file).
+    // can substitute ${VAR} in mcpServers headers passed via SDK options),
+    // then platform-controlled vars (which can't be overridden by a stray
+    // vault env file).
     const personalCfg = await loadPersonalConfig(driver, meta.config?.vault)
     const extraEnv: Record<string, string> = {
       ...personalCfg.vaultEnvs,
@@ -428,25 +483,36 @@ class LoopSession {
       extraEnv.DISABLE_COMPACT = "1"
       extraEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(contextTokenOverride)
     }
-    const useOverlay = await isHomeOverlaySupported()
-    const bwrapBase = await buildBwrapArgs(
+    // Mise toolchain: baked into the per-loop image at ensureLoopImage
+    // build time. The image's ENV puts /opt/loopat-mise/shims on PATH, so
+    // every process inside the container (SDK + PTY) finds the right
+    // toolchain — no host-side activation needed here.
+    //
+    // Ensure the per-loop podman container exists and is running. Idempotent:
+    // if the container is already up with the same config-hash, no-op. Both
+    // this SDK driver AND the PTY (term.ts) call ensureContainer with the
+    // same options, so they end up sharing one container (same PID / Mount /
+    // IPC namespace) — that's the whole point of the podman refactor.
+    await ensureContainer({
       loopId,
-      driver,
+      createdBy: driver,
+      vaultName: meta.config?.vault,
+      knowledgeRw: meta.config?.knowledge_rw,
+      mountAllLoops: meta.config?.mount_all_loops,
       extraEnv,
-      meta.config?.vault,
-      meta.config?.knowledge_rw,
-      useOverlay,
-      meta.config?.mount_all_loops,
-    )
-    // Overlay dirs for the per-loop $HOME container layer. Mkdir here so the
-    // sync spawnClaudeCodeProcess callback below has the paths ready.
-    // (Skipped when overlay isn't supported — we fall through to --tmpfs $HOME.)
-    const sandboxOverlay = useOverlay ? await prepareSandboxOverlay(loopId) : null
+    }, {
+      onProgress: (msg) => updateLoopStatus(loopId, msg),
+    })
+    updateLoopStatus(loopId, "Ready")
+    // Tell the container lifecycle scheduler that this loop has an active
+    // SDK source. Released in destroy() via markInactive(loopId, "sdk").
+    markActive(loopId, "sdk")
+    const claudeBinary = getClaudeBinary()
     if (DEBUG) {
       const tag = loopId.slice(0, 8)
       console.error(`[sdk:${tag}] config: provider=${providerName} model=${activeModel?.id ?? "?"} baseUrl=${provider.baseUrl} apiKey=${provider.apiKey ? `<set len=${provider.apiKey.length}>` : "<empty>"}`)
       console.error(`[sdk:${tag}] config: continue=${shouldContinue} cwd=${V_LOOP_WORKDIR(loopId)} CLAUDE_CONFIG_DIR=${V_LOOP_CLAUDE(loopId)}`)
-      console.error(`[sdk:${tag}] config: bwrap-argc=${bwrapBase.length} binary=${CLAUDE_BINARY}`)
+      console.error(`[sdk:${tag}] config: binary=${claudeBinary}`)
     }
 
     this.q = query({
@@ -473,7 +539,7 @@ class LoopSession {
         // LOOPAT_INSTALL_DIR (not in CC's plugin cache).
         plugins: [{ type: "local" as const, path: BUILTIN_LOOPAT_PLUGIN_PATH }],
         stderr: (s) => console.error(`[sdk:${loopId.slice(0, 8)}] ${s.trimEnd()}`),
-        pathToClaudeCodeExecutable: CLAUDE_BINARY,
+        pathToClaudeCodeExecutable: claudeBinary,
         canUseTool: async (toolName, input, { toolUseID, signal, title, displayName }) => {
           // ── AskUserQuestion: always broadcast to frontend ──
           if (toolName === "AskUserQuestion") {
@@ -572,22 +638,59 @@ class LoopSession {
         // agents/skills so users can drop per-checkout overrides without
         // committing them.
         settingSources: ["user", "project", "local"],
-        // Inner SDK sandbox disabled — outer bwrap (single layer) wraps the
-        // CLI process itself; bash subprocesses inherit the same namespace.
-        // No nested sandbox needed.
+        // Stop hook: when an active goal exists, prevent the session from
+        // ending if there is unfinished background work. Mirrors CC's /goal
+        // behavior — the hook fires on session-end and blocks the stop while
+        // goal-related tasks are still running.
+        hooks: {
+          Stop: [{
+            hooks: [async (input) => {
+              const si = input as StopHookInput
+              const hasGoal = !!this.currentGoal && this.goalStatus === "active"
+              if (!hasGoal) return { continue: true }
+              const busy = (si.background_tasks?.length ?? 0) > 0
+              if (busy) {
+                return {
+                  continue: false,
+                  stopReason: `goal "${this.currentGoal}" still in progress — background work is running`,
+                }
+              }
+              // No background work and model is stopping naturally (first
+              // invocation). Auto-complete the goal — matches CC's /goal
+              // behavior where finishing the task marks the goal done.
+              if (!si.stop_hook_active) {
+                this.completeGoal()
+              }
+              return { continue: true }
+            }],
+          }],
+        },
+        // Inner SDK sandbox disabled — outer podman container wraps everything;
+        // bash subprocesses from the Bash tool inherit the same namespace via
+        // exec-in-container. No nested sandbox needed.
         sandbox: { enabled: false },
-        // Wrap CLI spawn in outer bwrap. Synchronous: argv is prebuilt above.
+        // Spawn CLI inside the per-loop podman container via `podman exec`.
         spawnClaudeCodeProcess: ({ command, args, signal }) => {
           // SDK has already injected the resolved plugins via its `plugins`
           // option → `--plugin-dir <path>` flags in `args`. We just wrap +
           // spawn here.
-          // Overlay path: unshare wrapper mounts overlayfs at $HOME, bwrap drops
-          // uid via nested userns. Tmpfs path: bwrap directly (when host bwrap
-          // can't do the nested-userns uid drop, see isHomeOverlaySupported).
-          const spawnBinary = sandboxOverlay ? "unshare" : "bwrap"
-          const fullArgs = sandboxOverlay
-            ? buildSandboxSpawnArgv(sandboxOverlay, bwrapBase, command, args)
-            : [...bwrapBase, "--", command, ...args]
+          //
+          // `interactive: true` is CRITICAL — without `-i` on `podman exec`,
+          // stdin from the host (which the SDK uses to push user messages
+          // as stream-json) is NOT forwarded to the claude binary inside
+          // the container, so claude reads EOF and exits immediately with
+          // code 0 producing no output ("chat sends but never responds").
+          // NO `tty: true` though — SDK speaks line-delimited stream-json
+          // over pipes, not via PTY.
+          const spawnBinary = process.env.LOOPAT_PODMAN_BIN || "podman"
+          const fullArgs = buildPodmanExecArgs({
+            loopId,
+            command,
+            args,
+            env: extraEnv,
+            workdir: V_LOOP_WORKDIR(loopId),
+            interactive: true,
+          })
           const tag = loopId.slice(0, 8)
           // Always tee stderr to a per-loop file so it survives terminal
           // truncation (bun --filter, tools that elide). Path also printed
@@ -662,6 +765,12 @@ class LoopSession {
   private async consume(q: Query) {
     this.consuming = true
     const tag = this.id.slice(0, 8)
+    // Set after we receive a `result` message — at that point the turn is
+    // semantically complete. If the SDK subsequently throws (e.g. the SIGKILL
+    // dance against an idle claude binary that podman exec can't forward
+    // SIGTERM into), the error is cleanup noise, not a real failure — we
+    // suppress it from the user-visible history / broadcast.
+    let resultReceived = false
     try {
       for await (const msg of q) {
         if (DEBUG) {
@@ -677,6 +786,7 @@ class LoopSession {
           this.queueProcessing = false
           this.q = null
           this.processNextInQueue()
+          resultReceived = true
           // Fire-and-forget: try to auto-name the loop if title is still
           // "untitled". maybeAutoName() is fully idempotent + best-effort
           // (no-ops if title is already set or user has opted out).
@@ -712,12 +822,22 @@ class LoopSession {
         this.updateStatus(msg)
       }
     } catch (e: any) {
-      console.error(`[sdk:${tag}] consume error:`, e?.message ?? e)
-      if (DEBUG && e?.stack) console.error(e.stack)
-      const err = { type: "error", message: e?.message ?? String(e) }
-      this.history.push(err as any)
-      this.persist(err)
-      this.broadcast(err)
+      const msg = e?.message ?? String(e)
+      // Post-result cleanup noise: the SDK kills the idle claude child after
+      // ~7s (SIGTERM → 5s grace → SIGKILL). With our podman-exec wrapper, the
+      // host-side SIGTERM doesn't propagate to claude inside the container,
+      // so the SIGKILL fires and podman reports exit 137. The turn already
+      // succeeded — don't pollute history or alarm the frontend.
+      if (resultReceived && /exited with code|aborted by user|terminated by signal/.test(msg)) {
+        console.warn(`[sdk:${tag}] post-result cleanup noise (suppressed): ${msg}`)
+      } else {
+        console.error(`[sdk:${tag}] consume error:`, msg)
+        if (DEBUG && e?.stack) console.error(e.stack)
+        const err = { type: "error", message: msg }
+        this.history.push(err as any)
+        this.persist(err)
+        this.broadcast(err)
+      }
     } finally {
       // If a new Query was started by processNextInQueue() above, skip cleanup —
       // the new consume owns the lifecycle from here on.
@@ -744,6 +864,9 @@ class LoopSession {
   }
 
   private broadcast(msg: any) {
+    for (const listener of this.messageListeners) {
+      try { listener(msg) } catch {}
+    }
     const data = JSON.stringify(msg)
     for (const [ws, state] of this.subscribers) {
       if (state.pending !== null) {
@@ -896,6 +1019,16 @@ class LoopSession {
     // and surface as `<plugin>:<skill>`. Best-effort pre-spawn seed so the
     // chip shows useful numbers before CC's init payload arrives; CC's init
     // is the authoritative list.
+    //
+    // ensureLoopPluginsInstalled writes plugins into CC's global
+    // installed_plugins.json so that lookupPluginInstallPath can resolve them.
+    // Without this call the path lookup returns null (spawn-time only), leaving
+    // the slash menu empty for plugin commands until the first message.
+    try {
+      await ensureLoopPluginsInstalled(this.id)
+    } catch (e: any) {
+      console.warn(`[session ${this.id.slice(0,8)}] pre-seed plugin install failed: ${e?.message ?? e}`)
+    }
     try {
       const settingsPath = join(loopClaudeDir(this.id), "settings.json")
       if (existsSync(settingsPath)) {
@@ -974,6 +1107,12 @@ class LoopSession {
           type: "permission_mode",
           mode: this.currentPermissionMode,
         }))
+        // Send current goal so reconnecting clients see it
+        if (this.currentGoal) {
+          try {
+            ws.send(JSON.stringify({ type: "goal", goal: this.currentGoal, setAt: this.goalSetAt }))
+          } catch {}
+        }
       }
     } catch (e: any) {
       console.error(`[loop:${this.id.slice(0, 8)}] attach provider error:`, e?.message ?? e)
@@ -1053,6 +1192,34 @@ class LoopSession {
       return
     }
     await this._pushUserMessage(text, permissionMode, images)
+  }
+
+  isBusy(): boolean {
+    return this.generating || this.messageQueue.length > 0 || this.queueProcessing
+  }
+
+  onMessage(listener: LoopSessionMessageListener): () => void {
+    this.messageListeners.add(listener)
+    return () => {
+      this.messageListeners.delete(listener)
+    }
+  }
+
+  /** Push a synthetic message through the broadcast pipeline. Used by the
+   *  v1 API to dispatch control events (choice_resolved / interrupted) to
+   *  all active SSE listeners without polluting persisted history. */
+  notifyListeners(msg: any): void {
+    for (const listener of this.messageListeners) {
+      try { listener(msg) } catch {}
+    }
+  }
+
+  hasPendingPermission(toolUseId: string): boolean {
+    return this.pendingPermissions.has(toolUseId)
+  }
+
+  hasPendingQuestion(toolUseId: string): boolean {
+    return this.pendingQuestions.has(toolUseId)
   }
 
   private async _pushUserMessage(
@@ -1192,6 +1359,10 @@ class LoopSession {
     this.queueProcessing = false
     this.messageQueue = []
     sessions.delete(this.id)
+    // Release the SDK side of the container activity registry; the container
+    // will be `podman stop`'d after CONTAINER_IDLE_MS unless something else
+    // (e.g. PTY subscribers) keeps it active.
+    markInactive(this.id, "sdk")
     if (this.q) {
       try { await this.q.interrupt() } catch {}
       this.q = null

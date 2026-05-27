@@ -26,26 +26,55 @@ export default function ModelSelector() {
   const currentModel = provider?.model || "";
 
   // Build a flat list of enabled models from all enabled providers,
-  // filtered by the search query.
+  // filtered by the search query. Always include the currently active
+  // provider/model from runtime as a fallback, so the user can still see
+  // what they're using even if /api/providers is stale or filtered it out.
   const flatModels = useMemo<FlatModel[]>(() => {
-    if (!providers) return [];
     const result: FlatModel[] = [];
-    for (const [provName, info] of Object.entries(providers.providers)) {
-      if (info.enabled === false || !info.hasKey) continue;
-      for (const m of info.models ?? []) {
-        if (m.enabled === false) continue;
-        const q = search.toLowerCase().trim();
-        if (q && !m.id.toLowerCase().includes(q) && !provName.toLowerCase().includes(q)) continue;
-        result.push({ provName, modelId: m.id, source: info.source });
+    const seen = new Set<string>();
+    const q = search.toLowerCase().trim();
+    const matchesQuery = (modelId: string, provName: string) =>
+      !q || modelId.toLowerCase().includes(q) || provName.toLowerCase().includes(q);
+
+    if (providers) {
+      for (const [provName, info] of Object.entries(providers.providers)) {
+        if (info.enabled === false || !info.hasKey) continue;
+        for (const m of info.models ?? []) {
+          if (m.enabled === false) continue;
+          if (!matchesQuery(m.id, provName)) continue;
+          const key = `${provName}::${m.id}`;
+          if (seen.has(key)) continue;
+          seen.add(key);
+          result.push({ provName, modelId: m.id, source: info.source });
+        }
+      }
+    }
+
+    if (currentName && currentModel) {
+      const key = `${currentName}::${currentModel}`;
+      if (!seen.has(key) && matchesQuery(currentModel, currentName)) {
+        const infoSource = providers?.providers[currentName]?.source;
+        result.unshift({
+          provName: currentName,
+          modelId: currentModel,
+          source: infoSource ?? "personal",
+        });
       }
     }
     return result;
-  }, [providers, search]);
+  }, [providers, search, currentName, currentModel]);
 
-  // Reset selection when filter changes.
+  // On open / filter change, start the keyboard-highlight on the model the
+  // loop is *currently using* (the one marked with the dot), not blindly the
+  // first row — so the highlight block and the dot agree (no misleading
+  // "first model looks selected"). Falls back to the first row when the active
+  // model isn't in the (possibly filtered) list.
   useEffect(() => {
-    setSelectedIdx(0);
-  }, [search, open]);
+    const activeIdx = flatModels.findIndex(
+      (m) => m.provName === currentName && m.modelId === currentModel,
+    );
+    setSelectedIdx(activeIdx >= 0 ? activeIdx : 0);
+  }, [search, open, flatModels, currentName, currentModel]);
 
   // Scroll selected item into view.
   useEffect(() => {
@@ -225,6 +254,25 @@ export default function ModelSelector() {
               </div>
             )}
           </div>
+
+          {/* Configured providers hidden because their ${VAR} API key isn't
+              set in the active vault — surfaced so it's not a silent omission. */}
+          {(() => {
+            const needsKey = providers
+              ? Object.entries(providers.providers).filter(([, p]) => !p.hasKey && p.missingVar)
+              : [];
+            if (needsKey.length === 0) return null;
+            return (
+              <div className="px-4 py-2 border-t border-amber-100 bg-amber-50/60 text-[11px] text-amber-700 shrink-0 space-y-0.5">
+                {needsKey.map(([name, p]) => (
+                  <div key={name}>
+                    ⚠ <span className="font-medium">{name}</span> hidden — set env var{" "}
+                    <code className="font-mono">{p.missingVar}</code> in Settings → AI Providers
+                  </div>
+                ))}
+              </div>
+            );
+          })()}
 
           {/* Footer with shortcuts */}
           <div className="flex items-center gap-4 px-4 py-2 border-t border-gray-100 text-[10px] text-gray-400 shrink-0">

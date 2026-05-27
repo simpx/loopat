@@ -6,7 +6,9 @@ import { execSync, execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, isPersonalFresh, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote } from "./loops"
 import { getOnboardingStatus, startOnboardingLoop, markOnboardingDone } from "./onboarding"
-import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, mcpServerEnvVarName, type OAuthSupport } from "./mcp-oauth"
+import { listLoopAgents } from "./compose"
+import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, type OAuthSupport } from "./mcp-oauth"
+import { DEFAULT_VAULT, loadVaultEnvs } from "./vaults"
 import {
   initChat,
   listChannels,
@@ -28,7 +30,7 @@ import { ensurePersonalKeypair, getPublicKey } from "./personal-keys"
 // `destroySession` here clashes with auth's session-token destroyer; alias to
 // keep both callable without import-order-dependent shadowing.
 import { getSession, destroySession as destroyLoopSession, restartSession, getActivitySnapshot } from "./session"
-import { listDir, readWorkdirFile, writeWorkdirFile, deleteWorkdirFile, createWorkdirFolder } from "./files"
+import { listDir, listDirRecursive, readWorkdirFile, writeWorkdirFile, deleteWorkdirFile, createWorkdirFolder } from "./files"
 import { vaultList, vaultFlatList, vaultRead, vaultWrite, vaultCreateFile, vaultCreateFolder, vaultDelete, vaultBacklinks, listRepos, readRepoDetail, pullRepo, addRepo, listTopics, type VaultId } from "./workspace"
 // sandboxes module removed — no /api/sandboxes/* routes in the profile model.
 // Use /api/profiles + /api/personal/default-profiles instead.
@@ -49,7 +51,7 @@ import {
   workspaceRepoDir,
   workspaceReposDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadPersonalClaudeJson, type ProviderConfig, type ModelEntry } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, parseDefault, type ProviderConfig, type ModelEntry } from "./config"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard } from "./kanban"
 import { printBootstrapBanner } from "./bootstrap"
 import {
@@ -107,6 +109,11 @@ app.get("/api/version", (c) => {
   try { commit = execSync("git rev-parse HEAD", { encoding: "utf8" }).trim() } catch {}
   return c.json({ branch, commit })
 })
+
+// Loop API v1 — see docs/api-v1.md. Public surface for bot frameworks + the
+// web app's chat experience. All other web features stay on internal WS/REST.
+import { buildApiV1 } from "./api-v1"
+app.route("/api/v1", buildApiV1())
 
 // ── workspace serve config ──
 
@@ -172,27 +179,56 @@ app.get("/api/serve/alias-check", requireAuth, async (c) => {
 // `default` still surfaces as the active one.
 app.get("/api/providers", requireAuth, async (c) => {
   const wCfg = await loadConfig()
-  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean }> = {}
+  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean; missingVar?: string }> = {}
   if (wCfg.providers) {
     for (const [name, p] of Object.entries(wCfg.providers)) {
       const hasKey = typeof p.apiKey === "string" && p.apiKey.length > 0
       providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "workspace", enabled: hasKey ? p.enabled : false, hasKey }
     }
   }
-  let active = wCfg.default ?? ""
+  // Workspace default — only use if the provider is enabled and has a key.
+  const wDefault = wCfg.default ?? ""
+  const wDefaultProv = wDefault ? wCfg.providers?.[parseDefault(wDefault).providerName] : undefined
+  let active = (wDefaultProv && wDefaultProv.enabled !== false && wDefaultProv.apiKey) ? wDefault : ""
   const userId = c.get("userId") as string
   try {
     const pCfg = await loadPersonalConfig(userId)
+    // Raw disk keeps the unresolved `${VAR}` apiKey refs (loadPersonalConfig
+    // substitutes them to "" when the var isn't in the vault). Used to name
+    // the missing env var below.
+    const rawDisk = await readPersonalDiskRaw(userId).catch(() => null)
     for (const [name, p] of Object.entries(pCfg.providers)) {
       const hasKey = typeof p.apiKey === "string" && p.apiKey.length > 0
-      // Only overlay if the user actually configured this provider (has a key).
-      // Template/preset providers without a key should not shadow workspace config.
       if (hasKey) {
         providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "personal", enabled: p.enabled !== false, hasKey }
+      } else if (!providers[name]) {
+        // Configured personal provider whose `${VAR}` apiKey didn't resolve
+        // (var not set in the active vault). Surface it as a disabled,
+        // keyless entry — with the missing var name — instead of silently
+        // dropping it, so the UI can tell the user which env var to set.
+        // Never shadow a keyed workspace provider of the same name (guarded
+        // by `!providers[name]`).
+        const rawApiKey = (rawDisk?.providers as any)?.[name]?.apiKey
+        const ref = describeApiKeyRef(rawApiKey, userId)
+        providers[name] = {
+          models: p.models, baseUrl: p.baseUrl, source: "personal", enabled: false, hasKey: false,
+          ...(ref.kind === "var" && ref.varName && !ref.exists ? { missingVar: ref.varName } : {}),
+        }
       }
     }
-    active = pCfg.default || Object.keys(pCfg.providers)[0] || active
-  } catch {}
+    // Only use a provider as the active default if it's enabled and has a key.
+    const parsedDefault = pCfg.default ? parseDefault(pCfg.default) : null
+    const defaultEnabled = parsedDefault?.providerName
+      && pCfg.providers[parsedDefault.providerName]?.enabled !== false
+      && pCfg.providers[parsedDefault.providerName]?.apiKey
+    const firstEnabledPersonal = Object.entries(pCfg.providers)
+      .find(([, p]) => p.enabled !== false && p.apiKey)?.[0]
+    active = (defaultEnabled ? pCfg.default : null)
+      || firstEnabledPersonal
+      || active
+  } catch (e: any) {
+    console.warn(`[loopat] /api/providers: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
+  }
   return c.json({ providers, default: active })
 })
 
@@ -394,6 +430,35 @@ app.delete("/api/admin/profiles/:name", requireAdmin, async (c) => {
   const r = await deleteProfile(name)
   if (!r.ok) return c.json({ error: r.error }, 400)
   return c.json({ ok: true })
+})
+
+// ── admin presets ──
+
+import { DEFAULT_PROVIDER_PRESETS, DEFAULT_MISE_TOOL_PRESETS } from "./presets"
+
+app.get("/api/admin/presets", requireAdmin, async (c) => {
+  const cfg = await loadConfig()
+  const presets = cfg.presets ?? {
+    providerPresets: DEFAULT_PROVIDER_PRESETS,
+    miseToolPresets: DEFAULT_MISE_TOOL_PRESETS,
+  }
+  return c.json(presets)
+})
+
+app.put("/api/admin/presets", requireAdmin, async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  if (body.providerPresets !== undefined && !Array.isArray(body.providerPresets)) {
+    return c.json({ error: "providerPresets must be an array" }, 400)
+  }
+  if (body.miseToolPresets !== undefined && !Array.isArray(body.miseToolPresets)) {
+    return c.json({ error: "miseToolPresets must be an array" }, 400)
+  }
+  try {
+    await saveWorkspaceConfig({ presets: body })
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message ?? "save failed" }, 500)
+  }
 })
 
 // ── admin platform (system info + git pull) ──
@@ -620,13 +685,18 @@ app.post("/api/onboarding/done", requireAuth, async (c) => {
 
 // ── MCP OAuth (auth required) ──
 // loopat owns the OAuth dance entirely: discovery + DCR + auth code + PKCE
-// + token exchange happen server-side. The resulting access token is stashed
-// at `vaults/<v>/envs/MCP_<NAME>_TOKEN`; workspace `.mcp.json` references it
-// via `${MCP_<NAME>_TOKEN}` substitution (the spawned claude binary expands
-// against its own env, which inherits the vault envs we inject at spawn).
-// Per-vault by storage location → auto-encrypted by git-crypt and isolated.
+// + token exchange happen server-side. The resulting access token is written
+// to the user's personal default vault as a plain env file named by the
+// server's `Authorization: Bearer ${VAR}` header — i.e. the same env every
+// CC spawn already substitutes into request headers. MCP tokens are thus
+// indistinguishable from any other vault env (git-crypt encrypted on disk,
+// auto-injected at sandbox spawn).
 
 const VAULT_RE = /^[a-zA-Z0-9_-]+$/
+const ENV_NAME_RE = /^[A-Z_][A-Z0-9_]*$/
+// Server names can have spaces, dots etc. ("Google Drive", "Solve Intelligence").
+// Allow common printable chars; reject path/shell metas.
+const SERVER_NAME_RE = /^[A-Za-z0-9 ._-]{1,64}$/
 
 /** Best-effort recovery of the public URL the user's browser is hitting us
  *  on. Order: LOOPAT_PUBLIC_URL env → X-Forwarded-* headers → request Host
@@ -641,167 +711,54 @@ function publicBaseUrl(c: any): string {
   return `${proto}://${host}`
 }
 
-// Lists MCP servers visible to a loop, grouped by source tier:
-//   plugin:  from each plugin's .mcp.json (auto-loaded by CC when plugin loads)
-//   personal: per-user overrides
-//
-// Profile-model rewrite (2026-05): the old "sandbox tier" source
-// (.claude/.claude.json under each sandbox) is dropped; plugin .mcp.json is
-// the canonical source for team-shared MCPs. Personal still overlays.
-//
-// Query param `loopId` selects which loop's profiles to use. Without it,
-// only personal-tier servers are listed (e.g. Settings page with no loop).
+// List the MCP servers visible to a loop. Single source = the loop's merged
+// `.claude/settings.json` (composed by compose.ts from team/profile/personal
+// settings + plugin-shipped defaults). Each server reports whether its
+// `Authorization: Bearer ${VAR}` env is set in the user's personal default
+// vault — that's the `authed` flag. `authed` does NOT validate the token
+// (no expiry check, no probe), it only means "the env file exists & non-empty".
 app.get("/api/mcp-servers", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const loopId = c.req.query("loopId")
-  let profiles: string[] | undefined
+
+  let mcpServers: Record<string, any> = {}
   if (loopId) {
-    const loop = await getLoop(loopId)
-    profiles = loop?.config?.profiles
-  }
-  const ps = await loadPersonalClaudeJson(userId)
-
-  const shape = (srv: any) => ({
-    type: (srv?.type ?? "stdio") as string,
-    ...(srv?.url ? { url: srv.url as string } : {}),
-  })
-
-  // Probe OAuth support for any HTTP/SSE server with a URL. In-memory cache
-  // makes second+ calls instant; first call pays ~1-2s for N servers in
-  // parallel. Errors degrade to "unreachable" — never throw.
-  async function withOAuthSupport<T extends { type: string; url?: string }>(s: T): Promise<T & { oauthSupport?: OAuthSupport }> {
-    if (!s.url || (s.type !== "http" && s.type !== "sse")) return s
-    try {
-      return { ...s, oauthSupport: await probeOAuthSupport(s.url) }
-    } catch {
-      return { ...s, oauthSupport: "unreachable" as OAuthSupport }
-    }
-  }
-
-  // Team tier: shared workspace mcpServers from knowledge/.loopat/.claude/settings.json.
-  // Read directly (rather than via composer) because we want to show the
-  // tier even when no loop is active.
-  const { workspaceTeamSettingsPath } = await import("./paths")
-  const { readFile: rf0 } = await import("node:fs/promises")
-  const { existsSync: esync0 } = await import("node:fs")
-  let teamMcpServers: Record<string, any> = {}
-  const teamSettingsPath = workspaceTeamSettingsPath()
-  if (esync0(teamSettingsPath)) {
-    try {
-      const parsed = JSON.parse(await rf0(teamSettingsPath, "utf8"))
-      teamMcpServers = (parsed?.mcpServers ?? {}) as Record<string, any>
-    } catch (e: any) {
-      console.warn(`[mcp] team settings.json unreadable: ${e?.message ?? e}`)
-    }
-  }
-  const teamTier = await Promise.all(
-    Object.entries(teamMcpServers).map(async ([name, srv]) =>
-      withOAuthSupport({ name, ...shape(srv) }),
-    ),
-  )
-
-  const personalTier = await Promise.all(
-    Object.entries(ps.mcpServers ?? {}).map(async ([name, srv]) => {
-      // Flag personal entries that shadow a same-named team entry so the UI
-      // can warn (CC composition is last-wins; personal silently overrides).
-      const shadowsWorkspace = name in teamMcpServers
-      return { ...(await withOAuthSupport({ name, ...shape(srv) })), shadowsWorkspace }
-    }),
-  )
-
-  // Plugin tier: scan each enabled plugin's .mcp.json. CC auto-registers
-  // these at runtime when the plugin loads; we surface them here so users
-  // can see + reason about them without spawning a session.
-  const { lookupPluginInstallPath } = await import("./plugin-installer")
-  const { loopClaudeDir: lcd } = await import("./paths")
-  const { readFile: rf } = await import("node:fs/promises")
-  const { existsSync: esync } = await import("node:fs")
-  const { join: pjoin } = await import("node:path")
-  // Read enabledPlugins from the loop's merged settings and look each one up.
-  // With no loopId (Settings page), no plugin tier.
-  type PluginEntry = { name: string; type: string; url?: string; pluginSource: string; oauthSupport?: OAuthSupport }
-  const pluginTierRaw: PluginEntry[] = []
-  if (loopId) {
-    const settingsPath = pjoin(lcd(loopId), "settings.json")
-    if (esync(settingsPath)) {
+    const { loopClaudeDir } = await import("./paths")
+    const { readFile: rf } = await import("node:fs/promises")
+    const settingsPath = pathJoin(loopClaudeDir(loopId), "settings.json")
+    if (existsSync(settingsPath)) {
       try {
-        const settings = JSON.parse(await rf(settingsPath, "utf8")) as {
-          enabledPlugins?: Record<string, boolean>
-        }
-        const enabled = Object.entries(settings.enabledPlugins ?? {})
-          .filter(([_, v]) => v)
-          .map(([k]) => k)
-        for (const spec of enabled) {
-          const path = await lookupPluginInstallPath(spec)
-          if (!path) continue
-          const mcpPath = pjoin(path, ".mcp.json")
-          if (!esync(mcpPath)) continue
-          try {
-            const j = JSON.parse(await rf(mcpPath, "utf8"))
-            for (const [srvName, srv] of Object.entries((j?.mcpServers ?? {}) as Record<string, any>)) {
-              pluginTierRaw.push({ name: srvName, ...shape(srv), pluginSource: spec })
-            }
-          } catch (e: any) {
-            console.warn(`[mcp] plugin ${spec} .mcp.json unreadable: ${e?.message ?? e}`)
-          }
-        }
+        const j = JSON.parse(await rf(settingsPath, "utf8"))
+        mcpServers = (j?.mcpServers ?? {}) as Record<string, any>
       } catch (e: any) {
-        console.warn(`[mcp] loop ${loopId} settings read failed: ${e?.message ?? e}`)
+        console.warn(`[mcp] loop ${loopId} settings unreadable: ${e?.message ?? e}`)
       }
     }
   }
-  const pluginTier = await Promise.all(pluginTierRaw.map((e) => withOAuthSupport(e)))
 
-  return c.json({
-    tiers: [
-      {
-        id: "team",
-        label: "Workspace MCPs (team-shared)",
-        path: "context/knowledge/.loopat/.claude/settings.json",
-        servers: teamTier,
-      },
-      {
-        id: "plugin",
-        label: "Plugin MCPs (auto-loaded from profile-declared plugins)",
-        path: "",
-        servers: pluginTier,
-      },
-      {
-        id: "personal",
-        label: "Personal MCPs (per-user, your overrides)",
-        path: `personal/${userId}/.loopat/.claude/settings.json`,
-        servers: personalTier,
-      },
-    ],
-  })
+  const envs = await loadVaultEnvs(userId, DEFAULT_VAULT)
+
+  const servers = await Promise.all(
+    Object.entries(mcpServers).map(async ([name, srv]) => {
+      const type = (srv?.type ?? "stdio") as string
+      const url = (srv as any)?.url as string | undefined
+      const authTokenEnv = parseBearerEnvName(srv)
+      const authed = authTokenEnv ? !!envs[authTokenEnv] : false
+      let oauthSupport: OAuthSupport | undefined
+      if (url && (type === "http" || type === "sse")) {
+        try {
+          oauthSupport = await probeOAuthSupport(url)
+        } catch {
+          oauthSupport = "unreachable"
+        }
+      }
+      return { name, type, url, authTokenEnv, authed, oauthSupport }
+    }),
+  )
+
+  return c.json({ servers })
 })
 
-app.get("/api/mcp-auth", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const vault = c.req.query("vault") || "default"
-  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault name" }, 400)
-  // Connected = the vault env file `MCP_<NAME>_TOKEN` exists and is non-empty.
-  // Server names are walked from merged settings.json + plugin .mcp.json
-  // dynamically at /api/mcp-servers — but here we don't know that set, so we
-  // just enumerate all MCP_*_TOKEN env files and let the UI cross-reference.
-  const { loadVaultEnvs } = await import("./vaults")
-  const envs = await loadVaultEnvs(userId, vault)
-  const summary: Record<string, { connected: boolean; varName: string }> = {}
-  for (const [varName, value] of Object.entries(envs)) {
-    const m = varName.match(/^MCP_(.+)_TOKEN$/)
-    if (!m) continue
-    // The reverse mapping (env var → server name) isn't deterministic for
-    // server names with spaces / dashes (both collapse to underscores). UI
-    // uses varName for keying; if it needs the human server name, it should
-    // look it up via /api/mcp-servers and apply mcpServerEnvVarName().
-    summary[varName] = { connected: !!value, varName }
-  }
-  return c.json(summary)
-})
-
-// Server names from plugin .mcp.json can have spaces, dots etc. ("Google Drive",
-// "Solve Intelligence"). Allow common printable chars; reject path/shell metas.
-const SERVER_NAME_RE = /^[A-Za-z0-9 ._-]{1,64}$/
 // Force re-probe of OAuth support. POST with no body clears entire cache;
 // body {url: ...} evicts just that URL. Useful after admin fixes a server
 // URL or adds a previously-unreachable server.
@@ -816,13 +773,11 @@ app.post("/api/mcp-auth/start", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
   const serverName = typeof body.serverName === "string" ? body.serverName.trim() : ""
-  const vault = typeof body.vault === "string" && body.vault ? body.vault.trim() : "default"
   const loopId = typeof body.loopId === "string" ? body.loopId.trim() : ""
   if (!serverName || !SERVER_NAME_RE.test(serverName)) return c.json({ error: "invalid serverName" }, 400)
-  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault" }, 400)
+  if (!loopId) return c.json({ error: "loopId required" }, 400)
   const r = await startMcpAuth({
     user: userId,
-    vault,
     serverName,
     loopId,
     publicBaseUrl: publicBaseUrl(c),
@@ -839,16 +794,16 @@ app.get("/api/mcp-auth/callback", async (c) => {
   const code = c.req.query("code") ?? ""
   const errParam = c.req.query("error")
   if (errParam) {
-    return c.redirect(`/settings/mcp?status=error&reason=${encodeURIComponent(errParam)}`)
+    return c.redirect(`/?mcp_auth=error&reason=${encodeURIComponent(errParam)}`)
   }
   if (!state || !code) {
-    return c.redirect(`/settings/mcp?status=error&reason=missing_state_or_code`)
+    return c.redirect(`/?mcp_auth=error&reason=missing_state_or_code`)
   }
   const r = await completeMcpAuth({ state, code })
   if (!r.ok) {
-    return c.redirect(`/settings/mcp?status=error&reason=${encodeURIComponent(r.error)}`)
+    return c.redirect(`/?mcp_auth=error&reason=${encodeURIComponent(r.error)}`)
   }
-  return c.redirect(`/settings/mcp?status=ok&server=${encodeURIComponent(r.serverName)}`)
+  return c.redirect(`/?mcp_auth=ok&server=${encodeURIComponent(r.serverName)}`)
 })
 
 // Restart the in-memory LoopSession for a loop (interrupt the running
@@ -866,13 +821,15 @@ app.post("/api/loops/:id/restart-session", requireAuth, async (c) => {
   return c.json({ ok: true, restarted })
 })
 
-app.delete("/api/mcp-auth/:server", requireAuth, async (c) => {
+// "Forget" an MCP token = delete the env file in the user's personal default
+// vault. The UI passes the env name from /api/mcp-servers' `authTokenEnv`.
+// This endpoint deliberately accepts any valid env name (not MCP-specific):
+// MCP tokens are indistinguishable from other vault envs in the new design.
+app.delete("/api/envs/:name", requireAuth, async (c) => {
   const userId = c.get("userId") as string
-  const server = c.req.param("server")
-  const vault = c.req.query("vault") || "default"
-  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault" }, 400)
-  if (!SERVER_NAME_RE.test(server)) return c.json({ error: "invalid server name" }, 400)
-  await deleteVaultEnv(userId, vault, mcpServerEnvVarName(server))
+  const name = c.req.param("name")
+  if (!ENV_NAME_RE.test(name)) return c.json({ error: "invalid env name" }, 400)
+  await deleteVaultEnv(userId, DEFAULT_VAULT, name)
   return c.json({ ok: true })
 })
 
@@ -905,6 +862,29 @@ app.put("/api/tiers/:tier/settings", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const { saveTierSettings } = await import("./tiers")
   const r = await saveTierSettings(tierId, body, userId)
+  if (!r.ok) return c.json({ error: r.error }, 400)
+  return c.json({ ok: true })
+})
+
+app.get("/api/tiers/:tier/mise-config", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const tierId = c.req.param("tier") ?? ""
+  const { getTierMiseConfig } = await import("./tiers")
+  return c.json(await getTierMiseConfig(tierId, userId))
+})
+
+app.put("/api/tiers/:tier/mise-config", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const tierId = c.req.param("tier") ?? ""
+  const me = await findUser(userId)
+  const isAdmin = me?.role === "admin"
+  if ((tierId === "team" || tierId.startsWith("profile:")) && !isAdmin) {
+    return c.json({ error: "admin required for team/profile tiers" }, 403)
+  }
+  const body = await c.req.json().catch(() => ({}))
+  const content = typeof body.content === "string" ? body.content : ""
+  const { saveTierMiseConfig } = await import("./tiers")
+  const r = await saveTierMiseConfig(tierId, content, userId)
   if (!r.ok) return c.json({ error: r.error }, 400)
   return c.json({ ok: true })
 })
@@ -1299,9 +1279,12 @@ app.post("/api/personal/delete", requireAuth, async (c) => {
 })
 
 // Pull from remote. Stashes local changes, fetches, merges, then pops stash.
+// If `force: true` is passed in the body, discards all local changes instead
+// of stashing (for recovering from stash failures).
 app.post("/api/personal/pull", requireAuth, async (c) => {
   const userId = c.get("userId") as string
-  const r = await pullPersonalFromRemote(userId)
+  const body = await c.req.json().catch(() => ({}))
+  const r = await pullPersonalFromRemote(userId, { force: !!body.force })
   if (!r.ok) {
     const status: Record<string, unknown> = { error: r.error }
     if (r.conflicts) status.conflicts = r.conflicts
@@ -1673,6 +1656,16 @@ app.post("/api/loops/:id/strip-thinking", requireAuth, async (c) => {
   return c.json(r)
 })
 
+// List sub-agents composed into this loop's .claude/agents/ (workspace +
+// personal tiers). Returns {name, description, color?} per agent — same shape
+// consumed by the @-mention dropdown in Composer. Read-only; auth required.
+app.get("/api/loops/:id/agents", requireAuth, async (c) => {
+  const id = c.req.param("id") ?? ""
+  if (!(await loopExists(id))) return c.json({ error: "not found" }, 404)
+  const agents = await listLoopAgents(id)
+  return c.json({ agents })
+})
+
 app.get("/api/loops/:id/context", requireAuth, async (c) => {
   const id = c.req.param("id") ?? ""
   if (!(await loopExists(id))) return c.json({ error: "not found" }, 404)
@@ -1689,6 +1682,15 @@ app.get("/api/loops/:id/files", requireAuth, async (c) => {
   if (!(await loopExists(id))) return c.json({ error: "not found" }, 404)
   const path = c.req.query("path") ?? ""
   return c.json({ entries: await listDir(id, path) })
+})
+
+// Recursive file tree — single call returns all files under a path.
+// The frontend FilePicker uses this instead of recursively calling /files.
+app.get("/api/loops/:id/files/tree", requireAuth, async (c) => {
+  const id = c.req.param("id") ?? ""
+  if (!(await loopExists(id))) return c.json({ error: "not found" }, 404)
+  const path = c.req.query("path") ?? ""
+  return c.json({ entries: await listDirRecursive(id, path) })
 })
 
 app.get("/api/loops/:id/file", requireAuth, async (c) => {
@@ -2668,12 +2670,21 @@ app.get(
         },
       }
     }
+    // Read client dimensions from query params so we can resize the PTY
+    // before replaying scrollback — avoids displaying 80×24 content on a
+    // larger terminal, which misplaces the cursor.
+    const qCols = parseInt(c.req.query("cols") || "0")
+    const qRows = parseInt(c.req.query("rows") || "0")
     let attachedTerm: any = null
     return {
       async onOpen(_e, ws) {
         attachedTerm = ws
         try {
-          await attachTerm(id, ws)
+          if (qCols > 0 && qRows > 0) {
+            await attachTerm(id, ws, qCols, qRows)
+          } else {
+            await attachTerm(id, ws)
+          }
         } catch (e: any) {
           attachedTerm = null
           const msg = e?.message ?? String(e)
@@ -2790,9 +2801,17 @@ app.get(
             const permissionMode = typeof pm === "string" && validModes.includes(pm)
               ? pm as "default" | "acceptEdits" | "bypassPermissions" | "plan" | "dontAsk" | "auto"
               : undefined
-            // Validate optional images: base64-encoded image blocks pasted
-            // from the composer. Drop anything that doesn't look right rather
-            // than letting bad input reach the SDK.
+            // /goal: extract goal, persist to meta, set on session.
+            // Rewrite the text so CC sees a natural-language message instead
+            // of an unrecognized slash command.
+            const goalMatch = msg.text.match(/^\/goal\s+(.+)/)
+            if (goalMatch) {
+              const goal = goalMatch[1].trim()
+              const setAt = new Date().toISOString()
+              session.setGoal(goal, setAt)
+              patchLoopMeta(id, { config: { ...(meta?.config ?? {}), goal, goalSetAt: setAt, goalStatus: "active" } }).catch(() => {})
+              msg.text = `My goal is: ${goal}`
+            }
             const allowedMedia = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
             const MAX_IMAGES_PER_MSG = 20
             const MAX_IMAGE_BYTES = 10 * 1024 * 1024 // matches FE cap
@@ -2804,13 +2823,17 @@ app.get(
                 const data = (raw as any).data
                 if (typeof mediaType !== "string" || !allowedMedia.has(mediaType)) continue
                 if (typeof data !== "string" || data.length === 0) continue
-                // base64 data length is ~4/3 the byte length; cheap upper-bound check
                 if (data.length > Math.ceil(MAX_IMAGE_BYTES * 4 / 3)) continue
                 const filename = typeof (raw as any).filename === "string" ? (raw as any).filename : undefined
                 images.push({ mediaType: mediaType as any, data, ...(filename ? { filename } : {}) })
               }
             }
-            session.sendUserText(msg.text, permissionMode, images.length > 0 ? images : undefined)
+            // Fire-and-forget; .catch() keeps a provider misconfig (or any
+            // ensureStarted throw) from becoming an unhandled rejection.
+            session.sendUserText(msg.text, permissionMode, images.length > 0 ? images : undefined).catch((err) => {
+              console.error(`[loop:${id.slice(0, 8)}] sendUserText failed:`, err)
+              try { ws.send(JSON.stringify({ type: "error", message: err?.message ?? "failed to send message" })) } catch {}
+            })
           } else if (msg?.type === "clear") {
             session.clear(userId ?? "anon")
           } else if (msg?.type === "interrupt") {
@@ -2835,6 +2858,14 @@ app.get(
                 try { ws.send(JSON.stringify({ type: "context_usage", ...usage })) } catch {}
               }
             }).catch(() => {})
+          } else if (msg?.type === "set_goal") {
+            const goal = typeof msg.goal === "string" && msg.goal.trim() ? msg.goal.trim() : null
+            const setAt = goal ? new Date().toISOString() : undefined
+            session.setGoal(goal, setAt)
+            patchLoopMeta(id, { config: { ...(meta?.config ?? {}), goal: goal ?? undefined, goalSetAt: setAt ?? undefined, goalStatus: goal ? "active" : undefined } }).catch(() => {})
+          } else if (msg?.type === "complete_goal") {
+            session.completeGoal()
+            patchLoopMeta(id, { config: { ...(meta?.config ?? {}), goalStatus: "completed" } }).catch(() => {})
           } else if (msg?.type === "provider_select" && typeof msg.provider === "string") {
             const ok = session.setProvider(msg.provider)
             if (ok) {
@@ -2842,6 +2873,8 @@ app.get(
               const selectedModel = typeof msg.model === "string" ? msg.model : undefined
               // Persist to loop meta so it survives reloads
               patchLoopMeta(id, { config: { default_model: msg.provider, default_model_source: source, ...(selectedModel ? { default_model_id: selectedModel } : {}) } }).catch(() => {})
+              const newDefault = selectedModel ? `${msg.provider}/${selectedModel}` : msg.provider
+              savePersonalConfig(userId, { default: newDefault }).catch(() => {})
               try {
                 // Resolve provider info: personal first, then workspace fallback.
                 let p: ProviderConfig | undefined
@@ -2982,11 +3015,28 @@ import "./serve"
 const serveHost = process.env.LOOPAT_SERVE_HOST ?? "127.0.0.1"
 const servePort = process.env.LOOPAT_SERVE_PORT ?? "7788"
 
-// Probe $HOME overlay support up front so the first user-facing spawn
-// doesn't pay for it (and the warning lands in boot logs, not mid-session).
-import { isHomeOverlaySupported } from "./bwrap"
-const overlayOk = await isHomeOverlaySupported()
-console.log(`[loopat] sandbox $HOME overlay: ${overlayOk ? "enabled" : "disabled (tmpfs fallback)"}`)
+// Probe podman availability up front so misconfigured hosts fail loudly on
+// boot rather than mid-session.
+import { probePodman, stopAllWorkspaceContainers } from "./podman"
+const podmanProbe = await probePodman()
+if (podmanProbe.ok) {
+  console.log(`[loopat] sandbox runtime: ${podmanProbe.version}`)
+} else {
+  console.warn(`[loopat] sandbox runtime: NOT AVAILABLE — ${podmanProbe.hint}`)
+  console.warn(`[loopat] chat / terminal will fail until podman is installed.`)
+}
+
+// On graceful shutdown, stop every loopat-managed container so the host
+// isn't left with orphaned sandbox processes after the server dies.
+const stopAllOnExit = async () => {
+  try {
+    await stopAllWorkspaceContainers()
+  } catch (e: any) {
+    console.warn(`[loopat] stop-all on exit failed: ${e?.message ?? e}`)
+  }
+}
+process.on("SIGINT", () => { void stopAllOnExit().finally(() => process.exit(0)) })
+process.on("SIGTERM", () => { void stopAllOnExit().finally(() => process.exit(0)) })
 
 // Plugin caching is delegated to CC itself — admin uses `claude plugin
 // install` inside each sandbox's .claude/ dir. No loopat-side prewarm.
@@ -2994,10 +3044,11 @@ console.log(`[loopat] sandbox $HOME overlay: ${overlayOk ? "enabled" : "disabled
 console.log(`[loopat] server listening on http://${hostname}:${port}`)
 console.log(`[loopat] workspace serve listening on http://${serveHost}:${servePort}`)
 
-export default {
+const server = Bun.serve({
   port,
   hostname,
   fetch: app.fetch,
   websocket,
-}
+})
 
+export { server }

@@ -9,6 +9,9 @@ import { getVersion, getBuildInfo, type ModelEntry } from "@/api"
 
 type SlashCommandInfo = { name: string; description: string }
 
+/** Sub-agent metadata, mirrors server's AgentMeta (compose.ts). */
+export type AgentMeta = { name: string; description: string; color?: string }
+
 function normalizeSlashCommands(cmds: unknown[]): SlashCommandInfo[] {
   const result: SlashCommandInfo[] = []
   for (const c of cmds) {
@@ -388,6 +391,8 @@ export interface LoopRuntimeExtra {
    *  ("loopat:onboarding"). Empty until the first init message arrives;
    *  may include duplicates if CC ever reports them — caller should dedup. */
   availableSlashCommands: SlashCommandInfo[]
+  /** Sub-agents composed into this loop, for the @-mention dropdown. */
+  availableAgents: AgentMeta[]
   /** Set by Composer before navigating history with ArrowUp/ArrowDown.
    *  SlashCommand reads it to suppress the dropdown so it doesn't pop up
    *  when the history entry happens to start with "/". */
@@ -396,6 +401,18 @@ export interface LoopRuntimeExtra {
   hasOlderMessages: boolean
   /** Load and render the next batch of older messages. */
   loadMoreMessages: () => void
+  /** Current render window size. Outline retry uses it as a dep to know
+   *  when more messages have actually been rendered after loadMore. */
+  renderCount: number
+  /** User-message summaries for the outline drawer. Built from the full
+   *  aggregated list so the outline shows every message regardless of the
+   *  current render window. */
+  userMessages: { id: string; index: number; time: string; preview: string }[]
+  /** Expand the render window so the message with this id is included.
+   *  Returns true if the message was already in-window (no expansion
+   *  needed), false if the window grew. Used by outline jump to avoid
+   *  walking through many loadMore batches one at a time. */
+  expandToMessage: (messageId: string) => boolean
   /** Increments on each new overall turn / reconnect. ClaudeStatus uses it
    *  to force-restart the elapsed timer (as a useEffect dep). */
   turnGeneration: number
@@ -415,6 +432,14 @@ export interface LoopRuntimeExtra {
   openFile?: (path: string) => void
   /** File blocks sent with the last user message (for UserMessage rendering). */
   lastSentFiles?: { path: string; content: string }[]
+  /** Active goal set via /goal (null = no active goal). */
+  goal: string | null
+  goalSetAt: string | null
+  goalStatus: "active" | "completed" | null
+  /** Set or clear the active goal (null to clear). */
+  setGoal: (goal: string | null) => void
+  /** Mark the current goal as completed. */
+  completeGoal: () => void
 }
 
 const LoopRuntimeCtx = createContext<LoopRuntimeExtra>({
@@ -449,15 +474,24 @@ const LoopRuntimeCtx = createContext<LoopRuntimeExtra>({
   showHistory: false,
   toggleShowHistory: () => {},
   availableSlashCommands: [],
+  availableAgents: [],
   suppressSlashRef: { current: false },
   hasOlderMessages: false,
   loadMoreMessages: () => {},
+  renderCount: 0,
+  userMessages: [],
+  expandToMessage: () => true,
   turnGeneration: 0,
   turnStartedAt: null,
   getStreamingTokenCount: () => 0,
   getWaitingForResponse: () => true,
   contextTokens: 0,
   cumulativeTokens: 0,
+  goal: null,
+  goalSetAt: null,
+  goalStatus: null,
+  setGoal: () => {},
+  completeGoal: () => {},
 })
 
 export function useLoopRuntimeExtra(): LoopRuntimeExtra {
@@ -500,8 +534,25 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       return ["help", "model", "compress", "review", "init", "foxtrot"].map(name => ({ name, description: "" }))
     },
   )
+
+  // Sub-agents composed into this loop's .claude/agents/. Fetched once per
+  // loopId; endpoint failure → empty array (the @-mention dropdown simply
+  // doesn't open).
+  const [availableAgents, setAvailableAgents] = useState<AgentMeta[]>([])
+  useEffect(() => {
+    if (!loopId) { setAvailableAgents([]); return }
+    let cancelled = false
+    fetch(`/api/loops/${loopId}/agents`, { credentials: "include" })
+      .then((r) => (r.ok ? r.json() : { agents: [] }))
+      .then((d) => { if (!cancelled) setAvailableAgents(Array.isArray(d?.agents) ? d.agents : []) })
+      .catch(() => { if (!cancelled) setAvailableAgents([]) })
+    return () => { cancelled = true }
+  }, [loopId])
   const suppressSlashRef = useRef(false)
   const wsRef = useRef<WebSocket | null>(null)
+  // v1 SSE subscription for live SDK messages (parallel to WS). The WS keeps
+  // delivering history + initial state + operator-feature broadcasts; v1 SSE
+  const seenUuidsRef = useRef<Set<string>>(new Set())
   // Ref (not state) so ws.onmessage closure sees fresh value without
   // re-attaching the handler. Only the gating logic inside onmessage reads it.
   const loadingHistoryRef = useRef(true)
@@ -568,6 +619,9 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
   const [thinkingOpen, setThinkingOpen] = useState(false)
   const [permissionMode, setPermissionMode] = useState<PermissionMode>("bypassPermissions")
   const permissionModeRef = useRef<PermissionMode>("bypassPermissions")
+  const [goal, setGoal] = useState<string | null>(null)
+  const [goalSetAt, setGoalSetAt] = useState<string | null>(null)
+  const [goalStatus, setGoalStatus] = useState<"active" | "completed" | null>(null)
   permissionModeRef.current = permissionMode
   const [queue, setQueue] = useState<string[]>([])
 
@@ -576,11 +630,16 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
   const [permissionPrompt, setPermissionPrompt] = useState<PermissionPrompt | null>(null)
 
   const answerPermission = useCallback((toolUseId: string, allow: boolean) => {
-    const ws = wsRef.current
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    ws.send(JSON.stringify({ type: "permission_answer", tool_use_id: toolUseId, allow }))
+    // v1: POST /loops/{id}/choices/{choice_id} { allow }
+    const choiceId = toolUseId.startsWith("choice_") ? toolUseId : `choice_${toolUseId}`
+    fetch(`/api/v1/loops/loop_${loopId}/choices/${choiceId}`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ allow }),
+    }).catch(() => {})
     setPermissionPrompt(null)
-  }, [])
+  }, [loopId])
 
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null)
   const [thinkingBudget, setThinkingBudget] = useState<number | null>(null)
@@ -592,6 +651,22 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     setThinkingBudget(tokens)
   }, [])
 
+  const setGoalFn = useCallback((goal: string | null) => {
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    if (goal === null) {
+      ws.send(JSON.stringify({ type: "set_goal", goal: null }))
+    } else {
+      ws.send(JSON.stringify({ type: "set_goal", goal: goal.trim() }))
+    }
+  }, [])
+
+  const completeGoal = useCallback(() => {
+    const ws = wsRef.current
+    if (!ws || ws.readyState !== WebSocket.OPEN) return
+    ws.send(JSON.stringify({ type: "complete_goal" }))
+  }, [])
+
   const getContextUsage = useCallback(() => {
     const ws = wsRef.current
     if (!ws || ws.readyState !== WebSocket.OPEN) return
@@ -600,9 +675,14 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
 
   const sendAnswers = useMemo(() => {
     const fn = (toolUseId: string, answers: Record<string, string>) => {
-      const ws = wsRef.current
-      if (!ws || ws.readyState !== WebSocket.OPEN) return
-      ws.send(JSON.stringify({ type: "answers", tool_use_id: toolUseId, answers }))
+      // v1: POST /loops/{id}/choices/{choice_id} { answers }
+      const choiceId = toolUseId.startsWith("choice_") ? toolUseId : `choice_${toolUseId}`
+      fetch(`/api/v1/loops/loop_${loopId}/choices/${choiceId}`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ answers }),
+      }).catch(() => {})
       setQuestionsObj((prev) => {
         if (!(toolUseId in prev)) return prev
         const next = { ...prev }
@@ -611,7 +691,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       })
     }
     return fn
-  }, [])
+  }, [loopId])
 
   // Expose as stable read-only Maps that re-render when version bumps
   const toolProgressMap = useMemo(() => {
@@ -727,12 +807,58 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     setRenderCount(prev => prev + RENDER_WINDOW_BATCH)
   }, [])
 
-  const onCancel = useCallback(async () => {
-    const ws = wsRef.current
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
-    ws.send(JSON.stringify({ type: "interrupt" }))
-    setRunning(false)
+  // Summaries of every user message in the loop — feeds the outline drawer.
+  // Built from the full aggregated list, not visibleMessages, so the outline
+  // covers history that hasn't been rendered yet. Cost is O(aggregated.length)
+  // on each new message, which is fine even for very long conversations.
+  const userMessages = useMemo(() => {
+    const out: { id: string; index: number; time: string; preview: string }[] = []
+    let i = 0
+    for (const m of aggregated) {
+      if ((m as any).role !== "user") continue
+      const id = (m as any).id as string
+      const parts = (m as any).content as any[] | undefined
+      let text = ""
+      if (Array.isArray(parts)) {
+        for (const p of parts) {
+          if (p?.type === "text") text += p.text ?? ""
+        }
+      }
+      const preview = text.replace(/(?:\n|^)# File: .+?\n```\w*\n[\s\S]*?```\n/g, "").trim().slice(0, 100)
+      const tsMatch = typeof id === "string" ? id.match(/(\d{13})/) : null
+      const time = tsMatch ? new Date(parseInt(tsMatch[1], 10)).toLocaleTimeString() : ""
+      out.push({ id, index: ++i, time, preview })
+    }
+    return out
+  }, [aggregated])
+
+  // Expand the render window so a specific message is included. Returns true
+  // if the message was already in-window; false if the window had to grow.
+  // Outline jump uses this to skip ahead in one bump instead of N loadMore
+  // cascades (each of which would trigger scroll-anchor compensation).
+  const aggregatedRef = useRef(aggregated)
+  aggregatedRef.current = aggregated
+  const renderCountRef = useRef(renderCount)
+  renderCountRef.current = renderCount
+  const expandToMessage = useCallback((messageId: string) => {
+    const agg = aggregatedRef.current
+    const idx = agg.findIndex(m => (m as any).id === messageId)
+    if (idx < 0) return true // unknown id — nothing to do
+    const neededFromEnd = agg.length - idx
+    if (neededFromEnd <= renderCountRef.current) return true
+    const next = Math.ceil(neededFromEnd / RENDER_WINDOW_BATCH) * RENDER_WINDOW_BATCH
+    setRenderCount(prev => Math.max(prev, next))
+    return false
   }, [])
+
+  const onCancel = useCallback(async () => {
+    // v1: POST /loops/{id}/interrupt
+    fetch(`/api/v1/loops/loop_${loopId}/interrupt`, {
+      method: "POST",
+      credentials: "include",
+    }).catch(() => {})
+    setRunning(false)
+  }, [loopId])
 
   const onClearQueue = useCallback(() => {
     const ws = wsRef.current
@@ -748,7 +874,6 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
 
   const enqueueMessage = useCallback((text: string, images?: ImageInput[]) => {
     const ws = wsRef.current
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
     if (!running) {
       setRunning(true)
       setTurnGeneration((v) => v + 1)
@@ -756,14 +881,55 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       setTurnStartedAt(now)
       try { sessionStorage.setItem(TURN_START_KEY, String(now)) } catch {}
     }
-    const payload: Record<string, unknown> = {
-      type: "user",
-      text,
-      permissionMode: permissionModeRef.current,
+    const sendUserWS = (payloadText: string) => {
+      const payload: Record<string, unknown> = {
+        type: "user",
+        text: payloadText,
+        permissionMode: permissionModeRef.current,
+      }
+      if (images && images.length > 0) payload.images = images
+      ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(payload))
     }
-    if (images && images.length > 0) payload.images = images
-    ws.send(JSON.stringify(payload))
-  }, [running, TURN_START_KEY])
+
+    // v1: POST /loops/{id}/messages. image attachments still go via WS until
+    // v1 supports them (rare path: user pastes a screenshot or similar).
+    const postV1 = (content: string) => {
+      fetch(`/api/v1/loops/loop_${loopId}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ content, permission_mode: permissionModeRef.current }),
+      }).catch(() => {})
+    }
+
+    // /goal: goal management stays on WS (operator-only feature).
+    const goalMatch = text.match(/^\/goal\s+(.+)/)
+    const bareGoal = text.match(/^\/goal$/)
+    if (goalMatch) {
+      const arg = goalMatch[1].trim()
+      if (arg === "done") {
+        ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "complete_goal" }))
+        return
+      }
+      if (arg === "clear") {
+        ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: null }))
+        return
+      }
+      ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: arg }))
+      if (images && images.length > 0) {
+        sendUserWS(`My goal is: ${arg}`)
+      } else {
+        postV1(`My goal is: ${arg}`)
+      }
+    } else if (bareGoal) {
+      ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: null }))
+    } else if (images && images.length > 0) {
+      // Images attachment: still WS (v1 doesn't support image blocks yet).
+      sendUserWS(text)
+    } else {
+      postV1(text)
+    }
+  }, [running, TURN_START_KEY, loopId])
 
   const toggleShowHistory = useCallback(() => {
     setShowHistory((v) => !v)
@@ -793,8 +959,8 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
   }, [tokenUsageVersion, taskVersion, streamingTokensVersion])
 
   const extra = useMemo<LoopRuntimeExtra>(
-    () => ({ toolProgressMap, taskMap, questions: questionsReadonlyMap, sendAnswers, thinkingOpen, setThinkingOpen, permissionMode, setPermissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, provider, selectProvider, clearContext, thinkingBlockCount, loopId: loopId ?? "", loadingHistory, agentToolUseIds, childMessagesByAgentId, isRunning: running, enqueueMessage, queue, clearQueue: onClearQueue, removeFromQueue: onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, suppressSlashRef, hasOlderMessages, loadMoreMessages, turnGeneration, turnStartedAt, getStreamingTokenCount, getWaitingForResponse, contextTokens, cumulativeTokens, openFile }),
-    [toolProgressMap, taskMap, questionsReadonlyMap, sendAnswers, thinkingOpen, permissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, provider, selectProvider, clearContext, thinkingBlockCount, loopId, loadingHistory, agentToolUseIds, childMessagesByAgentId, running, enqueueMessage, queue, onClearQueue, onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, hasOlderMessages, loadMoreMessages, turnGeneration, turnStartedAt, contextTokens, cumulativeTokens, openFile],
+    () => ({ toolProgressMap, taskMap, questions: questionsReadonlyMap, sendAnswers, thinkingOpen, setThinkingOpen, permissionMode, setPermissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, provider, selectProvider, clearContext, thinkingBlockCount, loopId: loopId ?? "", loadingHistory, agentToolUseIds, childMessagesByAgentId, isRunning: running, enqueueMessage, queue, clearQueue: onClearQueue, removeFromQueue: onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, availableAgents, suppressSlashRef, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, turnGeneration, turnStartedAt, getStreamingTokenCount, getWaitingForResponse, contextTokens, cumulativeTokens, openFile, goal, goalSetAt, goalStatus, setGoal: setGoalFn, completeGoal }),
+    [toolProgressMap, taskMap, questionsReadonlyMap, sendAnswers, thinkingOpen, permissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, provider, selectProvider, clearContext, thinkingBlockCount, loopId, loadingHistory, agentToolUseIds, childMessagesByAgentId, running, enqueueMessage, queue, onClearQueue, onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, availableAgents, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, turnGeneration, turnStartedAt, contextTokens, cumulativeTokens, openFile],
   )
 
   useEffect(() => {
@@ -827,10 +993,14 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       setContextTokensVersion((v) => v + 1)
       setQuestionsObj({})
       setPermissionPrompt(null)
+      setGoal(null)
+      setGoalSetAt(null)
+      setGoalStatus(null)
       setContextUsage(null)
       setThinkingBudget(null)
       setThinkingOpen(false)
       replayBufRef.current = []
+      seenUuidsRef.current = new Set()
       const ws = new WebSocket(url)
       wsRef.current = ws
 
@@ -869,6 +1039,14 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       }
       ws.onerror = () => setConnected(false)
       const dispatchMsg = (m: any) => {
+        // Dedupe by uuid for SDK messages — both WS and v1 SSE deliver the
+        // same messages; whichever arrives first wins, the other is dropped.
+        // Non-uuid messages (queue_update, viewers, etc.) are idempotent
+        // state updates and safe to re-apply.
+        if (typeof m?.uuid === "string") {
+          if (seenUuidsRef.current.has(m.uuid)) return
+          seenUuidsRef.current.add(m.uuid)
+        }
         if (m?.type === "viewers") {
           setViewers(typeof m.count === "number" ? m.count : 0)
           return
@@ -902,6 +1080,19 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
           const validModes = ["default", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto"]
           if (validModes.includes(m.mode)) {
             setPermissionMode(m.mode as PermissionMode)
+          }
+          return
+        }
+
+        if (m?.type === "goal") {
+          if (m.goal && typeof m.goal === "string") {
+            setGoal(m.goal)
+            setGoalSetAt(typeof m.setAt === "string" ? m.setAt : null)
+            setGoalStatus(typeof m.status === "string" && (m.status === "active" || m.status === "completed") ? m.status : "active")
+          } else if (m.goal === null) {
+            setGoal(null)
+            setGoalSetAt(null)
+            setGoalStatus(null)
           }
           return
         }
@@ -1269,6 +1460,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
         }
         dispatchMsg(m)
       }
+
     }
 
     connect()
@@ -1313,7 +1505,6 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     } catch {}
     if (!text) return
     const ws = wsRef.current
-    if (!ws || ws.readyState !== WebSocket.OPEN) return
     setRunning(true)
     // Reset per-turn output counter only on fresh user requests, not on
     // tool-use continuations (which trigger message_start within the same turn).
@@ -1325,8 +1516,37 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     const now = Date.now()
     setTurnStartedAt(now)
     try { sessionStorage.setItem(TURN_START_KEY, String(now)) } catch {}
-    ws.send(JSON.stringify({ type: "user", text, permissionMode: permissionModeRef.current }))
-  }, [TURN_START_KEY])
+
+    const postV1 = (content: string) => {
+      fetch(`/api/v1/loops/loop_${loopId}/messages`, {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        credentials: "include",
+        body: JSON.stringify({ content, permission_mode: permissionModeRef.current }),
+      }).catch(() => {})
+    }
+
+    // /goal: goal management stays on WS (operator-only feature).
+    const goalMatch = text.match(/^\/goal\s+(.+)/)
+    const bareGoal = text.match(/^\/goal$/)
+    if (goalMatch) {
+      const arg = goalMatch[1].trim()
+      if (arg === "done") {
+        ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "complete_goal" }))
+        return
+      }
+      if (arg === "clear") {
+        ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: null }))
+        return
+      }
+      ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: arg }))
+      postV1(`My goal is: ${arg}`)
+    } else if (bareGoal) {
+      ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: null }))
+    } else {
+      postV1(text)
+    }
+  }, [TURN_START_KEY, loopId])
 
   const safeConvert = useCallback((raw: RawMsg) => {
     try {

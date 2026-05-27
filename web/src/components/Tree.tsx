@@ -52,8 +52,14 @@ export type TreeProps = {
   picked: string | null
   /** Called to load children of a directory */
   onLoadChildren: (path: string) => Promise<TreeNodeData[]>
-  /** Returns context menu items for a node */
-  getContextActions: (node: TreeNodeData) => TreeContextAction[]
+  /**
+   * Returns context menu items for a node.
+   *
+   * `ctx.children` is the node's currently-loaded children (only meaningful
+   * for dirs). `null` when the dir hasn't been expanded yet — callers that
+   * want to gate actions on emptiness must treat null as "unknown".
+   */
+  getContextActions: (node: TreeNodeData, ctx: { children: TreeNodeData[] | null }) => TreeContextAction[]
   /** Called when a context action is triggered */
   onAction: (action: string, node: TreeNodeData) => void
   /** Depth offset (default 0) */
@@ -64,6 +70,12 @@ export type TreeProps = {
   nodeClassName?: (node: TreeNodeData, depth: number, isOpen: boolean, isPicked: boolean) => string
   /** Bump to force re-fetch children for all nodes */
   reloadKey?: number
+  /**
+   * If provided, directory rows show a hover-only "+" button on the right.
+   * Clicking it calls this with the directory node — typically used to open
+   * a "new file" dialog with the path pre-filled to that directory.
+   */
+  onAddInDir?: (node: TreeNodeData) => void
 }
 
 export function Tree({
@@ -78,6 +90,7 @@ export function Tree({
   renderNode,
   nodeClassName,
   reloadKey,
+  onAddInDir,
 }: TreeProps) {
   return (
     <>
@@ -95,6 +108,7 @@ export function Tree({
           renderNode={renderNode}
           nodeClassName={nodeClassName}
           reloadKey={reloadKey}
+          onAddInDir={onAddInDir}
         />
       ))}
     </>
@@ -113,6 +127,7 @@ function TreeNode({
   renderNode,
   nodeClassName,
   reloadKey,
+  onAddInDir,
 }: {
   treeId: string
   entry: TreeNodeData
@@ -120,11 +135,12 @@ function TreeNode({
   onPick: (path: string) => void
   picked: string | null
   onLoadChildren: (path: string) => Promise<TreeNodeData[]>
-  getContextActions: (node: TreeNodeData) => TreeContextAction[]
+  getContextActions: (node: TreeNodeData, ctx: { children: TreeNodeData[] | null }) => TreeContextAction[]
   onAction: (action: string, node: TreeNodeData) => void
   renderNode?: (node: TreeNodeData, depth: number, isOpen: boolean, toggleOpen: () => void) => ReactNode
   nodeClassName?: (node: TreeNodeData, depth: number, isOpen: boolean, isPicked: boolean) => string
   reloadKey?: number
+  onAddInDir?: (node: TreeNodeData) => void
 }) {
   const [open, setOpen] = useState(() => getExpanded(treeId).has(entry.path))
   const [children, setChildren] = useState<TreeNodeData[] | null>(null)
@@ -157,6 +173,10 @@ function TreeNode({
   }, [open, entry.path, onLoadChildren, children])
 
   const handleContextMenu = (e: React.MouseEvent) => {
+    // If this node has no actions (e.g. encrypted files in personal vault),
+    // don't suppress the native menu — and don't open an empty bubble.
+    const items = getContextActions(entry, { children }).filter((a) => !a.hidden)
+    if (items.length === 0) return
     e.preventDefault()
     e.stopPropagation()
     setMenuPos({ x: e.clientX, y: e.clientY })
@@ -187,6 +207,7 @@ function TreeNode({
                   renderNode={renderNode}
                   nodeClassName={nodeClassName}
                   reloadKey={reloadKey}
+                  onAddInDir={onAddInDir}
                 />
               ))}
             </>
@@ -195,7 +216,7 @@ function TreeNode({
             <ContextMenu
               x={menuPos.x}
               y={menuPos.y}
-              items={getContextActions(entry).filter((a) => !a.hidden)}
+              items={getContextActions(entry, { children }).filter((a) => !a.hidden)}
               onAction={(action) => onAction(action, entry)}
               onClose={() => setMenuPos(null)}
             />
@@ -206,20 +227,32 @@ function TreeNode({
 
     return (
       <>
-        <div onContextMenu={handleContextMenu}>
+        <div className="relative group/treerow" onContextMenu={handleContextMenu}>
           <button
             type="button"
             onClick={toggleOpen}
             className={nodeClassName
               ? nodeClassName(entry, depth, open, false)
-              : "w-full py-1 flex items-center gap-1.5 hover:bg-gray-50 text-left group"
+              : "w-full py-1 flex items-center gap-1.5 hover:bg-gray-50 text-left"
             }
-            style={{ paddingLeft, paddingRight: 8 }}
+            style={{ paddingLeft, paddingRight: onAddInDir ? 32 : 8 }}
           >
             <span className="text-gray-500 w-3">{open ? "▾" : "▸"}</span>
             <span className="text-gray-500">{open ? <FolderOpen size={13} /> : <Folder size={13} />}</span>
             <span className="text-[13px] text-gray-900 truncate">{entry.name}</span>
           </button>
+          {onAddInDir && (
+            <button
+              type="button"
+              onClick={(e) => { e.stopPropagation(); e.preventDefault(); onAddInDir(entry) }}
+              onMouseDown={(e) => e.stopPropagation()}
+              className="absolute right-0.5 top-1/2 -translate-y-1/2 opacity-100 [@media(hover:hover)]:opacity-0 group-hover/treerow:opacity-100 focus:opacity-100 p-1 rounded text-gray-500 hover:text-gray-900 hover:bg-gray-200 transition-opacity"
+              title="new file in this directory"
+              aria-label="new file in this directory"
+            >
+              <Plus size={14} />
+            </button>
+          )}
         </div>
         {loading && (
           <div className="text-[12px] text-gray-400 italic" style={{ paddingLeft: paddingLeft + 12 }}>
@@ -242,6 +275,7 @@ function TreeNode({
                 renderNode={renderNode}
                 nodeClassName={nodeClassName}
                 reloadKey={reloadKey}
+                onAddInDir={onAddInDir}
               />
             ))}
             {children.length === 0 && (
@@ -255,7 +289,7 @@ function TreeNode({
           <ContextMenu
             x={menuPos.x}
             y={menuPos.y}
-            items={getContextActions(entry).filter((a) => !a.hidden)}
+            items={getContextActions(entry, { children }).filter((a) => !a.hidden)}
             onAction={(action) => onAction(action, entry)}
             onClose={() => setMenuPos(null)}
           />
@@ -279,7 +313,7 @@ function TreeNode({
           <ContextMenu
             x={menuPos.x}
             y={menuPos.y}
-            items={getContextActions(entry).filter((a) => !a.hidden)}
+            items={getContextActions(entry, { children: null }).filter((a) => !a.hidden)}
             onAction={(action) => onAction(action, entry)}
             onClose={() => setMenuPos(null)}
           />
@@ -311,7 +345,7 @@ function TreeNode({
           <ContextMenu
             x={menuPos.x}
             y={menuPos.y}
-            items={getContextActions(entry).filter((a) => !a.hidden)}
+            items={getContextActions(entry, { children: null }).filter((a) => !a.hidden)}
             onAction={(action) => onAction(action, entry)}
             onClose={() => setMenuPos(null)}
           />

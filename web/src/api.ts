@@ -196,14 +196,18 @@ export async function deletePersonalVault(
   return { ok: true, synced: j.synced, dataLost: j.dataLost }
 }
 
-export async function pullPersonalVault(): Promise<{
+export async function pullPersonalVault(opts?: { force?: boolean }): Promise<{
   ok: boolean
   error?: string
   conflicts?: string[]
   needsStash?: boolean
   message?: string
 }> {
-  const r = await apiFetch("/api/personal/pull", { method: "POST" })
+  const r = await apiFetch("/api/personal/pull", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ force: opts?.force ?? false }),
+  })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) {
     return {
@@ -291,23 +295,68 @@ export async function listLoops(filter: "active" | "all" | "archived" = "active"
 export async function createLoop(opts: {
   title: string
   repo?: string
-  /** Active profiles for this loop (post-2026-05 model). Base is auto-included
-   *  server-side. Empty/undefined = base + personal CLAUDE.md only, no plugins. */
+  /** Active profiles for this loop. Base is auto-included server-side.
+   *  Empty/undefined = base + personal CLAUDE.md only, no plugins. */
   profiles?: string[]
   vault?: string
+  /** Admin-only flags — still go via the internal `/api/loops` endpoint;
+   *  v1 doesn't surface them. */
   knowledgeRw?: boolean
   mountAllLoops?: boolean
 }): Promise<LoopMeta> {
-  const { knowledgeRw, mountAllLoops, ...rest } = opts
-  const body: Record<string, unknown> = { ...rest }
-  if (knowledgeRw) body.knowledge_rw = true
-  if (mountAllLoops) body.mount_all_loops = true
-  const r = await apiFetch("/api/loops", {
+  // Admin-flag path keeps using the internal endpoint (those flags aren't in v1).
+  if (opts.knowledgeRw || opts.mountAllLoops) {
+    const body: Record<string, unknown> = {
+      title: opts.title,
+      repo: opts.repo,
+      profiles: opts.profiles,
+      vault: opts.vault,
+    }
+    if (opts.knowledgeRw) body.knowledge_rw = true
+    if (opts.mountAllLoops) body.mount_all_loops = true
+    const r = await apiFetch("/api/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify(body),
+    })
+    return (await r.json()) as LoopMeta
+  }
+  // Normal create → v1 API. Translate snake_case + loop_ prefix back to the
+  // web's LoopMeta shape so existing callers don't change.
+  const r = await apiFetch("/api/v1/loops", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({
+      title: opts.title,
+      profiles: opts.profiles,
+      vault: opts.vault,
+      repo: opts.repo,
+    }),
   })
-  return (await r.json()) as LoopMeta
+  if (!r.ok) throw new Error(`createLoop failed (${r.status})`)
+  const v1 = await r.json() as {
+    id: string
+    title: string
+    created_at: string
+    created_by: string
+    archived: boolean
+    profiles: string[]
+    vault: string
+    repo: string | null
+  }
+  const rawId = v1.id.startsWith("loop_") ? v1.id.slice("loop_".length) : v1.id
+  return {
+    id: rawId,
+    title: v1.title,
+    createdAt: v1.created_at,
+    createdBy: v1.created_by,
+    archived: v1.archived,
+    repo: v1.repo ?? undefined,
+    config: {
+      profiles: v1.profiles,
+      vault: v1.vault,
+    },
+  } as LoopMeta
 }
 
 export type ProfileEntry = { name: string; description?: string }
@@ -435,6 +484,13 @@ export type FileEntry = {
 
 export async function listFiles(loopId: string, path = ""): Promise<FileEntry[]> {
   const r = await apiFetch(`/api/loops/${loopId}/files?path=${encodeURIComponent(path)}`)
+  const j = await r.json()
+  return (j.entries ?? []) as FileEntry[]
+}
+
+/** Recursively list all files under a path in one call. */
+export async function listFilesTree(loopId: string, path = ""): Promise<FileEntry[]> {
+  const r = await apiFetch(`/api/loops/${loopId}/files/tree?path=${encodeURIComponent(path)}`)
   const j = await r.json()
   return (j.entries ?? []) as FileEntry[]
 }
@@ -868,7 +924,7 @@ export async function listTopics(): Promise<TopicAggregate[]> {
 }
 
 export type ModelEntry = { id: string; enabled?: boolean; maxContextTokens?: number }
-export type ProviderInfo = { model?: string; models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean }
+export type ProviderInfo = { model?: string; models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean; missingVar?: string }
 export type ProvidersResponse = { providers: Record<string, ProviderInfo>; default: string }
 export async function getProviders(): Promise<ProvidersResponse> {
   const r = await apiFetch("/api/providers")
@@ -1185,6 +1241,41 @@ export async function getLoopTokenUsage(): Promise<LoopTokenUsage[]> {
   return (await r.json()) as LoopTokenUsage[]
 }
 
+// ── admin presets ──
+
+export type ProviderPreset = {
+  name: string
+  baseUrl: string
+  models: string[]
+}
+
+export type MiseToolPreset = {
+  name: string
+  suggestedVersion: string
+  description?: string
+  backend?: string
+}
+
+export type PresetsData = {
+  providerPresets: ProviderPreset[]
+  miseToolPresets: MiseToolPreset[]
+}
+
+export async function getAdminPresets(): Promise<PresetsData> {
+  const r = await apiFetch("/api/admin/presets")
+  if (!r.ok) return { providerPresets: [], miseToolPresets: [] }
+  return (await r.json()) as PresetsData
+}
+
+export async function updateAdminPresets(presets: PresetsData): Promise<boolean> {
+  const r = await apiFetch("/api/admin/presets", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(presets),
+  })
+  return r.ok
+}
+
 // ── admin ──
 
 export async function listAdminUsers(): Promise<AdminUser[]> {
@@ -1414,79 +1505,33 @@ export async function markOnboardingDone(): Promise<boolean> {
   return r.ok
 }
 
-// ── MCP auth ──
+// ── MCP servers ──
 
 /**
- * MCP auth status — the backend returns a map keyed by **env var name**
- * (e.g. "MCP_COOP_TOKEN") rather than server name, because env vars are the
- * physical storage and server name → env var mapping isn't 1-to-1 reversible
- * (servers with spaces / dots both collapse to underscores). UI consumers
- * derive the lookup key with `mcpServerEnvVarName(serverName)`.
+ * MCP server, as returned by /api/mcp-servers. The list is derived from the
+ * loop's merged settings.json (team + profile + personal + plugin defaults).
+ *
+ * `authed` is a pure existence check on the env file named by `authTokenEnv`
+ * in the user's personal default vault — it does NOT validate the token
+ * (no expiry check, no probe). Click "Re-authorize" anytime to refresh it.
  */
-export type McpAuthStatus = Record<string, { connected: boolean; varName: string }>
-
-/** Mirror of server `mcpServerEnvVarName` — derive the vault env file name
- *  for a given MCP server. Keep in sync with server/src/mcp-oauth.ts. */
-export function mcpServerEnvVarName(serverName: string): string {
-  const sanitized = serverName.replace(/[^A-Za-z0-9]+/g, "_").replace(/^_+|_+$/g, "").toUpperCase()
-  return `MCP_${sanitized || "SERVER"}_TOKEN`
-}
-
-/** List the user's MCP auth state for a given vault. Keyed by env var name. */
-export async function getMcpAuth(vault: string = "default"): Promise<McpAuthStatus> {
-  const r = await apiFetch(`/api/mcp-auth?vault=${encodeURIComponent(vault)}`)
-  if (!r.ok) return {}
-  return (await r.json()) as McpAuthStatus
-}
-
-/** Begin OAuth flow. Returns the authorizationUrl the browser should navigate to. */
-export async function startMcpAuth(
-  serverName: string,
-  vault: string = "default",
-  loopId?: string,
-): Promise<{ authorizationUrl?: string; error?: string }> {
-  const r = await apiFetch("/api/mcp-auth/start", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ serverName, vault, ...(loopId ? { loopId } : {}) }),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { error: j.error ?? "start failed" }
-  return { authorizationUrl: j.authorizationUrl }
-}
-
-export async function deleteMcpAuth(serverName: string, vault: string = "default"): Promise<boolean> {
-  const r = await apiFetch(`/api/mcp-auth/${encodeURIComponent(serverName)}?vault=${encodeURIComponent(vault)}`, {
-    method: "DELETE",
-  })
-  return r.ok
-}
-
-/** Public-facing MCP server config (workspace-defined). Used by Settings → MCP Auth
- *  to know which servers are available to connect. */
 export type McpServerEntry = {
   name: string
   type: "http" | "sse" | "stdio"
   url?: string
-  /** Personal-tier only: this entry shadows a same-named workspace entry. */
-  shadowsWorkspace?: boolean
-  /** Plugin-tier only: which plugin contributes this server (e.g. "privacy-legal@claude-for-legal"). */
-  pluginSource?: string
+  /** Env var name parsed from `Authorization: Bearer ${VAR}` in headers.
+   *  null when the server doesn't use a Bearer-template (stdio servers,
+   *  static-keyed servers, non-Bearer auth schemes). */
+  authTokenEnv: string | null
+  /** True iff a non-empty env file exists at `<personal default vault>/envs/<authTokenEnv>`. */
+  authed: boolean
   /** OAuth capability probe result. dcr=loopat can auto-auth; manual=admin
-   *  must register an app (loopat can't); none=no OAuth (CC handles directly);
-   *  unreachable=probe failed. */
+   *  must register an app (loopat can't); none=no OAuth (server is public or
+   *  uses non-OAuth auth); unreachable=probe failed. */
   oauthSupport?: "dcr" | "manual" | "none" | "unreachable"
 }
 
-export type McpServerTier = {
-  id: "team" | "plugin" | "personal"
-  label: string
-  /** Filesystem path (relative to LOOPAT_HOME) where this tier is configured. Empty for plugin tier. */
-  path: string
-  servers: McpServerEntry[]
-}
-
-export type McpServerInventory = { tiers: McpServerTier[] }
+export type McpServerInventory = { servers: McpServerEntry[] }
 
 export async function reprobeMcpServers(url?: string): Promise<void> {
   await apiFetch("/api/mcp-servers/reprobe", {
@@ -1499,8 +1544,32 @@ export async function reprobeMcpServers(url?: string): Promise<void> {
 export async function listMcpServers(loopId?: string): Promise<McpServerInventory> {
   const q = loopId ? `?loopId=${encodeURIComponent(loopId)}` : ""
   const r = await apiFetch(`/api/mcp-servers${q}`)
-  if (!r.ok) return { tiers: [] }
+  if (!r.ok) return { servers: [] }
   return (await r.json()) as McpServerInventory
+}
+
+/** Begin OAuth flow for an MCP server visible in the loop's merged settings.
+ *  Returns the authorizationUrl the browser should navigate to. */
+export async function startMcpAuth(
+  serverName: string,
+  loopId: string,
+): Promise<{ authorizationUrl?: string; error?: string }> {
+  const r = await apiFetch("/api/mcp-auth/start", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ serverName, loopId }),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { error: j.error ?? "start failed" }
+  return { authorizationUrl: j.authorizationUrl }
+}
+
+/** Forget an MCP token — deletes the env file from the user's personal
+ *  default vault. This is the inverse of OAuth: subsequent /api/mcp-servers
+ *  responses will show `authed: false` for any server keyed on this env. */
+export async function deleteEnv(name: string): Promise<boolean> {
+  const r = await apiFetch(`/api/envs/${encodeURIComponent(name)}`, { method: "DELETE" })
+  return r.ok
 }
 
 /** Restart a loop's in-memory SDK session — interrupt the current query()
@@ -1563,6 +1632,31 @@ export async function saveTierSettings(tierId: string, settings: Record<string, 
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(settings),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `save failed (${r.status})` }
+  return { ok: true }
+}
+
+// ── mise.toml config per tier ──
+
+export type MiseConfigResponse = {
+  content: string
+  exists: boolean
+  error?: string
+}
+
+export async function getTierMiseConfig(tierId: string): Promise<MiseConfigResponse> {
+  const r = await apiFetch(`/api/tiers/${encodeURIComponent(tierId)}/mise-config`)
+  if (!r.ok) return { content: "", exists: false, error: `fetch failed (${r.status})` }
+  return (await r.json()) as MiseConfigResponse
+}
+
+export async function saveTierMiseConfig(tierId: string, content: string): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch(`/api/tiers/${encodeURIComponent(tierId)}/mise-config`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ content }),
   })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) return { ok: false, error: j.error ?? `save failed (${r.status})` }
@@ -1688,4 +1782,37 @@ export async function saveDefaultProfiles(profiles: string[]): Promise<{ ok: boo
   const j = await r.json().catch(() => ({}))
   if (!r.ok) return { ok: false, error: j.error ?? `save failed (${r.status})` }
   return { ok: true }
+}
+
+// ── API tokens (v1 /me/tokens) ──
+
+export type ApiTokenEntry = {
+  tokenId: string
+  label: string
+  createdAt: string
+  lastUsedAt?: string
+}
+
+export async function listApiTokens(): Promise<ApiTokenEntry[]> {
+  const r = await apiFetch("/api/v1/me/tokens")
+  if (!r.ok) return []
+  const j = await r.json().catch(() => ({ tokens: [] }))
+  return j.tokens ?? []
+}
+
+export async function createApiToken(label: string): Promise<{ tokenId: string; token: string; label: string; createdAt: string } | null> {
+  const r = await apiFetch("/api/v1/me/tokens", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ label }),
+  })
+  if (!r.ok) return null
+  return await r.json().catch(() => null)
+}
+
+export async function revokeApiToken(tokenId: string): Promise<boolean> {
+  const r = await apiFetch(`/api/v1/me/tokens/${encodeURIComponent(tokenId)}`, {
+    method: "DELETE",
+  })
+  return r.ok
 }
