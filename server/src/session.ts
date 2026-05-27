@@ -778,7 +778,7 @@ class LoopSession {
           this.queueProcessing = false
           this.q = null
           this.processNextInQueue()
-<<<<<<< HEAD
+          resultReceived = true
           // Fire-and-forget: try to auto-name the loop if title is still
           // "untitled". maybeAutoName() is fully idempotent + best-effort
           // (no-ops if title is already set or user has opted out).
@@ -787,9 +787,6 @@ class LoopSession {
             const fresh = await getLoop(this.id)
             if (fresh) this.broadcast({ type: "meta_updated", meta: fresh })
           }).catch(() => {})
-=======
-          resultReceived = true
->>>>>>> upstream/main
         } else if (
           // Inject queued messages at tool-result boundaries — matching
           // real Claude Code's per-step queue consumption.

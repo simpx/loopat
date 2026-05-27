@@ -383,11 +383,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   useEffect(() => { getAdminPresets().then(d => setProviderPresets(d.providerPresets)).catch(() => {}) }, [])
 
   useEffect(() => {
-<<<<<<< HEAD
-    if (!disk) { setDraft({ default: "", providers: {} }); return }
-=======
     if (!disk) { setDraft(null); setSaved(false); return }
->>>>>>> upstream/main
     const next: ProvidersDraft = { default: "", providers: {} }
     for (const [name, val] of Object.entries(disk.providers)) {
       if (name === "default") {
