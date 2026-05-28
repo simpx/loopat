@@ -886,9 +886,9 @@ export function ServePanel() {
           <div className="flex flex-col gap-3 pl-1">
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">Domain Suffix</label>
-              <input type="text" value={domain} onChange={(e) => setDomainState(e.target.value)} placeholder="nip.io" className={inputClass} />
+              <input type="text" value={domain} onChange={(e) => setDomainState(e.target.value)} placeholder="preview.loopat-daily.alibaba-inc.com" className={inputClass} />
               <p className="text-[11px] text-gray-400 mt-0.5">
-                URL: <code className="bg-gray-50 px-1 rounded">&lt;alias&gt;{baseUrl}</code>
+                URL: <code className="bg-gray-50 px-1 rounded">&lt;alias&gt;{baseUrl || ".&lt;domain&gt;"}</code>
               </p>
             </div>
             <div className="flex items-center gap-4">
@@ -909,65 +909,10 @@ export function ServePanel() {
         )}
       </section>
 
-      {/* ── Dynamic Port ── */}
-      <section className="border-t border-gray-200 pt-5">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-gray-800">Dynamic Port</h3>
-          <Switch checked={dynEnabled} onCheckedChange={setDynEnabled} size="sm" />
-        </div>
-        <p className="text-xs text-gray-400 mb-3">
-          Direct TCP/UDP port forwarding — no domain needed. Access via <code className="bg-gray-50 px-1 rounded">host:port</code>.
-        </p>
-
-        {dynEnabled && (
-          <div className="flex flex-col gap-3 pl-1">
-            <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">Domain / IP (optional)</label>
-              <input type="text" value={dynDomain} onChange={(e) => setDynDomain(e.target.value)} placeholder={ip || "auto-detect IP"} className={inputClass} />
-              <p className="text-[11px] text-gray-400 mt-0.5">
-                Leave empty to auto-detect. Access URL: <code className="bg-gray-50 px-1 rounded">{(dynDomain || ip || "&lt;ip&gt;")}:&lt;external-port&gt;</code>
-              </p>
-            </div>
-            <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">Port Range</label>
-              <input type="text" value={dynPortRange} onChange={(e) => setDynPortRange(e.target.value)} placeholder="10000-20000" className={inputClass} />
-            </div>
-            <div className="flex items-center gap-4">
-              <label className="flex items-center gap-2 text-xs text-gray-700">
-                <Switch checked={dynUdpEnabled} onCheckedChange={setDynUdpEnabled} size="sm" /> Enable UDP
-              </label>
-              <label className="flex items-center gap-2 text-xs text-gray-700">
-                <Switch checked={dynStaticEnabled} onCheckedChange={setDynStaticEnabled} size="sm" /> Enable static file serving
-              </label>
-            </div>
-          </div>
-        )}
-      </section>
-
-      {/* ── Ephemeral Port ── */}
-      <section className="border-t border-gray-200 pt-5">
-        <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-gray-800">Ephemeral Port</h3>
-          <Switch checked={ephEnabled} onCheckedChange={setEphEnabled} size="sm" />
-        </div>
-        <p className="text-xs text-gray-400 mb-3">
-          Per-loop random host port via <code className="bg-gray-50 px-1 rounded">podman -p :inner</code>.
-          The kernel picks an unused port on each loop container start — the URL changes after every restart.
-          Recommended when you don't need a stable URL and want zero port-conflict risk.
-        </p>
-
-        {ephEnabled && (
-          <div className="flex flex-col gap-3 pl-1">
-            <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">Domain / IP (optional)</label>
-              <input type="text" value={ephDomain} onChange={(e) => setEphDomain(e.target.value)} placeholder={ip || "auto-detect IP"} className={inputClass} />
-              <p className="text-[11px] text-gray-400 mt-0.5">
-                Leave empty to auto-detect. Access URL: <code className="bg-gray-50 px-1 rounded">{(ephDomain || ip || "&lt;ip&gt;")}:&lt;random&gt;</code>
-              </p>
-            </div>
-          </div>
-        )}
-      </section>
+      {/* Dynamic Port and Ephemeral Port sections hidden — these modes
+          require direct host port access (10000-20000 / random), which is
+          not available when only port 5173 is externally reachable.
+          Config state is preserved server-side; re-add UI when infra allows. */}
 
       <div className="flex items-center justify-end gap-3 pt-2 border-t border-gray-200">
         {error && <span className="text-xs text-red-500">{error}</span>}
