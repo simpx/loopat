@@ -44,16 +44,20 @@ function buildWsUrl(loopId: string, cols: number, rows: number) {
 export function Terminal({
   loopId,
   currentUserId,
+  canWrite,
   onStatusChange,
 }: {
   loopId: string
   currentUserId: string
+  canWrite: boolean
   onStatusChange?: (status: ConnStatus) => void
 }) {
   const containerRef = useRef<HTMLDivElement>(null)
   const xtermRef = useRef<XTerm | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
+  const canWriteRef = useRef(canWrite)
+  canWriteRef.current = canWrite
   const searchRef = useRef<SearchAddon | null>(null)
   const reconnectRef = useRef({ attempt: 0, timer: null as ReturnType<typeof setTimeout> | null })
   const [status, setStatus] = useState<ConnStatus>("connected")
@@ -150,6 +154,7 @@ export function Terminal({
     }
 
     const disposeData = term.onData((data) => {
+      if (!canWriteRef.current) return
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: "data", data }))
       }

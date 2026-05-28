@@ -58,7 +58,7 @@ import {
   loopDir,
 } from "./paths"
 import { loadConfig } from "./config"
-import { DEFAULT_VAULT, listVaultHomeMounts } from "./vaults"
+import { DEFAULT_VAULT, ensureVaultSshPerms, listVaultHomeMounts } from "./vaults"
 
 const execFileP = promisify(execFile)
 
@@ -269,6 +269,7 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
 
   // Member-tier vault mounts: vaults/<v>/mounts/home/<top> → $HOME/<top>.
   const vault = vaultName?.trim() || DEFAULT_VAULT
+  await ensureVaultSshPerms(createdBy, vault)
   for (const m of listVaultHomeMounts(createdBy, vault)) {
     if (!existsSync(m.src)) continue
     mounts.push({ src: m.src, dst: join(virtualHome, m.rel) })

@@ -35,6 +35,31 @@ const USERNAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export type UserRole = "admin" | "member"
 export type UserStatus = "active" | "pending"
 
+// Lifecycle of the platform-provisioned personal git repo. Decoupled from
+// `personalRepo` so a user can have a manual personalRepo AND a managed one
+// in flight (managed wins once ready and overwrites personalRepo).
+//   none        — user never opted in (default for legacy users)
+//   queued      — opt-in registered; worker will pick up
+//   provisioning— worker actively creating repo / uploading deploy key
+//   ready       — all steps done; managedRepo.url is set
+//   failed      — one of the steps blew up; error stored, retry available
+export type ManagedRepoState = "none" | "queued" | "provisioning" | "ready" | "failed"
+
+export type ManagedRepoInfo = {
+  state: ManagedRepoState
+  url?: string
+  error?: string
+  deployKeyId?: string
+  attempt: number
+  updatedAt: string
+  // Identity learned from the provider during provisioning. Optional —
+  // only antcode validateUserToken populates these today. Used at import
+  // finalize to seed .gitconfig in the personal vault so loops don't have
+  // to ask the user for git user.name / user.email by hand.
+  gitName?: string
+  gitEmail?: string
+}
+
 export type User = {
   id: string
   salt: string
@@ -42,6 +67,7 @@ export type User = {
   role: UserRole
   status: UserStatus
   personalRepo?: string
+  managedRepo?: ManagedRepoInfo
   createdAt: string
   activatedAt?: string
 }
@@ -51,6 +77,7 @@ export type PublicUser = {
   role: UserRole
   status: UserStatus
   personalRepo?: string
+  managedRepo?: ManagedRepoInfo
   createdAt: string
   activatedAt?: string
 }
@@ -61,6 +88,7 @@ function toPublic(u: User): PublicUser {
     role: u.role,
     status: u.status,
     personalRepo: u.personalRepo,
+    managedRepo: u.managedRepo,
     createdAt: u.createdAt,
     activatedAt: u.activatedAt,
   }
@@ -218,6 +246,64 @@ export async function setPersonalRepo(userId: string, repoUrl: string): Promise<
   users[idx] = updated
   await writeUsersFile({ users })
   return updated
+}
+
+/**
+ * Merge a partial managed-repo state update onto the user record. Caller
+ * passes only the fields it wants to change; `updatedAt` is auto-stamped.
+ * The single mutation point lets the worker state-machine churn freely
+ * without each step having to read-modify-write users.json by hand.
+ */
+export async function setManagedRepo(
+  userId: string,
+  patch: Partial<Omit<ManagedRepoInfo, "updatedAt">>,
+): Promise<User | null> {
+  const f = await readUsersFile()
+  const idx = f.users.findIndex((u) => u.id === userId)
+  if (idx < 0) return null
+  const prev: ManagedRepoInfo = f.users[idx].managedRepo ?? {
+    state: "none",
+    attempt: 0,
+    updatedAt: new Date().toISOString(),
+  }
+  const merged: ManagedRepoInfo = {
+    ...prev,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  }
+  const updated: User = { ...f.users[idx], managedRepo: merged }
+  const users = f.users.slice()
+  users[idx] = updated
+  await writeUsersFile({ users })
+  return updated
+}
+
+/**
+ * Drop the managedRepo field entirely so the user falls back to the manual
+ * import flow. Used when a user wants to abandon a stuck provisioning
+ * attempt (e.g. createRepo failed because the workspace group isn't set up
+ * yet) and provide their own repo URL instead. Also clears personalRepo if
+ * it was set to a managed URL — we don't want the UI to keep trying to
+ * import from a repo that never got created.
+ *
+ * Idempotent: no-op when the user has no managedRepo.
+ */
+export async function clearManagedRepo(userId: string): Promise<User | null> {
+  const f = await readUsersFile()
+  const idx = f.users.findIndex((u) => u.id === userId)
+  if (idx < 0) return null
+  const cur = f.users[idx]
+  if (!cur.managedRepo) return cur
+  const managedUrl = cur.managedRepo.url
+  const next: User = { ...cur }
+  delete next.managedRepo
+  if (managedUrl && next.personalRepo === managedUrl) {
+    delete next.personalRepo
+  }
+  const users = f.users.slice()
+  users[idx] = next
+  await writeUsersFile({ users })
+  return next
 }
 
 // ── Persistent sessions (disk-backed, survives restarts) ──
