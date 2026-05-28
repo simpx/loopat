@@ -437,6 +437,21 @@ fn parse_request(stream: &mut dyn Read) -> Option<Request> {
     Some(Request { method, path, headers, body })
 }
 
+// ── Subdomain parsing ────────────────────────────────────────────
+/// Parse `<loopHint>-<port>` from a subdomain. If the last `-`-delimited
+/// segment is a valid port number (1024..65535), split it out; otherwise
+/// treat the entire subdomain as the loop hint.
+fn parse_preview_subdomain(sub: &str) -> (&str, Option<u16>) {
+    if let Some(idx) = sub.rfind('-') {
+        if let Ok(port) = sub[idx + 1..].parse::<u16>() {
+            if port >= 1024 {
+                return (&sub[..idx], Some(port));
+            }
+        }
+    }
+    (sub, None)
+}
+
 // ── Request handler ───────────────────────────────────────────────
 fn handle(stream: &mut dyn Write, req: &Request, cache: &CacheRef) {
     let host = req
@@ -451,10 +466,11 @@ fn handle(stream: &mut dyn Write, req: &Request, cache: &CacheRef) {
         .to_lowercase();
 
     let subdomain = host.split('.').next().unwrap_or("");
+    let (loop_hint, port_override) = parse_preview_subdomain(subdomain);
 
     let mut cache = cache.lock().unwrap();
     cache.maybe_rebuild();
-    let resolved = cache.resolve(subdomain);
+    let resolved = cache.resolve(loop_hint);
     drop(cache);
 
     let loop_id = match resolved {
@@ -478,6 +494,22 @@ fn handle(stream: &mut dyn Write, req: &Request, cache: &CacheRef) {
     let workdir = loops_dir().join(&loop_id).join("workdir");
     if !workdir.is_dir() {
         return reply_error(stream, 404, "Not Found", "Workdir not found", "The workspace workdir does not exist. Try sending a message to initialize it.");
+    }
+
+    // Subdomain-encoded port override (e.g. abc12345-3000.ip.nip.io) takes
+    // precedence — proxy directly without checking shareMode/sharePort.
+    if let Some(port) = port_override {
+        eprintln!("[serve] {host} → {:.8} preview port={port} path={}", loop_id, req.path);
+        proxy_to_port(
+            stream,
+            &loop_id,
+            port,
+            &req.method,
+            &req.path,
+            &req.headers,
+            req.body.as_deref(),
+        );
+        return;
     }
 
     let mode = meta.share_mode.as_str();

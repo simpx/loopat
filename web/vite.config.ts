@@ -1,6 +1,7 @@
-import { defineConfig } from "vite"
+import { defineConfig, type Plugin } from "vite"
 import { fileURLToPath, URL } from "node:url"
 import { execSync } from "node:child_process"
+import { request as httpRequest } from "node:http"
 import react from "@vitejs/plugin-react"
 import tailwindcss from "@tailwindcss/vite"
 
@@ -8,8 +9,46 @@ function git(key: string, fallback = "unknown") {
   try { return execSync(`git rev-parse ${key}`, { encoding: "utf8" }).trim() } catch { return fallback }
 }
 
+const SERVE_PORT = Number(process.env.LOOPAT_SERVE_PORT ?? 7788)
+
+function previewProxy(): Plugin {
+  return {
+    name: "loopat-preview-proxy",
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const host = (req.headers.host ?? "").split(":")[0]
+        const m = host.match(/^(.+?)\.(\d+\.\d+\.\d+\.\d+)\.nip\.io$/i)
+        if (!m || !m[1]) return next()
+
+        const headers: Record<string, string | string[] | undefined> = { ...req.headers }
+        const proxyReq = httpRequest(
+          {
+            hostname: "127.0.0.1",
+            port: SERVE_PORT,
+            method: req.method,
+            path: req.url,
+            headers,
+            timeout: 30_000,
+          },
+          (proxyRes) => {
+            res.writeHead(proxyRes.statusCode ?? 502, proxyRes.headers)
+            proxyRes.pipe(res)
+          },
+        )
+        proxyReq.on("error", () => {
+          if (!res.headersSent) {
+            res.writeHead(502)
+            res.end("Preview proxy error — is the serve container running?")
+          }
+        })
+        req.pipe(proxyReq)
+      })
+    },
+  }
+}
+
 export default defineConfig({
-  plugins: [react(), tailwindcss()],
+  plugins: [react(), tailwindcss(), previewProxy()],
   define: {
     __BUILD_COMMIT__: JSON.stringify(git("HEAD")),
     __BUILD_TIME__: JSON.stringify(new Date().toISOString()),
@@ -30,7 +69,7 @@ export default defineConfig({
   server: {
     host: process.env.HOST ?? "localhost",
     port: 5173,
-    allowedHosts: [".ngrok-free.app", ".alibaba-inc.com"],
+    allowedHosts: [".ngrok-free.app", ".alibaba-inc.com", ".nip.io"],
     proxy: {
       "/api": { target: `http://${process.env.HOST ?? "localhost"}:${process.env.PORT ?? 7787}` },
       "/ws": {
