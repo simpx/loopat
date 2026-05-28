@@ -17,7 +17,7 @@ function previewProxy(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const host = (req.headers.host ?? "").split(":")[0]
-        const m = host.match(/^(.+?)\.(\d+\.\d+\.\d+\.\d+)\.nip\.io$/i)
+        const m = host.match(/^(.+?)\.(\d+\.\d+\.\d+\.\d+)\.(?:nip|sslip)\.io$/i)
         if (!m || !m[1]) return next()
 
         const headers: Record<string, string | string[] | undefined> = { ...req.headers }
@@ -69,7 +69,7 @@ export default defineConfig({
   server: {
     host: process.env.HOST ?? "localhost",
     port: 5173,
-    allowedHosts: [".ngrok-free.app", ".alibaba-inc.com", ".nip.io"],
+    allowedHosts: [".ngrok-free.app", ".alibaba-inc.com", ".nip.io", ".sslip.io"],
     proxy: {
       "/api": { target: `http://${process.env.HOST ?? "localhost"}:${process.env.PORT ?? 7787}` },
       "/ws": {
