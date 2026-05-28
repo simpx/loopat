@@ -17,8 +17,10 @@ function previewProxy(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const host = (req.headers.host ?? "").split(":")[0]
-        const m = host.match(/^(.+?)\.(\d+\.\d+\.\d+\.\d+)\.(?:nip|sslip)\.io$/i)
-        if (!m || !m[1]) return next()
+        const isPreview =
+          /^(.+?)\.(\d+\.\d+\.\d+\.\d+)\.(?:nip|sslip)\.io$/i.test(host) ||
+          /^(.+?)\.preview\./i.test(host)
+        if (!isPreview) return next()
 
         const headers: Record<string, string | string[] | undefined> = { ...req.headers }
         const proxyReq = httpRequest(
