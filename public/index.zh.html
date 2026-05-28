@@ -768,14 +768,22 @@
 <script>
   function copyCode(btn) {
     const code = btn.nextElementSibling.innerText;
-    navigator.clipboard.writeText(code).then(() => {
+    var ok = false;
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(code).then(function() { mark(); });
+      return;
+    }
+    var ta = document.createElement('textarea');
+    ta.value = code; ta.style.position = 'fixed'; ta.style.opacity = '0';
+    document.body.appendChild(ta); ta.select();
+    try { ok = document.execCommand('copy'); } catch(e) {}
+    document.body.removeChild(ta);
+    if (ok) mark();
+    function mark() {
       btn.textContent = '已复制！';
       btn.classList.add('copied');
-      setTimeout(() => {
-        btn.textContent = '复制';
-        btn.classList.remove('copied');
-      }, 2000);
-    });
+      setTimeout(function() { btn.textContent = '复制'; btn.classList.remove('copied'); }, 2000);
+    }
   }
 </script>
 

@@ -2,6 +2,7 @@ import { useState, useEffect } from "react"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { getServeConfig, checkAliasAvailable, getAvailablePort, checkPortAvailable, getCurrentSharePort, type LoopMeta, type ServeConfig } from "../api"
 import { Globe, Copy, Check, AlertCircle, Shuffle, RefreshCw } from "lucide-react"
+import { useClipboard } from "@/lib/useClipboard"
 
 type ShareMode = "static" | "port" | "direct" | "ephemeral"
 type TabKey = "standard" | "direct" | "ephemeral"
@@ -26,7 +27,7 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
   const [protocol, setProtocol] = useState<"tcp" | "udp" | "static">((loop.shareProtocol as any) ?? "tcp")
   const [aliasAvailable, setAliasAvailable] = useState<boolean | null>(null)
   const [aliasMsg, setAliasMsg] = useState("")
-  const [copied, setCopied] = useState(false)
+  const { copied, copy: copyUrl } = useClipboard()
   const [saving, setSaving] = useState(false)
   const [idConflict, setIdConflict] = useState(false)
   const [portError, setPortError] = useState("")
@@ -205,10 +206,6 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
     }
   }
 
-  const copyUrl = async () => {
-    try { await navigator.clipboard.writeText(shareUrl); setCopied(true); setTimeout(() => setCopied(false), 1500) }
-    catch { window.prompt("Copy this URL:", shareUrl) }
-  }
 
   const canSave =
     !saving && !portError && !portChecking &&
@@ -416,7 +413,7 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
                 <label className="text-[11px] text-gray-500 uppercase tracking-wider">Access URL</label>
                 <div className="flex gap-2 mt-1">
                   <code className="flex-1 px-2 py-1.5 text-xs bg-gray-50 rounded text-gray-700 truncate">{shareUrl}</code>
-                  <button onClick={copyUrl} className="px-2 py-1.5 rounded hover:bg-gray-100 text-gray-500" title="Copy URL">
+                  <button onClick={() => copyUrl(shareUrl)} className="px-2 py-1.5 rounded hover:bg-gray-100 text-gray-500" title="Copy URL">
                     {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
                   </button>
                 </div>

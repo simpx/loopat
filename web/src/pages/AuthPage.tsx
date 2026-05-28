@@ -7,6 +7,7 @@ import {
   retryManagedRepo,
   type ManagedRepoInfo,
 } from "../api"
+import { useClipboard } from "@/lib/useClipboard"
 
 type Mode = "login" | "register"
 type RepoChoice = "manual" | "managed"
@@ -376,14 +377,7 @@ function ImportPanel({
   onContinue: () => void
   onSkip: () => void
 }) {
-  const [copied, setCopied] = useState(false)
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(stage.publicKey)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch {}
-  }
+  const { copied, copy } = useClipboard()
   return (
     <div className="flex flex-col gap-3">
       <div className="text-sm font-semibold text-gray-900">Add deploy key</div>
@@ -423,7 +417,7 @@ function ImportPanel({
         />
         <button
           type="button"
-          onClick={copy}
+          onClick={() => copy(stage.publicKey)}
           className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[11px] rounded bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
         >
           {copied ? "copied" : "copy"}
@@ -467,15 +461,8 @@ function BackupKeyPanel({
   cryptKey: string
   onDone: () => void
 }) {
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useClipboard()
   const [ack, setAck] = useState(false)
-  const copy = async () => {
-    try {
-      await navigator.clipboard.writeText(cryptKey)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch {}
-  }
   return (
     <div className="flex flex-col gap-3">
       <div className="text-sm font-semibold text-gray-900">Back up your git-crypt key</div>
@@ -495,7 +482,7 @@ function BackupKeyPanel({
         />
         <button
           type="button"
-          onClick={copy}
+          onClick={() => copy(cryptKey)}
           className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[11px] rounded bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
         >
           {copied ? "copied" : "copy"}
