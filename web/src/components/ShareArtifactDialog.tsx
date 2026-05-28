@@ -412,7 +412,7 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
               <div>
                 <label className="text-[11px] text-gray-500 uppercase tracking-wider">Access URL</label>
                 <div className="flex gap-2 mt-1">
-                  <code className="flex-1 min-w-0 px-2 py-1.5 text-xs bg-gray-50 rounded text-gray-700 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">{shareUrl}</code>
+                  <code className="w-0 flex-1 px-2 py-1.5 text-xs bg-gray-50 rounded text-gray-700 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" title={shareUrl}>{shareUrl}</code>
                   <button onClick={() => copyUrl(shareUrl)} className="shrink-0 px-2 py-1.5 rounded hover:bg-gray-100 text-gray-500" title="Copy URL">
                     {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
                   </button>
