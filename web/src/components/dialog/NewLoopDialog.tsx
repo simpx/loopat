@@ -32,19 +32,29 @@ export function NewLoopDialog({
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    listRepos().then(setRepos)
-    // Pre-check the user's default_profiles from personal config (diff style:
-    // dialog opens with the user's typical setup, they add/remove from there).
+    listRepos().then((rs) => {
+      setRepos(rs)
+      const lastRepo = localStorage.getItem("loopat:newLoop:lastRepo")
+      if (lastRepo && rs.some((r) => r.name === lastRepo)) setRepo(lastRepo)
+    })
     Promise.all([listProfiles(), getDefaultProfiles()]).then(([allProfiles, defaults]) => {
       setProfiles(allProfiles)
       setDefaultProfileNames(defaults)
-      // Only pre-check defaults that actually exist as profiles in the workspace
       const available = new Set(allProfiles.map((p) => p.name))
-      setSelectedProfiles(new Set(defaults.filter((n) => available.has(n) && n !== "base")))
+      // Restore last-used profiles if saved, otherwise fall back to default_profiles
+      let saved: string[] | null = null
+      try {
+        const raw = localStorage.getItem("loopat:newLoop:lastProfiles")
+        if (raw) saved = JSON.parse(raw)
+      } catch {}
+      const basis = Array.isArray(saved) ? saved : defaults
+      setSelectedProfiles(new Set(basis.filter((n) => available.has(n) && n !== "base")))
     })
     listVaults().then((vs) => {
       setVaults(vs)
-      if (vs.includes("default")) setVault("default")
+      const lastVault = localStorage.getItem("loopat:newLoop:lastVault")
+      if (lastVault && vs.includes(lastVault)) setVault(lastVault)
+      else if (vs.includes("default")) setVault("default")
       else if (vs.length > 0) setVault(vs[0])
     })
     inputRef.current?.focus()
@@ -98,6 +108,11 @@ export function NewLoopDialog({
         profiles: selectedProfiles.size > 0 ? [...selectedProfiles] : undefined,
         vault: vault || undefined,
       })
+      try {
+        localStorage.setItem("loopat:newLoop:lastRepo", repo)
+        localStorage.setItem("loopat:newLoop:lastProfiles", JSON.stringify([...selectedProfiles]))
+        localStorage.setItem("loopat:newLoop:lastVault", vault)
+      } catch {}
     } finally {
       setBusy(false)
     }
