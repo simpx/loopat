@@ -1237,6 +1237,29 @@ export async function getLoopTokenUsage(): Promise<LoopTokenUsage[]> {
   return (await r.json()) as LoopTokenUsage[]
 }
 
+export type MemberTokenUsage = {
+  userId: string
+  totalTokens: number
+  inputTokens: number
+  outputTokens: number
+  loopCount: number
+  tags: Record<string, number>
+  loops: Array<{
+    loopId: string
+    title: string
+    owner: string
+    tags: string[]
+    tokens: { input: number; output: number; cacheRead: number; cacheCreation: number }
+    messageCount: number
+  }>
+}
+
+export async function getMemberTokenUsage(): Promise<{ members: MemberTokenUsage[]; computedAt: string }> {
+  const r = await apiFetch("/api/settings/token-usage/members")
+  if (!r.ok) return { members: [], computedAt: "" }
+  return (await r.json()) as { members: MemberTokenUsage[]; computedAt: string }
+}
+
 // ── admin presets ──
 
 export type ProviderPreset = {
