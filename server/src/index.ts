@@ -1483,7 +1483,8 @@ app.post("/api/personal/import", requireAuth, async (c) => {
   // would refuse (notClean: remote has .gitattributes) and the user would be
   // forced into the manual Recovery flow even though we know the key.
   let effectiveCryptKey = cryptKey
-  if (!effectiveCryptKey) {
+  const autoByok = !effectiveCryptKey
+  if (autoByok) {
     const { gitCryptKeyExists, getGitCryptKey } = await import("./git-crypt-key")
     if (await gitCryptKeyExists(userId)) {
       try {
@@ -1493,7 +1494,10 @@ app.post("/api/personal/import", requireAuth, async (c) => {
       }
     }
   }
-  const r = await importPersonalFromRepo(userId, repoUrl, effectiveCryptKey)
+  let r = await importPersonalFromRepo(userId, repoUrl, effectiveCryptKey)
+  if (!r.ok && autoByok && effectiveCryptKey && r.error?.includes("no git-crypt config")) {
+    r = await importPersonalFromRepo(userId, repoUrl, undefined)
+  }
   if (!r.ok) {
     // 422 = data condition prevents proceeding (secrets leaked — user must
     // fix locally first, no amount of input here helps).

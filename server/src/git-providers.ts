@@ -249,32 +249,25 @@ class AntcodeProvider implements AntcodeUserKeyProvider {
     return body.map((k: any) => ({ id: String(k.id), title: String(k.title ?? "") }))
   }
 
-  /** Register the SSH key as PERSONAL_KEY on the authenticated user's account
-   *  (using THEIR PAT — not the service token). Idempotent: if a key with the
-   *  same title already exists, returns its id without creating a duplicate.
-   *
-   *  Endpoint quirk: /api/v3/user/keys rejects `keys_type: PERSONAL_KEY` with
-   *  "Key type PERSONAL_KEY is not in enum" despite the OpenAPI listing it.
-   *  The /api/v3/keys variant (PAT in `private_token` query param) accepts
-   *  it. We pass the PAT via query — keep the header too so server-side
-   *  auth-middleware diffs between endpoints don't break us — and redact the
-   *  query before any error message escapes. */
+  /** Register the SSH key on the authenticated user's own account (using THEIR
+   *  PAT via PRIVATE-TOKEN header — not the service token). Idempotent: if a
+   *  key with the same title already exists, returns its id without creating a
+   *  duplicate. Uses /api/v3/user/keys (not /api/v3/keys which is an admin
+   *  endpoint and would attach the key to the service-token owner instead). */
   async addUserKey(userToken: string, title: string, publicKey: string): Promise<{ id: string }> {
     const existing = await this.listUserKeys(userToken)
     const match = existing.find((k) => k.title === title)
     if (match) return { id: match.id }
 
-    const url = `${this.api()}/keys?private_token=${encodeURIComponent(userToken)}`
     try {
-      const { body } = await fetchJson(url, {
+      const { body } = await fetchJson(`${this.api()}/user/keys`, {
         method: "POST",
         headers: this.headersWith(userToken),
         body: JSON.stringify({ title, key: publicKey }),
       })
       return { id: String(body.id) }
     } catch (e: any) {
-      const msg = String(e?.message ?? e).replace(/private_token=[^&\s]+/g, "private_token=***")
-      throw new Error(msg)
+      throw new Error(String(e?.message ?? e))
     }
   }
 
