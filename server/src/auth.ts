@@ -52,6 +52,12 @@ export type ManagedRepoInfo = {
   deployKeyId?: string
   attempt: number
   updatedAt: string
+  // Identity learned from the provider during provisioning. Optional —
+  // only antcode validateUserToken populates these today. Used at import
+  // finalize to seed .gitconfig in the personal vault so loops don't have
+  // to ask the user for git user.name / user.email by hand.
+  gitName?: string
+  gitEmail?: string
 }
 
 export type User = {
@@ -270,6 +276,34 @@ export async function setManagedRepo(
   users[idx] = updated
   await writeUsersFile({ users })
   return updated
+}
+
+/**
+ * Drop the managedRepo field entirely so the user falls back to the manual
+ * import flow. Used when a user wants to abandon a stuck provisioning
+ * attempt (e.g. createRepo failed because the workspace group isn't set up
+ * yet) and provide their own repo URL instead. Also clears personalRepo if
+ * it was set to a managed URL — we don't want the UI to keep trying to
+ * import from a repo that never got created.
+ *
+ * Idempotent: no-op when the user has no managedRepo.
+ */
+export async function clearManagedRepo(userId: string): Promise<User | null> {
+  const f = await readUsersFile()
+  const idx = f.users.findIndex((u) => u.id === userId)
+  if (idx < 0) return null
+  const cur = f.users[idx]
+  if (!cur.managedRepo) return cur
+  const managedUrl = cur.managedRepo.url
+  const next: User = { ...cur }
+  delete next.managedRepo
+  if (managedUrl && next.personalRepo === managedUrl) {
+    delete next.personalRepo
+  }
+  const users = f.users.slice()
+  users[idx] = next
+  await writeUsersFile({ users })
+  return next
 }
 
 // ── Persistent sessions (disk-backed, survives restarts) ──

@@ -999,11 +999,22 @@ function RightPanel({
 
       <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading...</div>}>
         {mode === "editor" && <Editor loopId={loopId} path={pickedFile} onSelectionChange={onEditorSelection} />}
-        {mode === "terminal" && (
-          <div className="flex-1 min-h-0 bg-[#1a1c20] overflow-auto">
-            <Terminal loopId={loopId} currentUserId={currentUserId} />
-          </div>
-        )}
+        {mode === "terminal" && (() => {
+          const driver = meta.driver ?? meta.createdBy
+          const canWrite = driver === currentUserId
+          return (
+            <div className="flex-1 min-h-0 flex flex-col bg-[#1a1c20]">
+              {!canWrite && (
+                <div className="px-3 py-1.5 text-[11px] text-amber-300/90 bg-amber-950/40 border-b border-amber-800/40 shrink-0">
+                  view-only — driver is <span className="font-medium">{driver}</span>. Click "Drive" to take over.
+                </div>
+              )}
+              <div className="flex-1 min-h-0 overflow-auto">
+                <Terminal loopId={loopId} currentUserId={currentUserId} canWrite={canWrite} />
+              </div>
+            </div>
+          )
+        })()}
       </Suspense>
     </aside>
   )

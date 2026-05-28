@@ -34,13 +34,17 @@
 import { existsSync } from "node:fs"
 import { mkdir, readFile, writeFile, chmod } from "node:fs/promises"
 import { join } from "node:path"
+import { promisify } from "node:util"
+import { execFile } from "node:child_process"
 import { findUser, listUsers, setManagedRepo, setPersonalRepo } from "./auth"
 import { loadConfig, type GitProviderConfig } from "./config"
-import { getGitProvider } from "./git-providers"
+import { getGitProvider, type AntcodeUserKeyProvider } from "./git-providers"
 import { ensurePersonalKeypair } from "./personal-keys"
-import { hostDeployKeyPath } from "./paths"
+import { hostDeployKeyPath, personalDir } from "./paths"
 import { personalVaultMountsHomeDir } from "./paths"
 import { DEFAULT_VAULT } from "./vaults"
+
+const execFileP = promisify(execFile)
 
 // Sentinel block markers used to rewrite our slice of ~/.ssh/config and
 // known_hosts without disturbing whatever else the user has put in those
@@ -53,6 +57,11 @@ const KNOWN_HOSTS_TAG = "# loopat-managed"
 // racing the worker. The actual job is fire-and-forget — completion just
 // removes the user from the set.
 const inflight = new Set<string>()
+
+// Transient PAT pool for antcode managed-flow. The user-supplied PAT lives
+// here only between enqueueProvision() and runProvision()'s addUserKey step.
+// Never persisted, never logged. Cleared in `finally` after each run.
+const pendingPats = new Map<string, string>()
 
 function defaultRepoName(template: string, userId: string): string {
   return template.replaceAll("{username}", userId)
@@ -70,8 +79,13 @@ function computeSshUrl(cfg: GitProviderConfig, repoName: string): string {
  * Mark the user as queued and fire the worker. Idempotent: if the user is
  * already in flight or already ready, no-op. Safe to call from anywhere
  * (register, admin trigger, retry endpoint).
+ *
+ * `antcodePat` is required for managed-antcode provisioning (the worker uses
+ * it to register a PERSONAL_KEY on the user's antcode account so push works).
+ * Stored in a transient in-memory map for the duration of one worker run
+ * only — never persisted. Ignored for non-antcode providers.
  */
-export async function enqueueProvision(userId: string): Promise<void> {
+export async function enqueueProvision(userId: string, antcodePat?: string): Promise<void> {
   const user = await findUser(userId)
   if (!user) return
   const cur = user.managedRepo?.state
@@ -79,6 +93,7 @@ export async function enqueueProvision(userId: string): Promise<void> {
   if (inflight.has(userId)) return
   await setManagedRepo(userId, { state: "queued", error: undefined })
   inflight.add(userId)
+  if (antcodePat) pendingPats.set(userId, antcodePat)
   setImmediate(() => {
     runProvision(userId)
       .catch((e) => {
@@ -86,6 +101,7 @@ export async function enqueueProvision(userId: string): Promise<void> {
       })
       .finally(() => {
         inflight.delete(userId)
+        pendingPats.delete(userId)
       })
   })
 }
@@ -93,15 +109,20 @@ export async function enqueueProvision(userId: string): Promise<void> {
 /**
  * Explicit retry: clears error and re-enqueues. Distinct from enqueueProvision
  * because retry intentionally restarts after a failed state — caller decides
- * whether retry is appropriate.
+ * whether retry is appropriate. Retry of an antcode provision needs a fresh
+ * PAT from the user (we don't persist them); caller must supply it.
  */
-export async function requestRetry(userId: string): Promise<{ ok: true } | { ok: false; error: string }> {
+export async function requestRetry(userId: string, antcodePat?: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const user = await findUser(userId)
   if (!user) return { ok: false, error: "user not found" }
   if (user.managedRepo?.state === "provisioning" || inflight.has(userId)) {
     return { ok: false, error: "already in progress" }
   }
-  await enqueueProvision(userId)
+  const cfg = await loadConfig()
+  if (cfg.gitProvider?.kind === "antcode" && !antcodePat) {
+    return { ok: false, error: "Aone Code personal access token required to retry" }
+  }
+  await enqueueProvision(userId, antcodePat)
   return { ok: true }
 }
 
@@ -133,49 +154,88 @@ async function runProvision(userId: string): Promise<void> {
     const repoName = defaultRepoName(gp.repoNameTemplate, userId)
     const keyTitle = defaultDeployKeyTitle(gp.deployKeyTitle, userId)
 
-    // Step 1: createRepo. Fails hard on duplicate — admin must clean up the
-    // orphan before retry. We don't auto-fetch existing because we'd need a
-    // provider.getRepo method we haven't built; instead we deterministically
-    // compute the URL after a fresh create.
+    // Step 1: get-or-create the repo. If a prior attempt succeeded but later
+    // steps failed (and deleteRepo rollback also failed), the repo already
+    // exists — reuse it instead of erroring on "duplicate name".
     let created: { sshUrl: string }
     try {
-      created = await provider.createRepo(repoName)
+      created = await provider.getRepo(repoName) ?? await provider.createRepo(repoName)
     } catch (e: any) {
       throw new Error(`createRepo failed: ${e?.message ?? e}`)
     }
     const sshUrl = created.sshUrl || computeSshUrl(gp, repoName)
 
-    // Step 2: clear any prior deploy key from a previous failed attempt so
-    // retries don't pile keys on the provider side. Best-effort: deleteDeployKey
-    // already treats 404 as success, anything else we swallow with a warning.
-    const existing = await findUser(userId)
-    const priorKeyId = existing?.managedRepo?.deployKeyId
-    if (priorKeyId !== undefined) {
-      try {
-        await provider.deleteDeployKey(repoName, priorKeyId)
-      } catch (e: any) {
-        console.warn(`[managed-repo] failed to delete prior deploy key id=${priorKeyId} for ${userId}: ${e?.message ?? e}`)
+    // Step 2: grant push access. Diverges per provider:
+    //   - antcode: register the SSH key as a PERSONAL_KEY on the user's own
+    //     antcode account (PAT-authenticated), then add the user as a
+    //     project Maintainer. Required because v3 project deploy keys are
+    //     read-only and can't push.
+    //   - github: attach a deploy key with write access. Single API call.
+    // On failure we delete the freshly-created repo so retries start clean.
+    // (For antcode the PERSONAL_KEY stays on the user's account if addUserKey
+    // succeeded but addProjectMember failed — see docs; we don't reverse it.)
+    let recordedKeyId: string | undefined
+    try {
+      if (gp.kind === "antcode") {
+        const pat = pendingPats.get(userId)
+        if (!pat) throw new Error("Aone Code personal access token missing (not supplied at register/retry)")
+        const antcode = provider as AntcodeUserKeyProvider
+        const validated = await antcode.validateUserToken(pat)
+        if (!validated.ok) throw new Error(`Aone Code token validation failed: ${validated.error}`)
+        // Capture the antcode profile identity so finalizeManagedRepoAfterImport
+        // can seed .gitconfig. Persisted on ManagedRepoInfo (no PII leaks: the
+        // user record already has the loopat userId; email is what the user
+        // pushes commits as anyway, so it's their git-public identity).
+        const gitEmail = validated.email
+        const gitName = validated.name || validated.username || undefined
+        if (gitEmail || gitName) {
+          await setManagedRepo(userId, { gitName, gitEmail })
+        }
+        await antcode.addUserKey(pat, keyTitle, keypair.publicKey)
+        // 40 = Maintainer (push + protect branches). Owner (50) would also
+        // grant repo deletion which we don't want to delegate.
+        await antcode.addProjectMember(repoName, validated.userId, 40)
+      } else {
+        // Clear any prior deploy key from a previous failed attempt so retries
+        // don't pile keys on the provider side. Best-effort: deleteDeployKey
+        // already treats 404 as success, anything else we swallow with a warning.
+        const existing = await findUser(userId)
+        const priorKeyId = existing?.managedRepo?.deployKeyId
+        if (priorKeyId !== undefined) {
+          try {
+            await provider.deleteDeployKey(repoName, priorKeyId)
+          } catch (e: any) {
+            console.warn(`[managed-repo] failed to delete prior deploy key id=${priorKeyId} for ${userId}: ${e?.message ?? e}`)
+          }
+        }
+        const { id } = await provider.addDeployKey(repoName, keyTitle, keypair.publicKey)
+        recordedKeyId = id
       }
+    } catch (e: any) {
+      await provider.deleteRepo(repoName).catch((delErr: any) => {
+        console.warn(`[managed-repo] rollback deleteRepo failed for ${userId}/${repoName}: ${delErr?.message ?? delErr}`)
+      })
+      throw e
     }
 
-    const { id: keyId } = await provider.addDeployKey(repoName, keyTitle, keypair.publicKey)
-
-    // Step 3: drop key + config + known_hosts into the user's default vault.
-    // top-level .ssh/ in that vault auto-binds to $HOME/.ssh/ in every loop
-    // the user spawns (see bwrap.ts listVaultHomeMounts loop).
-    await writeSandboxSshFiles(userId, gp, await readFile(hostDeployKeyPath(userId), "utf8"), keypair.publicKey)
-
-    // Step 4: persist success. Set personalRepo := sshUrl unless the user
-    // has a manual URL on file (managed users won't, but the field is
-    // shared so we respect a pre-existing value defensively).
-    const u = await findUser(userId)
-    if (u && !u.personalRepo) {
-      await setPersonalRepo(userId, sshUrl)
-    }
+    // Step 3: persist success. Overwrite personalRepo with sshUrl — the user
+    // has committed to the managed repo, so any prior manual URL (e.g. from a
+    // register-time paste they later opted out of via "Use managed setup") is
+    // no longer authoritative. Without this overwrite, /api/personal/import
+    // with no body falls back to the stale URL and the user sees confusing
+    // errors like "this repo already has git-crypt configured" pointing at
+    // the abandoned manual repo.
+    // NOTE: SSH key + ssh_config drops into the personal vault happen LATER,
+    // via finalizeManagedRepoAfterImport (called from /api/personal/import
+    // after the user clicks "Finish setup" and we've cloned + git-crypt
+    // init'd the repo). Writing them here would create
+    // `personal/<user>/.loopat/...` BEFORE the clone, which trips
+    // `isPersonalFresh` and makes the UI think the import is already done.
+    await setPersonalRepo(userId, sshUrl)
     await setManagedRepo(userId, {
       state: "ready",
       url: sshUrl,
-      deployKeyId: keyId,
+      deployKeyId: recordedKeyId,
       error: undefined,
     })
   } catch (e: any) {
@@ -187,10 +247,113 @@ async function runProvision(userId: string): Promise<void> {
 }
 
 /**
+ * Post-import hook for managed-repo users: now that `personal/<user>/` is a
+ * proper git-crypt'd clone (origin set, .gitattributes filtering
+ * .loopat/vaults/**), drop the loopat-managed deploy key + ssh_config into
+ * the default vault, then commit + push so the encrypted SSH material lives
+ * on the remote (recoverable when the user re-imports onto a new host).
+ *
+ * Idempotent. Safe to call only for users whose managedRepo.state === "ready"
+ * AND whose personal/ has already been cloned/init'd (no-ops on a missing
+ * .git or missing remote — caller is expected to gate by `imported` status).
+ *
+ * Failures here are non-fatal to the import itself: the user can still use
+ * the cloned repo for git-crypt'd vault content. We surface the error to the
+ * caller so it can be logged / shown in the UI.
+ */
+export async function finalizeManagedRepoAfterImport(
+  userId: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const user = await findUser(userId)
+  if (!user) return { ok: false, error: "user missing" }
+  if (user.managedRepo?.state !== "ready") return { ok: true }
+
+  const cfg = await loadConfig()
+  const gp = cfg.gitProvider
+  if (!gp) return { ok: false, error: "git provider config missing" }
+
+  const priv = hostDeployKeyPath(userId)
+  if (!existsSync(priv)) return { ok: false, error: "deploy keypair missing on host" }
+  const privateKey = await readFile(priv, "utf8")
+  const pub = await readFile(`${priv}.pub`, "utf8").catch(() => "")
+  if (!pub) return { ok: false, error: "deploy public key missing on host" }
+
+  try {
+    await writeSandboxSshFiles(userId, gp, privateKey, pub)
+  } catch (e: any) {
+    return { ok: false, error: `writeSandboxSshFiles failed: ${e?.message ?? e}` }
+  }
+
+  // Seed .gitconfig in the personal vault so future loops auto-pick up
+  // user.name + user.email without the user editing anything. Only writes
+  // when we actually captured identity during provisioning (antcode path);
+  // github managed users still get `loopat@local` as the loop-side default.
+  const recordedName = user.managedRepo?.gitName
+  const recordedEmail = user.managedRepo?.gitEmail
+  try {
+    await writeSandboxGitconfig(userId, gp, recordedName, recordedEmail)
+  } catch (e: any) {
+    return { ok: false, error: `writeSandboxGitconfig failed: ${e?.message ?? e}` }
+  }
+
+  // Commit + push the new (encrypted, via git-crypt filter) SSH material.
+  // No-op if the user's personal/ isn't a git repo with origin (e.g. user
+  // imported via Recovery onto a host that doesn't have the right setup).
+  const dir = personalDir(userId)
+  try {
+    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
+  } catch {
+    return { ok: false, error: "personal/ has no remote configured — import didn't complete" }
+  }
+
+  try {
+    // Set commit identity — antcode pre-receive hook rejects loopat@local.
+    // Prefer the identity we learned from the antcode profile; fall back to
+    // the synthesized `<userId>@alibaba-inc.com` for older records (or if
+    // /user returned no email).
+    if (gp.kind === "antcode") {
+      const email = recordedEmail ?? `${userId}@alibaba-inc.com`
+      const name = recordedName ?? userId
+      await execFileP("git", ["-C", dir, "config", "user.email", email])
+      await execFileP("git", ["-C", dir, "config", "user.name", name])
+    } else {
+      await execFileP("git", ["-C", dir, "config", "user.email", "loopat@local"])
+      await execFileP("git", ["-C", dir, "config", "user.name", "loopat"])
+    }
+    await execFileP("git", ["-C", dir, "add", ".loopat/vaults/default/mounts/home/.ssh", ".loopat/vaults/default/mounts/home/.gitconfig"])
+    // Skip the commit if nothing actually changed (idempotent re-runs).
+    try {
+      await execFileP("git", ["-C", dir, "diff", "--cached", "--quiet"])
+      // exit 0 means no staged diff → nothing to commit, nothing to push.
+      return { ok: true }
+    } catch {
+      // exit 1 means there IS a staged diff → proceed to commit + push.
+    }
+    await execFileP("git", ["-C", dir, "commit", "-m", "loopat: add managed deploy key + ssh config + gitconfig"])
+    await execFileP("git", ["-C", dir, "push", "origin", "HEAD"], {
+      env: { ...process.env, GIT_SSH_COMMAND: managedSshCommand(userId) },
+    })
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `commit/push of ssh material failed: ${stderr || e?.message || e}` }
+  }
+  return { ok: true }
+}
+
+function managedSshCommand(userId: string): string {
+  const priv = hostDeployKeyPath(userId)
+  return `ssh -i ${priv} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null`
+}
+
+/**
  * Write the deploy keypair + a minimal ssh_config block + known_hosts entry
  * into the user's default vault. Top-level `.ssh/` in that vault auto-binds
  * at $HOME/.ssh/ in any loop the user spawns. Config + known_hosts updates
  * are idempotent (BEGIN/END markers strip prior blocks before re-writing).
+ *
+ * Admin is responsible for configuring `gp.sshHost` to match the host antcode
+ * actually returns in clone URLs (e.g. `gitlab.alibaba-inc.com`, not the API
+ * host `code.alibaba-inc.com`).
  */
 async function writeSandboxSshFiles(
   userId: string,
@@ -242,6 +405,46 @@ async function writeSandboxSshFiles(
   }
 }
 
+/**
+ * Write `mounts/home/.gitconfig` in the user's default vault with
+ * `user.name` + `user.email`. Auto-binds at `$HOME/.gitconfig` in any loop
+ * the user spawns, so every nested git operation picks it up without the
+ * user editing anything by hand. Marked-block format so the user can append
+ * their own [alias] / [core] sections below without losing them on re-runs.
+ *
+ * For antcode-managed users we use the antcode profile email (falling back
+ * to `<userId>@alibaba-inc.com` if /user returned no email so the antcode
+ * pre-receive hook is still happy). For other providers we currently do
+ * nothing here — they fall through to whatever loop-side default the user
+ * has set up.
+ */
+async function writeSandboxGitconfig(
+  userId: string,
+  gp: GitProviderConfig,
+  name: string | undefined,
+  email: string | undefined,
+): Promise<void> {
+  if (gp.kind !== "antcode") return
+  const effectiveEmail = email ?? `${userId}@alibaba-inc.com`
+  const effectiveName = name ?? userId
+  const homeDir = personalVaultMountsHomeDir(userId, DEFAULT_VAULT)
+  await mkdir(homeDir, { recursive: true })
+  const path = join(homeDir, ".gitconfig")
+  const block = [
+    SSH_CONFIG_BEGIN,
+    `[user]`,
+    `  name = ${effectiveName}`,
+    `  email = ${effectiveEmail}`,
+    SSH_CONFIG_END,
+    "",
+  ].join("\n")
+  const existing = await readIfExists(path)
+  const stripped = stripMarkedBlock(existing, SSH_CONFIG_BEGIN, SSH_CONFIG_END)
+  const next = stripped.length > 0 && !stripped.endsWith("\n") ? stripped + "\n" + block : stripped + block
+  await writeFile(path, next)
+  await chmod(path, 0o644).catch(() => {})
+}
+
 async function readIfExists(path: string): Promise<string> {
   if (!existsSync(path)) return ""
   return await readFile(path, "utf8")
@@ -262,14 +465,28 @@ function stripMarkedBlock(src: string, begin: string, end: string): string {
 
 /**
  * Re-enqueue anyone left mid-flight from a prior server lifetime. Called
- * once at boot. `provisioning` means the previous process crashed during
- * the worker; `queued` means register fired enqueue but the process died
- * before the worker could pick it up. Either way: same recovery path.
+ * once at boot.
+ *
+ * What we DO resume:
+ *   - github + active + state ∈ {queued, provisioning}: worker can run
+ *     unattended (deploy keys are server-side).
+ *
+ * What we DO NOT resume:
+ *   - antcode anything: needs a user-supplied PAT we never persist; the
+ *     worker would just fail. The user retries from PersonalRepoPanel.
+ *   - pending users: state=queued on a pending account is intent only —
+ *     the /activate handler fires the worker, not boot recovery.
  */
 export async function recoverOnStartup(): Promise<void> {
   try {
+    const cfg = await loadConfig()
+    if (cfg.gitProvider?.kind !== "github") return
     const users = await listUsers()
-    const stuck = users.filter((u) => u.managedRepo?.state === "queued" || u.managedRepo?.state === "provisioning")
+    const stuck = users.filter(
+      (u) =>
+        u.status === "active" &&
+        (u.managedRepo?.state === "queued" || u.managedRepo?.state === "provisioning"),
+    )
     if (stuck.length === 0) return
     console.log(`[managed-repo] resuming ${stuck.length} provisioning job(s) from prior run`)
     for (const u of stuck) {

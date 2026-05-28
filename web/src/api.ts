@@ -113,6 +113,10 @@ export async function register(input: {
   password: string
   personalRepo?: string
   provisionManaged?: boolean
+  /** Required when provisionManaged && availability.kind === "antcode" — the
+   *  server uses this PAT once to register the user's SSH key as PERSONAL_KEY
+   *  on their antcode account. Never stored. */
+  antcodePat?: string
 }): Promise<RegisterResult> {
   const r = await apiFetch("/api/auth/register", {
     method: "POST",
@@ -132,11 +136,15 @@ export async function register(input: {
 
 /** Public pre-auth probe: does the workspace have a configured git provider
  *  the register form can offer as "loopat creates a repo for me"? Returns
- *  the kind so the toggle can be labeled. */
-export async function getManagedRepoAvailability(): Promise<{ available: boolean; kind?: "antcode" | "github" }> {
+ *  the kind so the toggle can be labeled. `requiresUserToken` is true for
+ *  antcode (push depends on a PERSONAL_KEY registered via user PAT).
+ *  `firstUser` is true iff this would be the very first registration on the
+ *  workspace (the bootstrap admin — auto-active, so PAT is needed inline).
+ *  Everyone else lands in pending status and supplies PAT post-activation. */
+export async function getManagedRepoAvailability(): Promise<{ available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean; firstUser?: boolean }> {
   const r = await apiFetch("/api/auth/managed-available")
   if (!r.ok) return { available: false }
-  return (await r.json()) as { available: boolean; kind?: "antcode" | "github" }
+  return (await r.json()) as { available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean; firstUser?: boolean }
 }
 
 // ── personal repo bootstrap ──
@@ -166,8 +174,12 @@ export async function getPersonalStatus(): Promise<PersonalStatus | null> {
   return (await r.json()) as PersonalStatus
 }
 
-export async function retryManagedRepo(): Promise<{ ok: true } | { ok: false; error: string }> {
-  const r = await apiFetch("/api/personal/managed/retry", { method: "POST" })
+export async function retryManagedRepo(antcodePat?: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const r = await apiFetch("/api/personal/managed/retry", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(antcodePat ? { antcodePat } : {}),
+  })
   const j = await r.json().catch(() => ({}))
   if (j?.ok === true) return { ok: true }
   return { ok: false, error: j?.error ?? `retry failed (${r.status})` }
@@ -265,6 +277,41 @@ export async function pushPersonalVault(): Promise<{
     }
   }
   return { ok: true, message: j.message }
+}
+
+export async function continueMergePersonal(): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const r = await apiFetch("/api/personal/merge-continue", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `continue merge failed (${r.status})` }
+  return { ok: true, message: j.message }
+}
+
+export async function forcePushPersonalVault(): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const r = await apiFetch("/api/personal/push-force", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `force push failed (${r.status})` }
+  return { ok: true, message: j.message }
+}
+
+export async function resetPersonalVault(): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const r = await apiFetch("/api/personal/reset", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `reset failed (${r.status})` }
+  return { ok: true, message: j.message }
+}
+
+export async function cancelManagedRepo(): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch("/api/personal/managed-cancel", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `cancel failed (${r.status})` }
+  return { ok: true }
+}
+
+export async function repairManagedRepo(): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch("/api/personal/managed-repair", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `repair failed (${r.status})` }
+  return { ok: true }
 }
 
 export async function importPersonal(
@@ -1277,7 +1324,7 @@ export async function saveGitProvider(p: Omit<GitProviderSettings, "hasToken"> &
   const r = await apiFetch("/api/admin/git-provider", {
     method: "PUT",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ provider: p }),
+    body: JSON.stringify(p),
   })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) return { ok: false, error: j.error ?? `save failed (${r.status})` }

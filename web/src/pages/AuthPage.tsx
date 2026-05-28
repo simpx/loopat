@@ -33,7 +33,8 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
   const [password, setPassword] = useState("")
   const [personalRepo, setPersonalRepo] = useState("")
   const [repoChoice, setRepoChoice] = useState<RepoChoice>("manual")
-  const [managedAvailable, setManagedAvailable] = useState<{ available: boolean; kind?: "antcode" | "github" }>({ available: false })
+  const [antcodePat, setAntcodePat] = useState("")
+  const [managedAvailable, setManagedAvailable] = useState<{ available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean; firstUser?: boolean }>({ available: false })
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [importStage, setImportStage] = useState<ImportStage | null>(null)
@@ -45,7 +46,9 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
     let alive = true
     getManagedRepoAvailability()
       .then((r) => {
-        if (alive) setManagedAvailable(r)
+        if (!alive) return
+        setManagedAvailable(r)
+        if (r.available) setRepoChoice("managed")
       })
       .catch(() => {})
     return () => {
@@ -66,11 +69,24 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
         return
       }
       const provisionManaged = managedAvailable.available && repoChoice === "managed"
+      // PAT is only collected inline for the bootstrap admin (firstUser),
+      // who skips activation and goes straight to provisioning. Every other
+      // managed-antcode user lands in pending; we'd just discard the PAT
+      // server-side and prompt again after activation, so don't bother
+      // asking twice — PersonalRepoPanel handles it post-login.
+      const needsPat = provisionManaged
+        && managedAvailable.requiresUserToken === true
+        && managedAvailable.firstUser === true
+      if (needsPat && !antcodePat.trim()) {
+        setError("Personal access token required for Aone Code managed repo")
+        return
+      }
       const r = await ws.register({
         username: username.trim().toLowerCase(),
         password,
         personalRepo: provisionManaged ? undefined : personalRepo.trim() || undefined,
         provisionManaged,
+        antcodePat: needsPat ? antcodePat.trim() : undefined,
       })
       if (r.error) {
         setError(r.error)
@@ -169,6 +185,7 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
           <BackupKeyPanel cryptKey={backupKey} onDone={finishBackup} />
         ) : managedWait ? (
           <ManagedWaitPanel
+            requiresUserToken={managedAvailable.requiresUserToken === true}
             onReady={async () => {
               // Repo + deploy key are wired; importPersonal() uses the now-set
               // personalRepo on the user record, no input needed.
@@ -243,49 +260,67 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
               </Field>
               {mode === "register" && managedAvailable.available && (
                 <Field label="Personal repo">
-                  <div className="flex flex-col gap-1.5">
-                    <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
-                      <input
-                        type="radio"
-                        name="repoChoice"
-                        value="managed"
-                        checked={repoChoice === "managed"}
-                        onChange={() => setRepoChoice("managed")}
-                        className="mt-0.5 accent-gray-900"
-                      />
-                      <span>
-                        Let loopat create one for me on{" "}
-                        <b>{managedAvailable.kind === "github" ? "GitHub" : "antcode"}</b>
-                        <span className="block text-[11px] text-gray-500 mt-0.5">
-                          Empty repo + deploy key auto-wired. Recommended.
-                        </span>
+                  <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={repoChoice === "managed"}
+                      onChange={(e) => setRepoChoice(e.target.checked ? "managed" : "manual")}
+                      className="mt-0.5 accent-gray-900"
+                    />
+                    <span>
+                      Let loopat create one for me on{" "}
+                      <b>{managedAvailable.kind === "github" ? "GitHub" : "Aone Code"}</b>
+                      <span className="block text-[11px] text-gray-500 mt-0.5">
+                        Empty repo + deploy key auto-wired. Uncheck to point at a repo you already created (or leave blank to set up later).
                       </span>
-                    </label>
-                    <label className="flex items-start gap-2 text-xs text-gray-700 cursor-pointer">
-                      <input
-                        type="radio"
-                        name="repoChoice"
-                        value="manual"
-                        checked={repoChoice === "manual"}
-                        onChange={() => setRepoChoice("manual")}
-                        className="mt-0.5 accent-gray-900"
-                      />
-                      <span>
-                        I'll point at a repo I created myself
-                        <span className="block text-[11px] text-gray-500 mt-0.5">
-                          Optional — leave blank to set this up later.
-                        </span>
-                      </span>
-                    </label>
-                  </div>
+                    </span>
+                  </label>
                   {repoChoice === "manual" && (
                     <input
                       type="text"
                       value={personalRepo}
                       onChange={(e) => setPersonalRepo(e.target.value)}
-                      placeholder="git@github.com:you/loopat-personal.git"
+                      placeholder="git@github.com:you/loopat-personal.git (optional)"
                       className="mt-2 w-full px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
                     />
+                  )}
+                  {repoChoice === "managed" && managedAvailable.requiresUserToken && managedAvailable.firstUser && (
+                    <div className="mt-2 flex flex-col gap-1">
+                      <input
+                        type="password"
+                        value={antcodePat}
+                        onChange={(e) => setAntcodePat(e.target.value)}
+                        placeholder="Aone Code personal access token"
+                        autoComplete="off"
+                        className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500 font-mono"
+                      />
+                      <span className="text-[11px] text-gray-500 leading-relaxed">
+                        Used once to register an SSH key on your{" "}
+                        <a
+                          href="https://code.alibaba-inc.com/profile/account"
+                          target="_blank"
+                          rel="noreferrer"
+                          className="underline text-gray-700 hover:text-gray-900"
+                        >
+                          Aone Code account
+                        </a>
+                        . Not stored. The key stays on your account — please delete it manually before deleting your loopat account.
+                      </span>
+                    </div>
+                  )}
+                  {repoChoice === "managed" && managedAvailable.requiresUserToken && !managedAvailable.firstUser && (
+                    <div className="mt-2 text-[11px] text-gray-500 leading-relaxed bg-gray-50 border border-gray-200 rounded px-2 py-1.5">
+                      After an admin activates your account, you'll be asked for an{" "}
+                      <a
+                        href="https://code.alibaba-inc.com/profile/account"
+                        target="_blank"
+                        rel="noreferrer"
+                        className="underline text-gray-700 hover:text-gray-900"
+                      >
+                        Aone Code personal access token
+                      </a>{" "}
+                      on first login to finish setup.
+                    </div>
                   )}
                 </Field>
               )}
@@ -484,9 +519,11 @@ function BackupKeyPanel({
  * resumes polling.
  */
 function ManagedWaitPanel({
+  requiresUserToken,
   onReady,
   onSkip,
 }: {
+  requiresUserToken: boolean
   onReady: () => void | Promise<void>
   onSkip: () => void
 }) {
@@ -494,6 +531,8 @@ function ManagedWaitPanel({
   const [retrying, setRetrying] = useState(false)
   const [importing, setImporting] = useState(false)
   const [importError, setImportError] = useState<string | null>(null)
+  const [retryPat, setRetryPat] = useState("")
+  const [retryError, setRetryError] = useState<string | null>(null)
 
   useEffect(() => {
     let alive = true
@@ -528,9 +567,16 @@ function ManagedWaitPanel({
 
   const retry = async () => {
     if (retrying) return
+    setRetryError(null)
+    if (requiresUserToken && !retryPat.trim()) {
+      setRetryError("Personal access token required to retry")
+      return
+    }
     setRetrying(true)
     try {
-      await retryManagedRepo()
+      const r = await retryManagedRepo(requiresUserToken ? retryPat.trim() : undefined)
+      if (!r.ok) setRetryError(r.error)
+      else setRetryPat("")
     } finally {
       setRetrying(false)
     }
@@ -546,6 +592,22 @@ function ManagedWaitPanel({
             <div className="font-semibold mb-1">Provisioning failed</div>
             <div className="font-mono text-[10.5px] break-all">{managed?.error ?? "unknown error"}</div>
           </div>
+          {requiresUserToken && (
+            <div className="flex flex-col gap-1">
+              <input
+                type="password"
+                value={retryPat}
+                onChange={(e) => setRetryPat(e.target.value)}
+                placeholder="Aone Code personal access token"
+                autoComplete="off"
+                className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500 font-mono"
+              />
+              <span className="text-[11px] text-gray-500">Required to retry — we don't store PATs across attempts.</span>
+              {retryError && (
+                <span className="text-[11px] text-red-600">{retryError}</span>
+              )}
+            </div>
+          )}
           <div className="flex gap-2">
             <button
               type="button"

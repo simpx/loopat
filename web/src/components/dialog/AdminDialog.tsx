@@ -912,35 +912,32 @@ type GitDraft = {
 }
 
 const ANTCODE_DEFAULTS = {
-  apiBase: "https://code.alibaba-inc.com/api/v4",
-  sshHost: "code.alibaba-inc.com",
-  sshUser: "git",
-}
-const GITHUB_DEFAULTS = {
-  apiBase: "https://api.github.com",
-  sshHost: "github.com",
+  apiBase: "https://code.alibaba-inc.com/api",
+  // SSH host is a different alias than the API host — antcode returns clone
+  // URLs like `git@gitlab.alibaba-inc.com:...`, so this must match.
+  sshHost: "gitlab.alibaba-inc.com",
   sshUser: "git",
 }
 
 function emptyDraft(kind: GitProviderKind): GitDraft {
-  const d = kind === "github" ? GITHUB_DEFAULTS : ANTCODE_DEFAULTS
   return {
     kind,
-    apiBase: d.apiBase,
+    apiBase: ANTCODE_DEFAULTS.apiBase,
     groupPath: "",
     token: "",
     tokenDirty: false,
     hasToken: false,
     repoNameTemplate: "{username}",
     deployKeyTitle: "loopat-{username}",
-    sshHost: d.sshHost,
-    sshUser: d.sshUser,
+    sshHost: ANTCODE_DEFAULTS.sshHost,
+    sshUser: ANTCODE_DEFAULTS.sshUser,
     knownHostsEntry: "",
   }
 }
 
 export function GitProviderPanel() {
   const [draft, setDraft] = useState<GitDraft | null>(null)
+  const [saved, setSaved] = useState(false)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [testing, setTesting] = useState(false)
@@ -954,7 +951,9 @@ export function GitProviderPanel() {
     getGitProvider().then((p) => {
       if (!p) {
         setDraft(emptyDraft("antcode"))
+        setSaved(false)
       } else {
+        setSaved(true)
         setDraft({
           kind: p.kind,
           apiBase: p.apiBase,
@@ -976,19 +975,6 @@ export function GitProviderPanel() {
 
   const patch = (p: Partial<GitDraft>) => setDraft((d) => d ? { ...d, ...p } : d)
 
-  const switchKind = (kind: GitProviderKind) => {
-    if (!draft) return
-    // Re-apply per-kind defaults for any field still at its other-kind default,
-    // so switching antcode↔github doesn't strand stale apiBase/sshHost values.
-    const defs = kind === "github" ? GITHUB_DEFAULTS : ANTCODE_DEFAULTS
-    const otherDefs = kind === "github" ? ANTCODE_DEFAULTS : GITHUB_DEFAULTS
-    patch({
-      kind,
-      apiBase: draft.apiBase === otherDefs.apiBase ? defs.apiBase : draft.apiBase,
-      sshHost: draft.sshHost === otherDefs.sshHost ? defs.sshHost : draft.sshHost,
-    })
-  }
-
   async function handleSave() {
     if (!draft) return
     setSaving(true); setError(""); setInfo("")
@@ -1001,6 +987,7 @@ export function GitProviderPanel() {
       })
       if (!r.ok) { setError(r.error ?? "save failed"); return }
       patch({ token: "", tokenDirty: false, hasToken: hasToken || tokenDirty })
+      setSaved(true)
       setInfo("Saved.")
     } catch (e: any) {
       setError(e?.message ?? "save failed")
@@ -1052,23 +1039,19 @@ export function GitProviderPanel() {
         The server uses the token to create the repo and attach a deploy key
         with push access. Token is stored on the host and never shown to non-admins.
       </p>
+      {saved ? (
+        <p className="text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
+          Git Provider 配置保存后不可移除。如需更换，请修改各字段后重新保存。
+        </p>
+      ) : (
+        <p className="text-xs text-blue-600 bg-blue-50 border border-blue-200 rounded px-3 py-1.5">
+          首次保存后该配置将不可移除，请确认各字段填写正确。
+        </p>
+      )}
 
       <Labeled label="Kind">
-        <div className="flex gap-2">
-          {(["antcode", "github"] as GitProviderKind[]).map((k) => (
-            <button
-              key={k}
-              type="button"
-              onClick={() => switchKind(k)}
-              className={`px-3 py-1.5 text-[13px] rounded border transition-colors ${
-                draft.kind === k
-                  ? "bg-gray-900 text-white border-gray-900"
-                  : "bg-white text-gray-700 border-gray-300 hover:border-gray-500"
-              }`}
-            >
-              {k}
-            </button>
-          ))}
+        <div className="px-3 py-1.5 text-[13px] rounded border bg-gray-50 text-gray-700 border-gray-200 inline-block">
+          Aone Code
         </div>
       </Labeled>
 
@@ -1081,11 +1064,11 @@ export function GitProviderPanel() {
             onChange={(e) => patch({ apiBase: e.target.value })}
           />
         </Labeled>
-        <Labeled label={draft.kind === "github" ? "Org (group path)" : "Group path"}>
+        <Labeled label="Group path">
           <input
             type="text"
             className={inputClass}
-            placeholder={draft.kind === "github" ? "loopat-users" : "dashscope/loopat-users"}
+            placeholder="dashscope/loopat-users"
             value={draft.groupPath}
             onChange={(e) => patch({ groupPath: e.target.value })}
           />

@@ -33,10 +33,43 @@ import {
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
 import { loadConfig } from "./config"
+import { findUser } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 
 const execFileP = promisify(execFile)
+
+/**
+ * Commit identity to use for server-side commits into personal/<user>/.
+ *
+ * Default is local-only (`loopat <loopat@local>`) — fine for github, which
+ * doesn't validate committer email. antcode (gitlab fork) enforces a
+ * pre-receive hook that rejects pushes whose committer email isn't a valid
+ * intranet address, so for antcode workspaces we derive the address from the
+ * loopat userId — the documented contract is that managed-antcode users
+ * register with their alibaba intranet account name.
+ */
+async function commitIdentity(userId: string): Promise<{ name: string; email: string }> {
+  const cfg = await loadConfig()
+  if (cfg.gitProvider?.kind === "antcode") {
+    // Prefer the antcode profile identity captured during provisioning so
+    // committer email matches the user's actual antcode account. Falls back
+    // to the synthesized intranet address for users provisioned before the
+    // capture step landed (managedRepo.gitEmail unset) or who set up via the
+    // manual flow (no managedRepo at all).
+    const user = await findUser(userId)
+    const email = user?.managedRepo?.gitEmail ?? `${userId}@alibaba-inc.com`
+    const name = user?.managedRepo?.gitName ?? userId
+    return { name, email }
+  }
+  return { name: "loopat", email: "loopat@local" }
+}
+
+async function setCommitIdentity(repoDir: string, userId: string): Promise<void> {
+  const id = await commitIdentity(userId)
+  await execFileP("git", ["-C", repoDir, "config", "user.email", id.email])
+  await execFileP("git", ["-C", repoDir, "config", "user.name", id.name])
+}
 
 export type LoopMeta = {
   id: string
@@ -574,10 +607,10 @@ async function autoInitGitCrypt(
     }
   }
 
-  // Local-only commit author so this doesn't depend on global git config
+  // Local commit identity — picks valid antcode email for antcode workspaces
+  // so the pre-receive hook doesn't reject the auto-init push.
   try {
-    await execFileP("git", ["-C", repoDir, "config", "user.email", "loopat@local"])
-    await execFileP("git", ["-C", repoDir, "config", "user.name", "loopat"])
+    await setCommitIdentity(repoDir, userId)
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
   }
@@ -807,8 +840,7 @@ export async function syncPersonalToRemote(
   // Author must be set for the commit step. Set locally so we don't rely
   // on the host's global git config.
   try {
-    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@local"])
-    await execFileP("git", ["-C", dir, "config", "user.name", "loopat"])
+    await setCommitIdentity(dir, userId)
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
   }
@@ -986,8 +1018,7 @@ export async function pushPersonalToRemote(
 
   // Author must be set
   try {
-    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@local"])
-    await execFileP("git", ["-C", dir, "config", "user.name", "loopat"])
+    await setCommitIdentity(dir, userId)
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
   }
@@ -1045,6 +1076,133 @@ export async function pushPersonalToRemote(
   }
 
   return { ok: true, message: hadStaged ? "committed and pushed" : "pushed (no new changes)" }
+}
+
+/**
+ * Finish an in-progress merge after the user resolved conflicts manually.
+ * Stages everything, commits with the standard MERGE_MSG (git's default),
+ * then pushes. Fails cleanly if there's no merge in progress or if any
+ * unresolved conflict markers remain (git commit refuses).
+ */
+export async function continueMergePersonal(
+  userId: string,
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const dir = personalDir(userId)
+  if (!existsSyncBase(join(dir, ".git"))) {
+    return { ok: false, error: "personal/ is not a git repo" }
+  }
+  // Refuse if there's no merge in flight — otherwise "Continue merge" silently
+  // turns into a normal commit, which is surprising.
+  if (!existsSyncBase(join(dir, ".git/MERGE_HEAD"))) {
+    return { ok: false, error: "no merge in progress" }
+  }
+  try {
+    await setCommitIdentity(dir, userId)
+    await execFileP("git", ["-C", dir, "add", "-A"])
+    // `git commit` with MERGE_HEAD present writes a merge commit using MERGE_MSG.
+    // It refuses if any path still has unresolved conflicts (unmerged entries).
+    await execFileP("git", ["-C", dir, "commit", "--no-edit"])
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `commit failed: ${stderr || e?.message || e}` }
+  }
+  let branch = "main"
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
+    const v = stdout.trim()
+    if (v) branch = v
+  } catch {}
+  try {
+    await execFileP("git", ["-C", dir, "push", "origin", `HEAD:${branch}`], {
+      env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+    })
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `push failed: ${stderr || e?.message || e}` }
+  }
+  return { ok: true, message: "merge committed and pushed" }
+}
+
+/**
+ * Overwrite the remote with local HEAD via `push --force-with-lease`. Used
+ * when push was rejected as non-fast-forward and the user has chosen to
+ * intentionally discard the remote-only commits. `--force-with-lease` (rather
+ * than `--force`) still refuses if the remote advanced between our last fetch
+ * and the push — a thin extra guard against another machine racing us. The
+ * user can refetch (Pull) and retry if that happens.
+ */
+export async function forcePushPersonalToRemote(
+  userId: string,
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const dir = personalDir(userId)
+  if (!existsSyncBase(join(dir, ".git"))) {
+    return { ok: false, error: "personal/ is not a git repo" }
+  }
+  let branch = "main"
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
+    const v = stdout.trim()
+    if (v) branch = v
+  } catch {}
+  try {
+    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
+  } catch {
+    return { ok: false, error: "no remote configured" }
+  }
+  try {
+    await execFileP(
+      "git",
+      ["-C", dir, "push", "--force-with-lease", "origin", `HEAD:${branch}`],
+      { env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) } },
+    )
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `force push failed: ${stderr || e?.message || e}` }
+  }
+  return { ok: true, message: "force-pushed to remote" }
+}
+
+/**
+ * Reset local to match remote: fetch, then `reset --hard origin/<branch>`.
+ * This is the universal escape hatch — also clears any in-progress merge or
+ * uncommitted state. Destroys local-only commits and uncommitted changes.
+ */
+export async function resetPersonalToRemote(
+  userId: string,
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const dir = personalDir(userId)
+  if (!existsSyncBase(join(dir, ".git"))) {
+    return { ok: false, error: "personal/ is not a git repo" }
+  }
+  let branch = "main"
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
+    const v = stdout.trim()
+    if (v) branch = v
+  } catch {}
+  try {
+    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
+  } catch {
+    return { ok: false, error: "no remote configured" }
+  }
+  try {
+    await execFileP("git", ["-C", dir, "fetch", "origin"], {
+      env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+      timeout: 30_000,
+    })
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `fetch failed: ${stderr || e?.message || e}` }
+  }
+  // reset --hard from a clean state covers merge-in-progress too: it drops
+  // MERGE_HEAD + working-tree conflict markers in one shot.
+  try {
+    await execFileP("git", ["-C", dir, "reset", "--hard", `origin/${branch}`])
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `reset failed: ${stderr || e?.message || e}` }
+  }
+  return { ok: true, message: "reset to origin/" + branch }
 }
 
 // ── Generic repo sync (knowledge / notes / repos) ─────────────────────

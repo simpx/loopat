@@ -28,11 +28,21 @@ const THEME = {
   brightWhite: "#ffffff",
 }
 
-export function Terminal({ loopId, currentUserId }: { loopId: string; currentUserId: string }) {
+export function Terminal({
+  loopId,
+  currentUserId,
+  canWrite,
+}: {
+  loopId: string
+  currentUserId: string
+  canWrite: boolean
+}) {
   const containerRef = useRef<HTMLDivElement>(null)
   const xtermRef = useRef<XTerm | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
   const fitRef = useRef<FitAddon | null>(null)
+  const canWriteRef = useRef(canWrite)
+  canWriteRef.current = canWrite
 
   useEffect(() => {
     if (!containerRef.current) return
@@ -80,7 +90,11 @@ export function Terminal({ loopId, currentUserId }: { loopId: string; currentUse
     }
     ws.onclose = () => term.write("\r\n\x1b[2m[disconnected]\x1b[0m\r\n")
 
+    // Viewers (canWrite=false) must never send data to the server — xterm.js auto-replies
+    // to escape sequences like CSI device-status-report from buffered output, which would
+    // otherwise hit the server's driver check and surface as "[error] only driver can write".
     const dispose = term.onData((data) => {
+      if (!canWriteRef.current) return
       if (ws.readyState === WebSocket.OPEN) ws.send(JSON.stringify({ type: "data", data }))
     })
 

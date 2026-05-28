@@ -118,7 +118,10 @@ export type OperatorMount = {
  */
 export type GitProviderConfig = {
   kind: "antcode" | "github"
-  /** REST API base, e.g. https://code.alibaba-inc.com/api/v4 or https://api.github.com */
+  /** REST API root WITHOUT a version suffix. Examples:
+   *    antcode → "https://code.alibaba-inc.com/api"  (provider adds /v3)
+   *    github  → "https://api.github.com"
+   *  For back-compat a trailing /v3 or /v4 is stripped at use time. */
   apiBase: string
   /** Group / org under which user repos are created. */
   groupPath: string

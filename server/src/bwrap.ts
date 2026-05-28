@@ -54,7 +54,7 @@ import {
 // mise toolchain integration now keys off the loop's merged .claude/mise.toml
 // (compose.ts writes it from team + profile + personal sources).
 import { loadConfig } from "./config"
-import { DEFAULT_VAULT, listVaultHomeMounts } from "./vaults"
+import { DEFAULT_VAULT, ensureVaultSshPerms, listVaultHomeMounts } from "./vaults"
 
 const execFileP = promisify(execFile)
 
@@ -359,6 +359,11 @@ export async function buildBwrapArgs(
   // Vault mounts/home/: each top-level entry → $HOME/<entry>. Files and
   // directories both work; bwrap bind-try auto-skips missing sources (vault
   // dir may not exist at all on a fresh install).
+  //
+  // SSH perm restore: git checkout drops the 0600 we set on the deploy key,
+  // so any pull/merge of personal/ leaves ~/.ssh/loopat-personal at 0644
+  // (and SSH refuses to use it). Re-chmod here so every spawn self-heals.
+  await ensureVaultSshPerms(createdBy, vault)
   for (const m of listVaultHomeMounts(createdBy, vault)) {
     args.push("--bind-try", m.src, join(home, m.rel))
   }
