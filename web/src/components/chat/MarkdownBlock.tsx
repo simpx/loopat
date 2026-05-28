@@ -9,17 +9,23 @@ import {
   useIsMarkdownCodeBlock,
 } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
-import { memo } from "react";
+import { memo, useMemo } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { useClipboard } from "@/lib/useClipboard";
+import { mermaidLanguageComponents } from "./MermaidBlock";
 
 const MarkdownTextImpl = () => {
+  const componentsByLanguage = useMemo(
+    () => ({ mermaid: mermaidLanguageComponents }),
+    [],
+  );
   return (
     <MarkdownTextPrimitive
       remarkPlugins={[remarkGfm]}
       className="aui-md"
       components={defaultComponents}
+      componentsByLanguage={componentsByLanguage}
     />
   );
 };
