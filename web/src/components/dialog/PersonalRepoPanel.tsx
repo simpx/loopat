@@ -15,10 +15,7 @@ import {
   type PersonalStatus,
 } from "@/api"
 import { ArrowUp, ArrowDown, AlertTriangle, Check, X } from "lucide-react"
-// `navigator.clipboard.writeText` requires a secure context (HTTPS / localhost);
-// on plain HTTP origins it's undefined and direct calls fail silently. The
-// `copy-to-clipboard` package handles the cross-context fallback for us.
-import copyToClipboard from "copy-to-clipboard"
+import { useClipboard } from "@/lib/useClipboard"
 
 /**
  * Personal-repo deploy-key flow, rendered as a settings panel.
@@ -48,9 +45,9 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
   const [notClean, setNotClean] = useState(false)
   const [exposedFiles, setExposedFiles] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
-  const [copiedPub, setCopiedPub] = useState(false)
+  const { copied: copiedPub, copy: copyPub } = useClipboard()
   const [backupKey, setBackupKey] = useState<string | null>(null)
-  const [backupCopied, setBackupCopied] = useState(false)
+  const { copied: backupCopied, copy: copyBackup } = useClipboard()
   const [backupAck, setBackupAck] = useState(false)
   const [managedAvailable, setManagedAvailable] = useState<{ available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean }>({ available: false })
 
@@ -79,21 +76,6 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
       .finally(() => setLoading(false))
   }, [])
 
-  const copyPub = () => {
-    if (!status?.publicKey) return
-    if (copyToClipboard(status.publicKey)) {
-      setCopiedPub(true)
-      setTimeout(() => setCopiedPub(false), 1500)
-    }
-  }
-
-  const copyBackup = () => {
-    if (!backupKey) return
-    if (copyToClipboard(backupKey)) {
-      setBackupCopied(true)
-      setTimeout(() => setBackupCopied(false), 1500)
-    }
-  }
 
   const submit = async () => {
     if (busy) return
@@ -153,7 +135,7 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
           />
           <button
             type="button"
-            onClick={copyBackup}
+            onClick={() => backupKey && copyBackup(backupKey)}
             className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[11px] rounded bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
           >
             {backupCopied ? "copied" : "copy"}
@@ -327,7 +309,7 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
         />
         <button
           type="button"
-          onClick={copyPub}
+          onClick={() => status?.publicKey && copyPub(status.publicKey)}
           className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[11px] rounded bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
         >
           {copiedPub ? "copied" : "copy"}
@@ -882,7 +864,7 @@ function ExportKeyFlow({ onDone }: { onDone: () => void }) {
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [cryptKey, setCryptKey] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useClipboard()
 
   const submit = async () => {
     if (busy || !password) return
@@ -894,14 +876,6 @@ function ExportKeyFlow({ onDone }: { onDone: () => void }) {
       else setCryptKey(r.cryptKey)
     } finally {
       setBusy(false)
-    }
-  }
-
-  const copy = () => {
-    if (!cryptKey) return
-    if (copyToClipboard(cryptKey)) {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
     }
   }
 
@@ -919,7 +893,7 @@ function ExportKeyFlow({ onDone }: { onDone: () => void }) {
           />
           <button
             type="button"
-            onClick={copy}
+            onClick={() => cryptKey && copy(cryptKey)}
             className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[11px] rounded bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
           >
             {copied ? "copied" : "copy"}

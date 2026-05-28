@@ -42,9 +42,7 @@ import { CSS } from "@dnd-kit/utilities"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
-// `navigator.clipboard.writeText` requires a secure context (HTTPS / localhost);
-// on plain HTTP origins it's undefined. `copy-to-clipboard` handles the fallback.
-import copyToClipboard from "copy-to-clipboard"
+import { useClipboard } from "@/lib/useClipboard"
 
 const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors disabled:bg-gray-50 disabled:text-gray-400"
 const inputClassSm = "w-full px-2 py-1 border border-gray-300 rounded text-[11px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors"
@@ -1057,7 +1055,7 @@ function ApiTokensSection() {
   const [label, setLabel] = useState("")
   const [creating, setCreating] = useState(false)
   const [newToken, setNewToken] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useClipboard(2000)
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
   const [error, setError] = useState<string | null>(null)
 
@@ -1080,7 +1078,6 @@ function ApiTokensSection() {
     if (result) {
       setNewToken(result.token)
       setLabel("")
-      setCopied(false)
       refresh()
     } else {
       setError("Failed to create token")
@@ -1096,11 +1093,7 @@ function ApiTokensSection() {
   }
 
   const handleCopy = () => {
-    if (!newToken) return
-    if (copyToClipboard(newToken)) {
-      setCopied(true)
-      setTimeout(() => setCopied(false), 2000)
-    }
+    if (newToken) copy(newToken)
   }
 
   return (

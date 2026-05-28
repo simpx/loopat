@@ -18,6 +18,7 @@ import { useLoopStatus } from "../useLoopStatus"
 import { FileTree } from "../FileTree"
 import { GitDiffSidebar } from "../components/GitDiffSidebar"
 import { ShareArtifactDialog } from "../components/ShareArtifactDialog"
+import { useClipboard } from "../lib/useClipboard"
 import { lazy, Suspense } from "react"
 const Editor = lazy(() => import("../Editor").then(m => ({ default: m.Editor })))
 const Terminal = lazy(() => import("../Terminal").then(m => ({ default: m.Terminal })))
@@ -822,7 +823,7 @@ function LoopHeader({
  */
 function ShareToggle({ meta }: { meta: LoopMeta }) {
   const ws = useWorkspace()
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useClipboard()
   const [busy, setBusy] = useState(false)
   const isOwner = ws.currentUser?.id === meta.createdBy
   const isPublic = meta.public === true
@@ -838,14 +839,6 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
     } finally {
       setBusy(false)
     }
-  }
-
-  const onCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(shareUrl)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch {}
   }
 
   if (!isOwner) {
@@ -871,7 +864,7 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
       {isPublic && (
         <button
           type="button"
-          onClick={onCopy}
+          onClick={() => copy(shareUrl)}
           title={shareUrl}
           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-gray-600 hover:bg-gray-100"
         >
