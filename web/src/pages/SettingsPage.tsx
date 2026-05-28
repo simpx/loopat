@@ -31,9 +31,14 @@ import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel"
 import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel, GitProviderPanel } from "../components/dialog/AdminDialog"
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
+import { PresetsPanel } from "../components/settings/PresetsPanel"
+import { getAdminPresets, type ProviderPreset } from "../api"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
-import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, GitBranch } from "lucide-react"
+import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, GitBranch, Bookmark, GripVertical } from "lucide-react"
+import { DndContext, closestCenter, PointerSensor, TouchSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
+import { SortableContext, useSortable, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable"
+import { CSS } from "@dnd-kit/utilities"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
@@ -51,7 +56,7 @@ function providerEnvVarName(providerName: string): string {
   return `${sanitized || "PROVIDER"}_API_KEY`
 }
 
-type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-git-provider"
+type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-git-provider" | "admin-presets"
 
 const TABS: { id: TabId; label: string; gated: boolean; description: string; icon: typeof User }[] = [
   { id: "personal-repo", label: "Personal Repo",          gated: false, description: "Your private repo carrying credentials + dotfiles.", icon: User },
@@ -65,6 +70,7 @@ const TABS: { id: TabId; label: string; gated: boolean; description: string; ico
   { id: "admin-workspace",label: "Workspace AI Providers", gated: false, description: "Shared workspace provider configuration.", icon: Globe },
   { id: "admin-serve",    label: "Share Artifact Serve",   gated: false, description: "Public share domain and HTTPS settings.",   icon: Share2 },
   { id: "admin-git-provider", label: "Git Provider",       gated: false, description: "Workspace-wide git provider for auto-provisioning users' personal repos.", icon: GitBranch },
+  { id: "admin-presets",  label: "Presets",                gated: false, description: "Manage preset defaults — AI providers and Mise tool suggestions.", icon: Bookmark },
 ]
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -329,6 +335,9 @@ export function SettingsPage() {
                   {active === "admin-git-provider" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><GitProviderPanel /></div>
                   )}
+                  {active === "admin-presets" && (
+                    <PresetsPanel />
+                  )}
                 </div>
                 </div>
               </>
@@ -343,11 +352,6 @@ export function SettingsPage() {
 // ────────────────────────────────────────────────────────────────────────────
 // Providers
 // ────────────────────────────────────────────────────────────────────────────
-
-/** Preset providers with Anthropic-compatible endpoints.
- *  loopat uses the Claude Agent SDK which speaks the Anthropic Messages API.
- *  Only providers that expose an Anthropic-compatible endpoint work directly. */
-import { PROVIDER_PRESETS as PRESETS } from "../../../server/src/presets"
 
 type ProvidersDraft = {
   default: string
@@ -370,6 +374,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   const [draft, setDraft] = useState<ProvidersDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
   const [newName, setNewName] = useState("")
   const [adding, setAdding] = useState(false)
   const [newModelName, setNewModelName] = useState<Record<string, string>>({})
@@ -380,10 +385,19 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   const [newModelIdValue, setNewModelIdValue] = useState("")
   const [testingModel, setTestingModel] = useState<Record<string, string>>({})
   const [testError, setTestError] = useState<Record<string, string>>({})
+  const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([])
+  const [providerOrder, setProviderOrder] = useState<string[]>([])
+  const dndSensors = useSensors(
+    useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
+    useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
+  )
+
+  useEffect(() => { getAdminPresets().then(d => setProviderPresets(d.providerPresets)).catch(() => {}) }, [])
 
   useEffect(() => {
-    if (!disk) { setDraft({ default: "", providers: {} }); return }
+    if (!disk) { setDraft({ default: "", providers: {} }); setProviderOrder([]); return }
     const next: ProvidersDraft = { default: "", providers: {} }
+    const order: string[] = []
     for (const [name, val] of Object.entries(disk.providers)) {
       if (name === "default") {
         if (typeof val === "string") next.default = val
@@ -402,12 +416,14 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
           apiKeyNewValue: "",
           apiKeyStored: !!refInfo?.exists,
         }
+        order.push(name)
       }
     }
     setDraft(next)
+    setProviderOrder(order)
   }, [disk, refExists])
 
-  const names = draft ? Object.keys(draft.providers) : []
+  const names = providerOrder.filter(n => draft?.providers[n])
 
   const updateProv = (name: string, patch: Partial<ProvidersDraft["providers"][string]>) => {
     setDraft((d) => {
@@ -423,6 +439,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       const clearDefault = d.default === name || d.default.startsWith(`${name}/`)
       return { ...d, providers: rest, default: clearDefault ? "" : d.default }
     })
+    setProviderOrder((o) => o.filter(n => n !== name))
   }
 
   const updateModel = (provName: string, modelId: string, patch: Partial<ModelEntry>) => {
@@ -497,7 +514,6 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       if (!d || !d.providers[oldName]) return d
       if (d.providers[newName]) return d
       const { [oldName]: prov, ...rest } = d.providers
-      // Update default: if default starts with "oldName/" or equals oldName, rewrite to newName
       let newDefault = d.default
       if (d.default === oldName) {
         newDefault = newName
@@ -506,6 +522,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       }
       return { ...d, default: newDefault, providers: { ...rest, [newName]: prov } }
     })
+    setProviderOrder((o) => o.map(n => n === oldName ? newName : n))
     setEditingProvName(null)
   }
 
@@ -521,6 +538,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
         apiKeyNewValue: "", apiKeyStored: false,
       } } }
     })
+    setProviderOrder((o) => o.includes(n) ? o : [...o, n])
     setNewName("")
     setAdding(false)
     setErr(null)
@@ -541,7 +559,9 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
     }
     const providersOut: Record<string, ProviderDisk | string> = {}
     if (draft.default) providersOut.default = draft.default
-    for (const [name, p] of Object.entries(draft.providers)) {
+    for (const name of providerOrder) {
+      const p = draft.providers[name]
+      if (!p) continue
       const models: ModelEntry[] = p.models
         .filter(m => m.id.trim())
         .map(m => ({
@@ -560,21 +580,40 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
     const r = await savePersonalDisk({ providers: providersOut })
     setSaving(false)
     if (!r.ok) { setErr(r.error ?? "save failed"); return }
+    setSaved(true)
+    setTimeout(() => setSaved(false), 2500)
     onChanged()
+  }
+
+  const handleDragEnd = (event: DragEndEvent) => {
+    const { active, over } = event
+    if (!over || active.id === over.id) return
+    setProviderOrder((prev) => {
+      const oldIdx = prev.indexOf(active.id as string)
+      const newIdx = prev.indexOf(over.id as string)
+      if (oldIdx < 0 || newIdx < 0) return prev
+      return arrayMove(prev, oldIdx, newIdx)
+    })
   }
 
   if (!draft) return null
 
   return (
     <div className="flex flex-col gap-3">
+      <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
+      <SortableContext items={names} strategy={verticalListSortingStrategy}>
       {names.map((name) => {
         const p = draft.providers[name]
         const isAddingModel = addingModel[name] ?? false
         const hasKey = p.apiKeyStored || p.apiKeyNewValue.trim() !== ""
         return (
-          <div key={name} className="bg-white border border-gray-200 rounded-lg overflow-hidden transition-shadow hover:shadow-sm">
+          <SortableProviderCard key={name} id={name}>
+            {(dragHandleProps) => (<>
             {/* Provider header */}
             <div className="flex items-center gap-3 px-4 py-2.5 bg-gray-50/50 border-b border-gray-100">
+              <button type="button" className="shrink-0 cursor-grab text-gray-300 hover:text-gray-500 active:cursor-grabbing touch-none" {...dragHandleProps} title="drag to reorder">
+                <GripVertical size={14} />
+              </button>
               <label className="flex items-center gap-2.5 flex-1 min-w-0 select-none">
                 <Switch
                   checked={p.enabled}
@@ -589,7 +628,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                     onChange={(e) => setProvRenameValue(e.target.value)}
                     onBlur={() => renameProvider(name)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") renameProvider(name)
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) renameProvider(name)
                       if (e.key === "Escape") setEditingProvName(null)
                     }}
                     className={cn(inputClass, "text-[13px] font-semibold flex-1 min-w-0")}
@@ -669,7 +708,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                       autoFocus
                       value={newModelName[name] ?? ""}
                       onChange={(e) => setNewModelName((a) => ({ ...a, [name]: e.target.value }))}
-                      onKeyDown={(e) => { if (e.key === "Enter") addModel(name); if (e.key === "Escape") setAddingModel((a) => ({ ...a, [name]: false })) }}
+                      onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addModel(name); if (e.key === "Escape") setAddingModel((a) => ({ ...a, [name]: false })) }}
                       placeholder="model ID (e.g. claude-sonnet-4-20250514)"
                       className={cn(inputClass, "flex-1 text-[11px]")}
                     />
@@ -715,7 +754,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                             onChange={(e) => setNewModelIdValue(e.target.value)}
                             onBlur={() => renameModel(name, m.id)}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter") renameModel(name, m.id)
+                              if (e.key === "Enter" && !e.nativeEvent.isComposing) renameModel(name, m.id)
                               if (e.key === "Escape") setEditingModelKey(null)
                             }}
                             className={cn(inputClass, "text-[11px] flex-1 min-w-0")}
@@ -801,13 +840,24 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                 </div>
               </div>
             </div>
-          </div>
+          </>)}
+          </SortableProviderCard>
         )
       })}
+      </SortableContext>
+      </DndContext>
+
+      {/* Fallback order hint */}
+      {names.length > 1 && (
+        <div className="text-[11px] text-gray-400 px-1 flex items-center gap-1">
+          <GripVertical size={10} className="inline shrink-0" />
+          Drag to reorder — when a provider is unavailable, the next enabled one is used as fallback.
+        </div>
+      )}
 
       {/* Preset provider shortcuts */}
       <div className="flex flex-wrap items-center gap-1.5">
-        {PRESETS.filter((p) => !draft.providers[p.name]).map((p) => (
+        {providerPresets.filter((p) => !draft.providers[p.name]).map((p) => (
           <button
             key={p.name}
             type="button"
@@ -829,6 +879,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                   },
                 }
               })
+              setProviderOrder((o) => o.includes(p.name) ? o : [...o, p.name])
             }}
             className="px-2 py-0.5 rounded border border-gray-200 bg-white text-[10px] text-gray-500 hover:text-gray-900 hover:border-gray-400 transition-colors"
             title={`Add ${p.name} preset`}
@@ -844,7 +895,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
             autoFocus
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") addProvider(); if (e.key === "Escape") setAdding(false) }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addProvider(); if (e.key === "Escape") setAdding(false) }}
             placeholder="provider name"
             className={cn(inputClass, "flex-1")}
           />
@@ -862,11 +913,26 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
 
       <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-gray-100">
         {err && <span className="text-xs text-red-600">{err}</span>}
+        {saved && !err && <span className="text-xs text-emerald-700 flex items-center gap-1"><Check size={12} /> saved</span>}
         <Button size="sm" onClick={save} disabled={saving || disabled}>
           {saving ? "saving…" : "save providers"}
         </Button>
       </div>
 
+    </div>
+  )
+}
+
+function SortableProviderCard({ id, children }: { id: string; children: (dragHandleProps: Record<string, unknown>) => ReactNode }) {
+  const { attributes, listeners, setNodeRef, transform, transition, isDragging } = useSortable({ id })
+  const style = {
+    transform: CSS.Transform.toString(transform),
+    transition,
+    opacity: isDragging ? 0.5 : undefined,
+  }
+  return (
+    <div ref={setNodeRef} style={style} className="bg-white border border-gray-200 rounded-lg overflow-hidden transition-shadow hover:shadow-sm">
+      {children({ ...attributes, ...listeners })}
     </div>
   )
 }
@@ -993,9 +1059,11 @@ function ApiTokensSection() {
   const [newToken, setNewToken] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
   const [deleteConfirm, setDeleteConfirm] = useState<string | null>(null)
+  const [error, setError] = useState<string | null>(null)
 
   const refresh = useCallback(async () => {
     setLoading(true)
+    setError(null)
     const list = await listApiTokens()
     setTokens(list)
     setLoading(false)
@@ -1006,6 +1074,7 @@ function ApiTokensSection() {
   const handleCreate = async () => {
     if (creating) return
     setCreating(true)
+    setError(null)
     const result = await createApiToken(label.trim() || "default")
     setCreating(false)
     if (result) {
@@ -1013,13 +1082,17 @@ function ApiTokensSection() {
       setLabel("")
       setCopied(false)
       refresh()
+    } else {
+      setError("Failed to create token")
     }
   }
 
   const handleRevoke = async (tokenId: string) => {
-    await revokeApiToken(tokenId)
+    setError(null)
+    const ok = await revokeApiToken(tokenId)
     setDeleteConfirm(null)
-    refresh()
+    if (ok) refresh()
+    else setError("Failed to revoke token")
   }
 
   const handleCopy = () => {
@@ -1032,6 +1105,13 @@ function ApiTokensSection() {
 
   return (
     <div className="space-y-4">
+      {/* Error banner */}
+      {error && (
+        <div className="rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-[12px] text-red-700 flex items-center gap-2">
+          <AlertCircle size={14} /> {error}
+        </div>
+      )}
+
       {/* new token reveal banner */}
       {newToken && (
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
@@ -1183,3 +1263,4 @@ function ApiTokensSection() {
     </div>
   )
 }
+

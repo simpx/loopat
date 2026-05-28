@@ -3,7 +3,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
-import { Plus, Trash2 } from "lucide-react"
+import { Plus, Trash2, Check } from "lucide-react"
 
 const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors disabled:bg-gray-50 disabled:text-gray-400"
 import {
@@ -20,11 +20,13 @@ import {
   saveGitProvider,
   testGitProviderConnection,
   keyscanGitHost,
+  getAdminPresets,
   type AdminUser,
   type WorkspaceSettings,
   type ModelEntry,
   type GitProviderSettings,
   type GitProviderKind,
+  type ProviderPreset,
 } from "@/api"
 
 type Tab = "users" | "workspace" | "serve" | "git"
@@ -246,18 +248,6 @@ function StatusBadge({ status }: { status: "active" | "pending" }) {
 
 // ── Workspace settings panel — matches the personal ProvidersSection UI ──
 
-/** Preset providers — kept in sync with server/src/config.ts PRESET_PROVIDERS. */
-const WS_PRESETS: Array<{ name: string; baseUrl: string; models: string[] }> = [
-  { name: "Anthropic", baseUrl: "https://api.anthropic.com",
-    models: ["claude-sonnet-4-20250514", "claude-opus-4-7-20251101"] },
-  { name: "DeepSeek",  baseUrl: "https://api.deepseek.com/anthropic",
-    models: ["deepseek-v4-pro", "deepseek-v4-flash"] },
-  { name: "Kimi",      baseUrl: "https://api.moonshot.cn/anthropic",
-    models: ["kimi-k2.6"] },
-  { name: "MiniMax",   baseUrl: "https://api.minimaxi.com/anthropic",
-    models: ["MiniMax-M2.7"] },
-]
-
 type WorkspaceDraft = {
   default: string
   providers: Record<string, {
@@ -275,6 +265,7 @@ export function WorkspacePanel() {
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
   const [draft, setDraft] = useState<WorkspaceDraft | null>(null)
   const [newName, setNewName] = useState("")
   const [adding, setAdding] = useState(false)
@@ -286,6 +277,9 @@ export function WorkspacePanel() {
   const [newModelIdValue, setNewModelIdValue] = useState("")
   const [testingModel, setTestingModel] = useState<Record<string, string>>({})
   const [testError, setTestError] = useState<Record<string, string>>({})
+  const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([])
+
+  useEffect(() => { getAdminPresets().then(d => setProviderPresets(d.providerPresets)).catch(() => {}) }, [])
 
   useEffect(() => {
     setLoading(true)
@@ -452,6 +446,8 @@ export function WorkspacePanel() {
       }
       const ok = await updateWorkspaceSettings({ providers: out, default: draft.default })
       if (!ok) { setErr("save failed"); return }
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2500)
       setDraft((d) => {
         if (!d) return d
         const next = { ...d, providers: { ...d.providers } }
@@ -495,7 +491,7 @@ export function WorkspacePanel() {
                     onChange={(e) => setProvRenameValue(e.target.value)}
                     onBlur={() => renameProvider(name)}
                     onKeyDown={(e) => {
-                      if (e.key === "Enter") renameProvider(name)
+                      if (e.key === "Enter" && !e.nativeEvent.isComposing) renameProvider(name)
                       if (e.key === "Escape") setEditingProvName(null)
                     }}
                     className={cn(inputClass, "text-[13px] font-semibold flex-1 min-w-0")}
@@ -575,7 +571,7 @@ export function WorkspacePanel() {
                       autoFocus
                       value={newModelName[name] ?? ""}
                       onChange={(e) => setNewModelName((a) => ({ ...a, [name]: e.target.value }))}
-                      onKeyDown={(e) => { if (e.key === "Enter") addModel(name); if (e.key === "Escape") setAddingModel((a) => ({ ...a, [name]: false })) }}
+                      onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addModel(name); if (e.key === "Escape") setAddingModel((a) => ({ ...a, [name]: false })) }}
                       placeholder="model ID (e.g. claude-sonnet-4-20250514)"
                       className={cn(inputClass, "flex-1 text-[11px]")}
                     />
@@ -621,7 +617,7 @@ export function WorkspacePanel() {
                             onChange={(e) => setNewModelIdValue(e.target.value)}
                             onBlur={() => renameModel(name, m.id)}
                             onKeyDown={(e) => {
-                              if (e.key === "Enter") renameModel(name, m.id)
+                              if (e.key === "Enter" && !e.nativeEvent.isComposing) renameModel(name, m.id)
                               if (e.key === "Escape") setEditingModelKey(null)
                             }}
                             className={cn(inputClass, "text-[11px] flex-1 min-w-0")}
@@ -713,7 +709,7 @@ export function WorkspacePanel() {
 
       {/* Preset provider shortcuts */}
       <div className="flex flex-wrap items-center gap-1.5">
-        {WS_PRESETS.filter((p) => !draft.providers[p.name]).map((p) => (
+        {providerPresets.filter((p) => !draft.providers[p.name]).map((p) => (
           <button
             key={p.name}
             type="button"
@@ -750,7 +746,7 @@ export function WorkspacePanel() {
             autoFocus
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
-            onKeyDown={(e) => { if (e.key === "Enter") addProvider(); if (e.key === "Escape") setAdding(false) }}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addProvider(); if (e.key === "Escape") setAdding(false) }}
             placeholder="provider name"
             className={cn(inputClass, "flex-1")}
           />
@@ -768,6 +764,7 @@ export function WorkspacePanel() {
 
       <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-gray-100">
         {err && <span className="text-xs text-red-600">{err}</span>}
+        {saved && !err && <span className="text-xs text-emerald-700 flex items-center gap-1"><Check size={12} /> saved</span>}
         <Button size="sm" onClick={save} disabled={saving}>
           {saving ? "saving…" : "save providers"}
         </Button>
@@ -796,6 +793,7 @@ export function ServePanel() {
   const [displayPort, setServeDisplayPort] = useState(7788)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState("")
+  const [saved, setSaved] = useState(false)
 
   useEffect(() => {
     getServeDomain().then((d) => {
@@ -820,6 +818,8 @@ export function ServePanel() {
         displayPort,
       })
       if (!ok) { setError("save failed"); return }
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2500)
       const d = await getServeDomain()
       setDomainState(d.domain)
       setServeIp(d.ip)
@@ -882,6 +882,7 @@ export function ServePanel() {
 
       <div className="flex items-center justify-end gap-3 pt-2 border-t border-gray-200">
         {error && <span className="text-xs text-red-500">{error}</span>}
+        {saved && !error && <span className="text-xs text-emerald-700 flex items-center gap-1"><Check size={12} /> saved</span>}
         <Button onClick={handleSave} disabled={saving}>
           {saving ? "Saving…" : "Save"}
         </Button>

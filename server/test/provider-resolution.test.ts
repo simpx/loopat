@@ -101,6 +101,17 @@ describe("pickProvider — requireKey semantics", () => {
     expect(r?.name).toBe("no-key")
   })
 
+  test("providers with enabled=false are skipped even with apiKey", () => {
+    const disabled = { ...p(), enabled: false }
+    const r = pickProvider(
+      { default: "off", providers: { off: disabled, on: p() } },
+      {},
+      [],
+      true,
+    )
+    expect(r?.name).toBe("on")
+  })
+
   test("returns null when no provider has an apiKey and requireKey=true", () => {
     const r = pickProvider(
       { default: "", providers: { a: p(""), b: p("") } },
@@ -153,6 +164,52 @@ describe("pickProvider — explicit candidate with provider/model syntax", () =>
       true,
     )
     expect(r?.name).toBe("anthropic")
+  })
+})
+
+describe("pickProvider — disabled providers skipped", () => {
+  test("disabled default provider is skipped, falls through to next enabled", () => {
+    const disabled = { ...p(), enabled: false }
+    const r = pickProvider(
+      { default: "disabled-prov", providers: { "disabled-prov": disabled, "enabled-prov": p() } },
+      {},
+      [],
+      true,
+    )
+    expect(r?.name).toBe("enabled-prov")
+  })
+
+  test("disabled explicit candidate is skipped", () => {
+    const disabled = { ...p(), enabled: false }
+    const r = pickProvider(
+      { default: "", providers: { candidate: disabled, fallback: p() } },
+      {},
+      ["candidate"],
+      true,
+    )
+    expect(r?.name).toBe("fallback")
+  })
+
+  test("all personal disabled, falls through to workspace", () => {
+    const disabled = { ...p(), enabled: false }
+    const r = pickProvider(
+      { default: "personal-off", providers: { "personal-off": disabled } },
+      { default: "workspace-on", providers: { "workspace-on": p() } },
+      [],
+      true,
+    )
+    expect(r?.name).toBe("workspace-on")
+  })
+
+  test("returns null when all providers are disabled", () => {
+    const disabled = { ...p(), enabled: false }
+    const r = pickProvider(
+      { default: "a", providers: { a: disabled } },
+      { providers: { b: disabled } },
+      [],
+      true,
+    )
+    expect(r).toBeNull()
   })
 })
 

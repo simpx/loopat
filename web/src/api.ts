@@ -241,14 +241,18 @@ export async function deletePersonalVault(
   return { ok: true, synced: j.synced, dataLost: j.dataLost }
 }
 
-export async function pullPersonalVault(): Promise<{
+export async function pullPersonalVault(opts?: { force?: boolean }): Promise<{
   ok: boolean
   error?: string
   conflicts?: string[]
   needsStash?: boolean
   message?: string
 }> {
-  const r = await apiFetch("/api/personal/pull", { method: "POST" })
+  const r = await apiFetch("/api/personal/pull", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ force: opts?.force ?? false }),
+  })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) {
     return {
@@ -1000,7 +1004,7 @@ export async function listTopics(): Promise<TopicAggregate[]> {
 }
 
 export type ModelEntry = { id: string; enabled?: boolean; maxContextTokens?: number }
-export type ProviderInfo = { model?: string; models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean }
+export type ProviderInfo = { model?: string; models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean; missingVar?: string }
 export type ProvidersResponse = { providers: Record<string, ProviderInfo>; default: string }
 export async function getProviders(): Promise<ProvidersResponse> {
   const r = await apiFetch("/api/providers")
@@ -1372,6 +1376,41 @@ export async function getLoopTokenUsage(): Promise<LoopTokenUsage[]> {
   const r = await apiFetch("/api/settings/token-usage/loops")
   if (!r.ok) return []
   return (await r.json()) as LoopTokenUsage[]
+}
+
+// ── admin presets ──
+
+export type ProviderPreset = {
+  name: string
+  baseUrl: string
+  models: string[]
+}
+
+export type MiseToolPreset = {
+  name: string
+  suggestedVersion: string
+  description?: string
+  backend?: string
+}
+
+export type PresetsData = {
+  providerPresets: ProviderPreset[]
+  miseToolPresets: MiseToolPreset[]
+}
+
+export async function getAdminPresets(): Promise<PresetsData> {
+  const r = await apiFetch("/api/admin/presets")
+  if (!r.ok) return { providerPresets: [], miseToolPresets: [] }
+  return (await r.json()) as PresetsData
+}
+
+export async function updateAdminPresets(presets: PresetsData): Promise<boolean> {
+  const r = await apiFetch("/api/admin/presets", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(presets),
+  })
+  return r.ok
 }
 
 // ── admin ──

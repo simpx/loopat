@@ -44,7 +44,7 @@ import { lazy, Suspense } from "react"
 const CodeEditor = lazy(() => import("../components/markdown/CodeEditor").then(m => ({ default: m.CodeEditor })))
 const Markdown = lazy(() => import("../components/markdown/Markdown").then(m => ({ default: m.Markdown })))
 const MilkdownEditor = lazy(() => import("../components/markdown/MilkdownEditor").then(m => ({ default: m.MilkdownEditor })))
-import { PanelLeftClose, PanelLeftOpen, Trash2, File, Eye, FilePlus, FolderPlus, Upload, RefreshCw } from "lucide-react"
+import { PanelLeftClose, PanelLeftOpen, Trash2, File, Eye, FilePlus, FolderPlus, Upload, RefreshCw, Maximize2, Minimize2 } from "lucide-react"
 import { Tree, type TreeNodeData, type TreeContextAction } from "../components/Tree"
 
 type SubId = VaultId
@@ -353,7 +353,12 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
       setCreating({ type: action === "new-file" ? "file" : "folder", path: node.path })
       setNewName("")
     } else if (action === "delete") {
-      if (!confirm(`Delete "${node.name}"?`)) return
+      const msg = isSecretFile(vault, node.path)
+        ? `Delete encrypted credential "${node.name}"? This cannot be undone.`
+        : isSecretsFolder(vault, node.path)
+          ? `Delete folder "${node.name}"? Only works if the folder is empty.`
+          : `Delete "${node.name}"?`
+      if (!confirm(msg)) return
       vaultDeleteFile(vault, node.path).then((r) => {
         if (r.ok) {
           setPickedPath((p) => p === node.path ? null : p)
@@ -365,9 +370,24 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
     }
   }, [vault])
 
-  const getContextActions = useCallback((node: TreeNodeData): TreeContextAction[] => {
-    if (isSecretsFolder(vault, node.path)) return []
+  const getContextActions = useCallback((node: TreeNodeData, ctx: { children: TreeNodeData[] | null }): TreeContextAction[] => {
     if (node.type === "dir") {
+      if (isSecretsFolder(vault, node.path)) {
+        // Encrypted dir (vaults container, vault root, or any dir inside one):
+        // building out the credential tree is fine; Delete only appears when
+        // we've confirmed the dir is empty (children loaded, length === 0) so
+        // users can't even attempt to wipe a still-wired credential bundle.
+        // Server also uses rmdir as a backstop — but hiding the action keeps
+        // the UI honest about what's possible.
+        const empty = ctx.children !== null && ctx.children.length === 0
+        return [
+          { label: "New file", icon: <FilePlus size={12} />, action: "new-file" },
+          { label: "New folder", icon: <FolderPlus size={12} />, action: "new-folder" },
+          ...(empty
+            ? [{ label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true }]
+            : []),
+        ]
+      }
       return [
         { label: "New file", icon: <FilePlus size={12} />, action: "new-file" },
         { label: "New folder", icon: <FolderPlus size={12} />, action: "new-folder" },
@@ -375,7 +395,11 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
       ]
     }
     if (isSecretFile(vault, node.path)) {
-      return []
+      // Encrypted file: Delete only. No View (would expose redacted placeholder);
+      // edit is reached via the row click → DocView's blind-overwrite path.
+      return [
+        { label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true },
+      ]
     }
     return [
       { label: "View", icon: <Eye size={12} />, action: "view" },
@@ -585,16 +609,16 @@ function SearchIcon() {
 /**
  * Anything under `.loopat/vaults/<vaultName>/...` is secret-bearing.
  *
- * "secrets folder" = the vault root and any directory inside it (gets the
- * amber "encrypted" treatment in the tree).
+ * "secrets folder" = the `.loopat/vaults` container, every vault root, and
+ * every directory inside a vault (gets the amber "encrypted" treatment in
+ * the tree). Including the container itself prevents a tree-menu "Delete"
+ * from nuking every vault at once.
  * "secret file" = any file inside a vault (Context page redacts on read,
  * lets the user overwrite blind on edit).
  */
 function isSecretsFolder(vault: VaultId, path: string): boolean {
   if (vault !== "personal") return false
-  if (!path.startsWith(".loopat/vaults/")) return false
-  const rest = path.slice(".loopat/vaults/".length)
-  return rest.length > 0
+  return path === ".loopat/vaults" || path.startsWith(".loopat/vaults/")
 }
 function isSecretFile(vault: VaultId, path: string): boolean {
   if (vault !== "personal") return false
@@ -626,7 +650,7 @@ function CreateItemDialog({ type, parentPath, value, onChange, onSubmit, onCance
           value={value}
           onChange={(e) => onChange(e.target.value)}
           onKeyDown={(e) => {
-            if (e.key === "Enter") onSubmit()
+            if (e.key === "Enter" && !e.nativeEvent.isComposing) onSubmit()
             if (e.key === "Escape") onCancel()
           }}
           placeholder={placeholder}
@@ -668,7 +692,7 @@ function CreateInline({ depth, type, value, onChange, onSubmit, onCancel }: {
         value={value}
         onChange={(e) => onChange(e.target.value)}
         onKeyDown={(e) => {
-          if (e.key === "Enter") onSubmit()
+          if (e.key === "Enter" && !e.nativeEvent.isComposing) onSubmit()
           if (e.key === "Escape") onCancel()
         }}
         placeholder={type === "file" ? "filename.md" : "folder-name"}
@@ -713,6 +737,7 @@ function DocView({
   const [lastCommit, setLastCommit] = useState<string | null>(null)
   const [showBacklinks, setShowBacklinks] = useState(false)
   const [milkdown, setMilkdown] = useState(false)
+  const [fullscreen, setFullscreen] = useState(false)
   // Server flags secret files; the response never carries plaintext, so
   // `original` stays empty and the only way to mutate is to type a new value.
   const [secretFromServer, setSecretFromServer] = useState(false)
@@ -728,6 +753,7 @@ function DocView({
     }
     setMilkdown(false)
     setLastCommit(null)
+    setFullscreen(false)
     setSecretFromServer(false)
     vaultRead(vault, path).then((r) => {
       const c = r?.content ?? ""
@@ -887,10 +913,18 @@ function DocView({
         isSecret ? (
           // edit mode for a secret: single full-width editor starting empty;
           // save sends the typed value as a full replacement.
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col">
+          <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col" : "flex-1 min-h-0 min-w-0 flex flex-col"}>
             <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
               <span className="text-amber-700">🔒</span>
-              <span>new value · saved encrypted (whatever's currently stored will be replaced)</span>
+              <span>new value · saved encrypted</span>
+              <div className="flex-1" />
+              <button
+                onClick={() => setFullscreen(!fullscreen)}
+                className="text-gray-400 hover:text-gray-700 px-1 rounded hover:bg-gray-100"
+                title={fullscreen ? "restore" : "maximize"}
+              >
+                {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </button>
             </div>
             <div className="flex-1 min-h-0 relative">
               <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}>
@@ -900,17 +934,25 @@ function DocView({
           </div>
         ) : isMd && !milkdown ? (
           // edit mode for markdown: split source / preview
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col md:flex-row">
+          <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col md:flex-row" : "flex-1 min-h-0 min-w-0 flex flex-col md:flex-row"}>
             <div className="flex-1 min-w-0 min-h-0 border-r border-gray-200 flex flex-col">
               <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
                 <span>source · markdown</span>
                 <button
                   type="button"
                   onClick={() => setMilkdown(true)}
-                  className="ml-auto px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
+                  className="px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
                   title="Switch to WYSIWYG editor"
                 >
                   wysiwyg
+                </button>
+                <div className="flex-1" />
+                <button
+                  onClick={() => setFullscreen(!fullscreen)}
+                  className="text-gray-400 hover:text-gray-700 px-1 rounded hover:bg-gray-100"
+                  title={fullscreen ? "restore" : "maximize"}
+                >
+                  {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
                 </button>
               </div>
               <div className="flex-1 min-h-0 relative">
@@ -930,19 +972,27 @@ function DocView({
           </div>
         ) : isMd ? (
           // edit mode for markdown: WYSIWYG (Milkdown), no preview needed
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col">
+          <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col" : "flex-1 min-h-0 min-w-0 flex flex-col"}>
             <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
               <span>wysiwyg · milkdown</span>
               <button
                 type="button"
                 onClick={() => setMilkdown(false)}
-                className="ml-auto px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
+                className="px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
                 title="Switch to source editor"
               >
                 source
               </button>
+              <div className="flex-1" />
+              <button
+                onClick={() => setFullscreen(!fullscreen)}
+                className="text-gray-400 hover:text-gray-700 px-1 rounded hover:bg-gray-100"
+                title={fullscreen ? "restore" : "maximize"}
+              >
+                {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </button>
             </div>
-            <div className="flex-1 min-h-0">
+            <div className="flex-1 min-h-0 relative">
               <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}>
                 <MilkdownEditor value={draft} onChange={setDraft} />
               </Suspense>
@@ -950,7 +1000,7 @@ function DocView({
           </div>
         ) : (
           // edit mode for non-markdown: full-width editor
-          <div className="flex-1 min-h-0 min-w-0 flex flex-col">
+          <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col" : "flex-1 min-h-0 min-w-0 flex flex-col"}>
             <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
               <span>source · {path.includes(".") ? path.split(".").pop() : "text"}</span>
               {path.endsWith(".json") && (
@@ -964,12 +1014,20 @@ function DocView({
                       alert("Invalid JSON: " + (e?.message ?? "parse error"))
                     }
                   }}
-                  className="ml-auto px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
+                  className="px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
                   title="Format JSON"
                 >
                   format
                 </button>
               )}
+              <div className="flex-1" />
+              <button
+                onClick={() => setFullscreen(!fullscreen)}
+                className="text-gray-400 hover:text-gray-700 px-1 rounded hover:bg-gray-100"
+                title={fullscreen ? "restore" : "maximize"}
+              >
+                {fullscreen ? <Minimize2 size={13} /> : <Maximize2 size={13} />}
+              </button>
             </div>
             <div className="flex-1 min-h-0 relative">
               <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}><CodeEditor path={path} value={draft} onChange={setDraft} /></Suspense>

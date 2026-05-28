@@ -51,7 +51,7 @@ import {
   workspaceRepoDir,
   workspaceReposDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, parseDefault, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
 import { getGitProvider } from "./git-providers"
 import { enqueueProvision, finalizeManagedRepoAfterImport, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard } from "./kanban"
@@ -183,26 +183,53 @@ app.get("/api/serve/alias-check", requireAuth, async (c) => {
 // `default` still surfaces as the active one.
 app.get("/api/providers", requireAuth, async (c) => {
   const wCfg = await loadConfig()
-  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean }> = {}
+  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean; missingVar?: string }> = {}
   if (wCfg.providers) {
     for (const [name, p] of Object.entries(wCfg.providers)) {
       const hasKey = typeof p.apiKey === "string" && p.apiKey.length > 0
       providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "workspace", enabled: hasKey ? p.enabled : false, hasKey }
     }
   }
-  let active = wCfg.default ?? ""
+  // Workspace default — only use if the provider is enabled and has a key.
+  const wDefault = wCfg.default ?? ""
+  const wDefaultProv = wDefault ? wCfg.providers?.[parseDefault(wDefault).providerName] : undefined
+  let active = (wDefaultProv && wDefaultProv.enabled !== false && wDefaultProv.apiKey) ? wDefault : ""
   const userId = c.get("userId") as string
   try {
     const pCfg = await loadPersonalConfig(userId)
+    // Raw disk keeps the unresolved `${VAR}` apiKey refs (loadPersonalConfig
+    // substitutes them to "" when the var isn't in the vault). Used to name
+    // the missing env var below.
+    const rawDisk = await readPersonalDiskRaw(userId).catch(() => null)
     for (const [name, p] of Object.entries(pCfg.providers)) {
       const hasKey = typeof p.apiKey === "string" && p.apiKey.length > 0
-      // Only overlay if the user actually configured this provider (has a key).
-      // Template/preset providers without a key should not shadow workspace config.
       if (hasKey) {
         providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "personal", enabled: p.enabled !== false, hasKey }
+      } else if (!providers[name]) {
+        // Configured personal provider whose `${VAR}` apiKey didn't resolve
+        // (var not set in the active vault). Surface it as a disabled,
+        // keyless entry — with the missing var name — instead of silently
+        // dropping it, so the UI can tell the user which env var to set.
+        // Never shadow a keyed workspace provider of the same name (guarded
+        // by `!providers[name]`).
+        const rawApiKey = (rawDisk?.providers as any)?.[name]?.apiKey
+        const ref = describeApiKeyRef(rawApiKey, userId)
+        providers[name] = {
+          models: p.models, baseUrl: p.baseUrl, source: "personal", enabled: false, hasKey: false,
+          ...(ref.kind === "var" && ref.varName && !ref.exists ? { missingVar: ref.varName } : {}),
+        }
       }
     }
-    active = pCfg.default || Object.keys(pCfg.providers)[0] || active
+    // Only use a provider as the active default if it's enabled and has a key.
+    const parsedDefault = pCfg.default ? parseDefault(pCfg.default) : null
+    const defaultEnabled = parsedDefault?.providerName
+      && pCfg.providers[parsedDefault.providerName]?.enabled !== false
+      && pCfg.providers[parsedDefault.providerName]?.apiKey
+    const firstEnabledPersonal = Object.entries(pCfg.providers)
+      .find(([, p]) => p.enabled !== false && p.apiKey)?.[0]
+    active = (defaultEnabled ? pCfg.default : null)
+      || firstEnabledPersonal
+      || active
   } catch (e: any) {
     console.warn(`[loopat] /api/providers: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
   }
@@ -480,6 +507,35 @@ app.delete("/api/admin/profiles/:name", requireAdmin, async (c) => {
   const r = await deleteProfile(name)
   if (!r.ok) return c.json({ error: r.error }, 400)
   return c.json({ ok: true })
+})
+
+// ── admin presets ──
+
+import { DEFAULT_PROVIDER_PRESETS, DEFAULT_MISE_TOOL_PRESETS } from "./presets"
+
+app.get("/api/admin/presets", requireAdmin, async (c) => {
+  const cfg = await loadConfig()
+  const presets = cfg.presets ?? {
+    providerPresets: DEFAULT_PROVIDER_PRESETS,
+    miseToolPresets: DEFAULT_MISE_TOOL_PRESETS,
+  }
+  return c.json(presets)
+})
+
+app.put("/api/admin/presets", requireAdmin, async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  if (body.providerPresets !== undefined && !Array.isArray(body.providerPresets)) {
+    return c.json({ error: "providerPresets must be an array" }, 400)
+  }
+  if (body.miseToolPresets !== undefined && !Array.isArray(body.miseToolPresets)) {
+    return c.json({ error: "miseToolPresets must be an array" }, 400)
+  }
+  try {
+    await saveWorkspaceConfig({ presets: body })
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message ?? "save failed" }, 500)
+  }
 })
 
 // ── admin platform (system info + git pull) ──
@@ -1455,9 +1511,12 @@ app.post("/api/personal/delete", requireAuth, async (c) => {
 })
 
 // Pull from remote. Stashes local changes, fetches, merges, then pops stash.
+// If `force: true` is passed in the body, discards all local changes instead
+// of stashing (for recovering from stash failures).
 app.post("/api/personal/pull", requireAuth, async (c) => {
   const userId = c.get("userId") as string
-  const r = await pullPersonalFromRemote(userId)
+  const body = await c.req.json().catch(() => ({}))
+  const r = await pullPersonalFromRemote(userId, { force: !!body.force })
   if (!r.ok) {
     const status: Record<string, unknown> = { error: r.error }
     if (r.conflicts) status.conflicts = r.conflicts
@@ -2905,12 +2964,21 @@ app.get(
         },
       }
     }
+    // Read client dimensions from query params so we can resize the PTY
+    // before replaying scrollback — avoids displaying 80×24 content on a
+    // larger terminal, which misplaces the cursor.
+    const qCols = parseInt(c.req.query("cols") || "0")
+    const qRows = parseInt(c.req.query("rows") || "0")
     let attachedTerm: any = null
     return {
       async onOpen(_e, ws) {
         attachedTerm = ws
         try {
-          await attachTerm(id, ws)
+          if (qCols > 0 && qRows > 0) {
+            await attachTerm(id, ws, qCols, qRows)
+          } else {
+            await attachTerm(id, ws)
+          }
         } catch (e: any) {
           attachedTerm = null
           const msg = e?.message ?? String(e)
@@ -3099,6 +3167,8 @@ app.get(
               const selectedModel = typeof msg.model === "string" ? msg.model : undefined
               // Persist to loop meta so it survives reloads
               patchLoopMeta(id, { config: { default_model: msg.provider, default_model_source: source, ...(selectedModel ? { default_model_id: selectedModel } : {}) } }).catch(() => {})
+              const newDefault = selectedModel ? `${msg.provider}/${selectedModel}` : msg.provider
+              savePersonalConfig(userId, { default: newDefault }).catch(() => {})
               try {
                 // Resolve provider info: personal first, then workspace fallback.
                 let p: ProviderConfig | undefined
@@ -3239,11 +3309,28 @@ import "./serve"
 const serveHost = process.env.LOOPAT_SERVE_HOST ?? "127.0.0.1"
 const servePort = process.env.LOOPAT_SERVE_PORT ?? "7788"
 
-// Probe $HOME overlay support up front so the first user-facing spawn
-// doesn't pay for it (and the warning lands in boot logs, not mid-session).
-import { isHomeOverlaySupported } from "./bwrap"
-const overlayOk = await isHomeOverlaySupported()
-console.log(`[loopat] sandbox $HOME overlay: ${overlayOk ? "enabled" : "disabled (tmpfs fallback)"}`)
+// Probe podman availability up front so misconfigured hosts fail loudly on
+// boot rather than mid-session.
+import { probePodman, stopAllWorkspaceContainers } from "./podman"
+const podmanProbe = await probePodman()
+if (podmanProbe.ok) {
+  console.log(`[loopat] sandbox runtime: ${podmanProbe.version}`)
+} else {
+  console.warn(`[loopat] sandbox runtime: NOT AVAILABLE — ${podmanProbe.hint}`)
+  console.warn(`[loopat] chat / terminal will fail until podman is installed.`)
+}
+
+// On graceful shutdown, stop every loopat-managed container so the host
+// isn't left with orphaned sandbox processes after the server dies.
+const stopAllOnExit = async () => {
+  try {
+    await stopAllWorkspaceContainers()
+  } catch (e: any) {
+    console.warn(`[loopat] stop-all on exit failed: ${e?.message ?? e}`)
+  }
+}
+process.on("SIGINT", () => { void stopAllOnExit().finally(() => process.exit(0)) })
+process.on("SIGTERM", () => { void stopAllOnExit().finally(() => process.exit(0)) })
 
 // Plugin caching is delegated to CC itself — admin uses `claude plugin
 // install` inside each sandbox's .claude/ dir. No loopat-side prewarm.
