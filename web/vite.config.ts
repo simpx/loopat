@@ -10,6 +10,7 @@ function git(key: string, fallback = "unknown") {
 }
 
 const SERVE_PORT = Number(process.env.LOOPAT_SERVE_PORT ?? 7788)
+const SERVE_DOMAIN = process.env.LOOPAT_SERVE_DOMAIN ?? ""
 
 function previewProxy(): Plugin {
   return {
@@ -17,9 +18,9 @@ function previewProxy(): Plugin {
     configureServer(server) {
       server.middlewares.use((req, res, next) => {
         const host = (req.headers.host ?? "").split(":")[0]
-        const isPreview =
-          /^(.+?)\.(\d+\.\d+\.\d+\.\d+)\.(?:nip|sslip)\.io$/i.test(host) ||
-          /^(.+?)\.preview\./i.test(host)
+        const isPreview = SERVE_DOMAIN
+          ? host.endsWith(`.${SERVE_DOMAIN}`)
+          : /\.preview\./i.test(host)
         if (!isPreview) return next()
 
         const headers: Record<string, string | string[] | undefined> = { ...req.headers }
@@ -71,7 +72,7 @@ export default defineConfig({
   server: {
     host: process.env.HOST ?? "localhost",
     port: 5173,
-    allowedHosts: [".ngrok-free.app", ".alibaba-inc.com", ".nip.io", ".sslip.io"],
+    allowedHosts: [".ngrok-free.app", ".alibaba-inc.com"],
     proxy: {
       "/api": { target: `http://${process.env.HOST ?? "localhost"}:${process.env.PORT ?? 7787}` },
       "/ws": {

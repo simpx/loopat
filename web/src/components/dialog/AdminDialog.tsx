@@ -886,9 +886,9 @@ export function ServePanel() {
           <div className="flex flex-col gap-3 pl-1">
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">Domain Suffix</label>
-              <input type="text" value={domain} onChange={(e) => setDomainState(e.target.value)} placeholder="nip.io" className={inputClass} />
+              <input type="text" value={domain} onChange={(e) => setDomainState(e.target.value)} placeholder="preview.loopat-daily.alibaba-inc.com" className={inputClass} />
               <p className="text-[11px] text-gray-400 mt-0.5">
-                URL: <code className="bg-gray-50 px-1 rounded">&lt;alias&gt;{baseUrl}</code>
+                URL: <code className="bg-gray-50 px-1 rounded">&lt;alias&gt;{baseUrl || ".&lt;domain&gt;"}</code>
               </p>
             </div>
             <div className="flex items-center gap-4">

@@ -1474,8 +1474,8 @@ export type ServeConfig = {
 export async function getServeConfig(): Promise<ServeConfig> {
   const r = await apiFetch("/api/serve/config")
   if (!r.ok) return {
-    serveEnabled: true, domain: "nip.io", ip: "127.0.0.1", baseUrl: ".127.0.0.1.nip.io",
-    withPort: false, https: false, displayPort: 7788,
+    serveEnabled: true, domain: "", ip: "127.0.0.1", baseUrl: "",
+    withPort: false, https: false, displayPort: 5173,
     serveDynamicEnabled: false, serveDynamicDomain: "", serveDynamicPortRange: "10000-20000",
     serveDynamicUdpEnabled: false, serveDynamicStaticEnabled: false,
     serveEphemeralEnabled: false, serveEphemeralDomain: "",

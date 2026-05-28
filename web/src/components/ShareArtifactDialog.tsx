@@ -120,10 +120,10 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
   }, [alias, open, loop.id])
 
   // URL building
-  const shareHost = alias || shortId
+  const shareHost = mode === "port" ? `${alias || shortId}-${port}` : (alias || shortId)
   const protocolPrefix = sc?.https ? "https" : "http"
   const portSuffix = sc?.withPort ? `:${sc.displayPort}` : ""
-  const subdomainUrl = sc ? `${protocolPrefix}://${shareHost}${sc.baseUrl}${portSuffix}` : ""
+  const subdomainUrl = sc?.baseUrl ? `${protocolPrefix}://${shareHost}${sc.baseUrl}${portSuffix}/` : ""
 
   const dynHost = sc?.serveDynamicDomain || sc?.ip || "<host-ip>"
   const directUrl = protocol === "static"

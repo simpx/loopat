@@ -135,18 +135,17 @@ function getLocalIp(): string {
 
 app.get("/api/serve/config", requireAdmin, async (c) => {
   const cfg = await loadConfig()
-  const domain = cfg.serveDomain ?? "nip.io"
+  const domain = cfg.serveDomain ?? ""
   const ip = getLocalIp()
-  const isNip = domain === "nip.io"
   return c.json({
     // Standard serve
     serveEnabled: cfg.serveEnabled ?? true,
     domain,
     ip,
-    baseUrl: isNip ? `.${ip}.${domain}` : `.${domain}`,
+    baseUrl: domain ? `.${domain}` : "",
     withPort: cfg.serveWithPort ?? false,
     https: cfg.serveHttps ?? false,
-    displayPort: cfg.serveDisplayPort ?? 7788,
+    displayPort: cfg.serveDisplayPort ?? 5173,
     // Dynamic port
     serveDynamicEnabled: cfg.serveDynamicEnabled ?? false,
     serveDynamicDomain: cfg.serveDynamicDomain ?? "",
