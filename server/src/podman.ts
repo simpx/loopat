@@ -16,9 +16,8 @@
  *     in from the host at container-create time via --volume. Glibc inside
  *     the image matches the host (both Ubuntu 24.04 lineage), so host-built
  *     binaries Just Work.
- *   - --network host (v1): API calls work zero-config; port collisions across
- *     loops are not yet isolated. Future: --network slirp4netns + per-loop
- *     netns.
+ *   - slirp4netns (default rootless): each container gets a private IP
+ *     (10.0.2.x); outbound API calls via NAT, inbound via container IP.
  *   - --userns=keep-id: host uid is mapped to the same uid inside, so files
  *     created by the AI are owned by the user on the host too. Rootless
  *     subuid/subgid mappings (see /etc/subuid) make this work.
@@ -113,6 +112,11 @@ export type ContainerOptions = {
    *  Production callers resolve a per-loop child via ensureLoopImage; tests
    *  may omit this and get the base. */
   image?: string
+  /** Ephemeral port publishing: when set, the container is created with
+   *  `-p :<internalPort>[/<proto>]` so the kernel assigns a random host
+   *  port. Host port is queried via `podman port` after start. Changing
+   *  this list shifts the config hash → container recreate. */
+  ephemeralPorts?: { internalPort: number; protocol?: "tcp" | "udp" }[]
 }
 
 /**
@@ -345,9 +349,20 @@ export async function buildPodmanCreateArgs(opts: ContainerOptions): Promise<str
     "--userns", "keep-id:uid=2000,gid=2000",
     // Init reaps zombies from orphaned bg processes.
     "--init",
-    // v1: share host network. Future per-loop netns: drop this and add
-    // slirp4netns.
-    "--network", "host",
+    // Nested rootless podman: every sandbox can run podman without a
+    // per-loop opt-in. --privileged is the only sustainable choice — a
+    // precise cap set ends up chasing one new boundary per podman release
+    // (NET_RAW for slirp, unmask for ro sysctls, ...). Tradeoff: outer
+    // container loses kernel isolation, but the userns + bind-mount
+    // boundary (uid 2000 ↔ host caller via keep-id) still constrains
+    // host damage. Sandbox doctrine here is "containerized dev env",
+    // not "untrusted-code prison". /dev/fuse is for the future switch
+    // to fuse-overlayfs storage if vfs ever bites on disk pressure.
+    "--privileged",
+    "--device", "/dev/fuse",
+    // Shared bridge network so the serve container can reach loop
+    // containers by name (aardvark-dns). Outbound API calls via NAT.
+    "--network", "loopat",
     "--hostname", `loop-${opts.loopId.slice(0, 8)}`,
     // Container cwd at creation; per-exec we override with -w.
     "--workdir", V_LOOP_WORKDIR(opts.loopId),
@@ -362,6 +377,16 @@ export async function buildPodmanCreateArgs(opts: ContainerOptions): Promise<str
   // Env.
   for (const [k, v] of Object.entries(env)) {
     args.push("--env", `${k}=${v}`)
+  }
+
+  // Ephemeral port publish. `-p :<inner>` tells podman to ask the kernel
+  // for any free host port; query `podman port` after start to learn
+  // which one. Different from the port-proxy path (which publishes the
+  // whole range up front from a separate container) — here each loop
+  // container directly owns its share port mapping.
+  for (const ep of opts.ephemeralPorts ?? []) {
+    const proto = ep.protocol === "udp" ? "/udp" : ""
+    args.push("-p", `:${ep.internalPort}${proto}`)
   }
 
   // Config hash. Covers mounts + opts but NOT env — see hashCreateArgs
@@ -403,6 +428,11 @@ function hashCreateArgs(
   h.update(`mountAllLoops:${opts.mountAllLoops ? "1" : "0"}\n`)
   for (const m of [...mounts].sort((a, b) => a.dst.localeCompare(b.dst))) {
     h.update(`vol\t${m.src}\t${m.dst}\t${m.ro ? "ro" : "rw"}\n`)
+  }
+  // Ephemeral port set is part of create-args — must invalidate hash so
+  // toggling share rebuilds the container with new `-p` flags.
+  for (const ep of [...(opts.ephemeralPorts ?? [])].sort((a, b) => a.internalPort - b.internalPort)) {
+    h.update(`epport\t${ep.internalPort}\t${ep.protocol ?? "tcp"}\n`)
   }
   return h.digest("hex").slice(0, 16)
 }
@@ -487,6 +517,20 @@ export async function probePodman(): Promise<PodmanProbeResult> {
  * guard with a per-process Promise so two simultaneous ensureContainer
  * calls don't fire two builds.
  */
+/** Hash the base Containerfile content. Used both as the tag suffix for
+ *  the base image itself and mixed into per-loop child image tags so that
+ *  base-image changes (e.g. apt installs added to the Containerfile) cascade
+ *  through and invalidate stale child images.
+ */
+export async function baseContainerfileHash(): Promise<string> {
+  const containerfile = join(LOOPAT_INSTALL_DIR, "server", "templates", "sandbox", "Containerfile")
+  if (!existsSync(containerfile)) {
+    throw new Error(`Containerfile not found at ${containerfile}`)
+  }
+  const content = await readFile(containerfile, "utf8")
+  return createHash("sha256").update(content).digest("hex").slice(0, 16)
+}
+
 let _imageBuildInFlight: Promise<void> | null = null
 export async function ensureSandboxImage(opts?: { onProgress?: (msg: string) => void }): Promise<void> {
   if (_imageBuildInFlight) return _imageBuildInFlight
@@ -497,8 +541,7 @@ export async function ensureSandboxImage(opts?: { onProgress?: (msg: string) => 
     }
 
     // Hash the Containerfile so the base image auto-rebuilds when it changes.
-    const content = await readFile(containerfile, "utf8")
-    const hash = createHash("sha256").update(content).digest("hex").slice(0, 16)
+    const hash = await baseContainerfileHash()
     const hashTag = `loopat-sandbox-${hash}:latest`
 
     const present = await runPodman(["image", "exists", hashTag], { allowFail: true })
@@ -597,7 +640,14 @@ export async function ensureLoopImage(loopId: string, opts?: { onProgress?: (msg
     return SANDBOX_IMAGE
   }
 
-  const hash = createHash("sha256").update(content).digest("hex").slice(0, 16)
+  // Hash both mise.toml AND the base Containerfile so that base-image
+  // changes (apt installs added, configs changed) cascade into a fresh
+  // child build. Without the base part, child images stay frozen against
+  // an old base layer set even after `loopat-sandbox:latest` is rebuilt
+  // — silent skew that has bitten us (e.g. podman missing from loops
+  // after the nested-podman base change shipped).
+  const baseHash = await baseContainerfileHash()
+  const hash = createHash("sha256").update(`base:${baseHash}\n`).update(content).digest("hex").slice(0, 16)
   const tag = `loopat-sandbox-${hash}:latest`
 
   const existing = _loopImageInFlight.get(tag)
@@ -696,6 +746,287 @@ export async function containerRunning(loopId: string): Promise<boolean> {
   return (await inspectContainer(loopId)).running
 }
 
+/** Return the container's bridge network IP, or null if not running. */
+export async function getContainerIP(loopId: string): Promise<string | null> {
+  const name = containerName(loopId)
+  const r = await runPodman(
+    ["inspect", "--format", "{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}", name],
+    { allowFail: true },
+  )
+  if (r.code !== 0) return null
+  const ip = r.stdout.trim()
+  if (!ip || ip === "<no value>") return null
+  return ip
+}
+
+/** Look up the actual host port for an ephemeral `-p :<inner>` mapping.
+ *
+ * `podman port <ct> <inner>/<proto>` prints lines like `0.0.0.0:44513`.
+ * Returns the first numeric port, or null if the container isn't running
+ * or doesn't have a mapping for that internal port. Cheap (~ms), so we
+ * call it on demand from the API rather than caching aggressively — the
+ * mapping changes only when the container is recreated.
+ */
+export async function getEphemeralHostPort(
+  loopId: string,
+  internalPort: number,
+  protocol: "tcp" | "udp" = "tcp",
+): Promise<number | null> {
+  const name = containerName(loopId)
+  const r = await runPodman(
+    ["port", name, `${internalPort}/${protocol}`],
+    { allowFail: true },
+  )
+  if (r.code !== 0) return null
+  // First line is the v4 binding (e.g. "0.0.0.0:44513"); take it.
+  const first = r.stdout.split("\n").find((l) => l.trim().length > 0) ?? ""
+  const m = first.trim().match(/:(\d+)$/)
+  if (!m) return null
+  const port = Number(m[1])
+  return Number.isFinite(port) && port > 0 ? port : null
+}
+
+const LOOPAT_NETWORK = "loopat"
+const SERVE_CONTAINER = `loopat-${WORKSPACE}-serve`
+
+let _networkReady = false
+let _serveReady: Promise<void> | null = null
+
+/** Ensure the shared bridge network exists so containers can reach each other. */
+export async function ensureLoopatNetwork(): Promise<void> {
+  if (_networkReady) return
+  const r = await runPodman(["network", "exists", LOOPAT_NETWORK], { allowFail: true })
+  if (r.code !== 0) {
+    console.log(`[podman] creating network ${LOOPAT_NETWORK}`)
+    const create = await runPodman(["network", "create", LOOPAT_NETWORK])
+    if (create.code !== 0) {
+      throw new Error(`Failed to create podman network ${LOOPAT_NETWORK}: ${create.stderr}`)
+    }
+  }
+  _networkReady = true
+}
+
+/** Ensure the workspace serve container is running on the shared network. */
+export async function ensureServeContainer(): Promise<void> {
+  if (_serveReady) return _serveReady
+  _serveReady = (async () => {
+    const cfg = await loadConfig()
+    const enabled = cfg.serveEnabled ?? true // default on for backward compat
+
+    // Check current container state
+    const cur = await runPodman(
+      ["inspect", "--format", "{{.State.Running}}", SERVE_CONTAINER],
+      { allowFail: true },
+    )
+
+    if (!enabled) {
+      // Disabled — stop and remove if exists
+      if (cur.code === 0) {
+        console.log(`[podman] serve disabled, removing serve container`)
+        await runPodman(["stop", "--time", "5", SERVE_CONTAINER], { allowFail: true })
+        await runPodman(["rm", "--force", SERVE_CONTAINER], { allowFail: true })
+      }
+      _serveReady = null
+      return
+    }
+
+    await ensureLoopatNetwork()
+    await ensureSandboxImage()
+
+    if (cur.code === 0 && cur.stdout.trim() === "true") {
+      _serveReady = null
+      return
+    }
+
+    if (cur.code === 0) {
+      // Exists but not running — start it
+      console.log(`[podman] starting serve container`)
+      await runPodman(["start", SERVE_CONTAINER])
+      _serveReady = null
+      return
+    }
+
+    // Create the serve container
+    console.log(`[podman] creating serve container on network ${LOOPAT_NETWORK}`)
+    const serveBinary = join(LOOPAT_INSTALL_DIR, "server", "src", "serve-rs", "target", "release", "loopat-serve")
+    if (!existsSync(serveBinary)) {
+      _serveReady = null
+      throw new Error(`serve binary not found at ${serveBinary}. Run: cd server/src/serve-rs && cargo build --release`)
+    }
+
+    const createArgs = [
+      "--name", SERVE_CONTAINER,
+      "--network", LOOPAT_NETWORK,
+      "--hostname", "loopat-serve",
+      "--volume", `${loopsDir()}:/loopat/loops:ro`,
+      "--volume", `${serveBinary}:/usr/local/bin/loopat-serve:ro`,
+      "-p", `${SERVE_HOST}:${SERVE_PORT}:7788`,
+      "-e", `LOOPAT_WORKSPACE=${WORKSPACE}`,
+      "-e", `LOOPAT_LOOPS_DIR=/loopat/loops`,
+      "--init",
+      SANDBOX_IMAGE,
+      "/usr/local/bin/loopat-serve",
+    ]
+    const r = await runPodman(["create", ...createArgs])
+    if (r.code !== 0) {
+      _serveReady = null
+      throw new Error(`serve container create failed: ${r.stderr}`)
+    }
+    await runPodman(["start", SERVE_CONTAINER])
+    console.log(`[podman] serve container ready on port ${SERVE_PORT}`)
+  })()
+  try {
+    await _serveReady
+  } finally {
+    _serveReady = null
+  }
+}
+
+const PORT_PROXY_CONTAINER = `loopat-${WORKSPACE}-port-proxy`
+
+let _portProxyReady: Promise<void> | null = null
+
+/** Find occupied TCP ports in a range.
+ *
+ * Uses `ss` instead of `lsof`: unprivileged `lsof` only sees sockets owned
+ * by the current user, so cross-user services (ollama, system dashboards,
+ * other devs on a shared box) get missed and the port-proxy container
+ * fails to start with `bind: address already in use`. `ss` reads from
+ * /proc/net/tcp directly and shows every listening socket on the host,
+ * which is what we actually need to know when picking host ports to
+ * publish.
+ */
+function findOccupiedPorts(lo: number, hi: number): Set<number> {
+  const ports = new Set<number>()
+  try {
+    const { execFileSync } = require("node:child_process")
+    const out = execFileSync("ss", ["-tlnH"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }) as string
+    for (const line of out.split("\n")) {
+      const parts = line.trim().split(/\s+/)
+      if (parts.length < 4) continue
+      const addr = parts[3] // e.g. "0.0.0.0:8080" or "[::]:8080" or "127.0.0.1:8080"
+      const colonIdx = addr.lastIndexOf(":")
+      if (colonIdx === -1) continue
+      const port = Number(addr.slice(colonIdx + 1))
+      if (port >= lo && port <= hi) ports.add(port)
+    }
+  } catch {}
+  return ports
+}
+
+/** Build port-proxy create args, excluding occupiedPorts from the -p range. */
+function buildPortProxyCreateArgs(binary: string, portRange: string, occupiedPorts: Set<number>): string[] {
+  const [lo, hi] = portRange.split("-").map(Number)
+  const publishArgs: string[] = []
+  for (let p = lo; p <= hi; p++) {
+    if (!occupiedPorts.has(p)) {
+      publishArgs.push("-p", `0.0.0.0:${p}:${p}`)
+    }
+  }
+  return [
+    "--name", PORT_PROXY_CONTAINER,
+    "--network", LOOPAT_NETWORK,
+    "--hostname", "loopat-port-proxy",
+    "--volume", `${loopsDir()}:/loopat/loops:ro`,
+    "--volume", `${binary}:/usr/local/bin/loopat-port-proxy:ro`,
+    ...publishArgs,
+    "-e", `LOOPAT_WORKSPACE=${WORKSPACE}`,
+    "-e", `LOOPAT_LOOPS_DIR=/loopat/loops`,
+    "--init",
+    SANDBOX_IMAGE,
+    "/usr/local/bin/loopat-port-proxy",
+  ]
+}
+
+/** Ensure the port-proxy container is running for direct TCP/UDP forwarding. */
+export async function ensurePortProxyContainer(): Promise<void> {
+  if (_portProxyReady) return _portProxyReady
+  _portProxyReady = (async () => {
+    const cfg = await loadConfig()
+    const enabled = cfg.serveDynamicEnabled ?? false
+    const portRange = cfg.serveDynamicPortRange || (process.env.LOOPAT_EXTERNAL_PORT_RANGE ?? "10000-20000")
+
+    const cur = await runPodman(
+      ["inspect", "--format", "{{.State.Running}}", PORT_PROXY_CONTAINER],
+      { allowFail: true },
+    )
+
+    if (!enabled) {
+      if (cur.code === 0) {
+        console.log(`[podman] dynamic port disabled, removing port-proxy container`)
+        await runPodman(["stop", "--time", "5", PORT_PROXY_CONTAINER], { allowFail: true })
+        await runPodman(["rm", "--force", PORT_PROXY_CONTAINER], { allowFail: true })
+      }
+      _portProxyReady = null
+      return
+    }
+
+    await ensureLoopatNetwork()
+    await ensureSandboxImage()
+
+    if (cur.code === 0 && cur.stdout.trim() === "true") {
+      _portProxyReady = null
+      return
+    }
+
+    if (cur.code === 0) {
+      // Exists but not running. Try start first, but if it fails with a
+      // port conflict, fall through to recreate without occupied ports.
+      const startR = await runPodman(["start", PORT_PROXY_CONTAINER], { allowFail: true })
+      if (startR.code === 0) {
+        _portProxyReady = null
+        return
+      }
+      if (/(bind|address already in use|rootlessport)/i.test(startR.stderr + startR.stdout)) {
+        console.log(`[podman] existing port-proxy container has port conflicts — recreating`)
+        await runPodman(["rm", "--force", PORT_PROXY_CONTAINER], { allowFail: true })
+      } else {
+        _portProxyReady = null
+        throw new Error(`port-proxy start failed: ${startR.stderr || startR.stdout}`)
+      }
+    }
+
+    const binary = join(LOOPAT_INSTALL_DIR, "server", "src", "port-proxy-rs", "target", "release", "loopat-port-proxy")
+    if (!existsSync(binary)) {
+      _portProxyReady = null
+      throw new Error(`port-proxy binary not found at ${binary}. Run: cd server/src/port-proxy-rs && cargo build --release`)
+    }
+
+    // Use lsof to find ports already in use, then exclude them from -p.
+    // The port-proxy inside uses inotify for dynamic listener lifecycle —
+    // no container restart needed when shareExternalPort configs change.
+    const [lo, hi] = portRange.split("-").map(Number)
+    if (!lo || !hi || lo >= hi) {
+      _portProxyReady = null
+      throw new Error(`invalid port range: ${portRange}`)
+    }
+    const occupied = findOccupiedPorts(lo, hi)
+    if (occupied.size > 0) console.log(`[podman] ${occupied.size} port(s) in ${portRange} already in use — skipping`)
+
+    const args = buildPortProxyCreateArgs(binary, portRange, occupied)
+    const createR = await runPodman(["create", ...args])
+    if (createR.code !== 0) {
+      _portProxyReady = null
+      throw new Error(`port-proxy container create failed: ${createR.stderr}`)
+    }
+    const startR = await runPodman(["start", PORT_PROXY_CONTAINER])
+    if (startR.code !== 0) {
+      _portProxyReady = null
+      throw new Error(`port-proxy start failed: ${startR.stderr}`)
+    }
+    const mapped = (hi - lo + 1) - occupied.size
+    console.log(`[podman] port-proxy container ready (${mapped} ports in ${portRange})`)
+  })()
+  try {
+    await _portProxyReady
+  } finally {
+    _portProxyReady = null
+  }
+}
+
+const SERVE_HOST = process.env.LOOPAT_SERVE_HOST ?? "127.0.0.1"
+const SERVE_PORT = Number(process.env.LOOPAT_SERVE_PORT ?? 7788)
+
 /**
  * Idempotent: bring the container to "running with current config".
  *   - missing       → podman create + start
@@ -705,6 +1036,7 @@ export async function containerRunning(loopId: string): Promise<boolean> {
  *   - running, hash drift   → stop + rm + create + start
  */
 export async function ensureContainer(opts: ContainerOptions, progress?: { onProgress?: (msg: string) => void }): Promise<void> {
+  await ensureLoopatNetwork()
   // Resolve the image first — for loops with a composed mise.toml this
   // builds (or reuses) a per-loop child image with toolchains baked in.
   // For loops without mise.toml, this returns the base SANDBOX_IMAGE.
