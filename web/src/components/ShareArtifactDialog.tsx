@@ -222,7 +222,7 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
 
   return (
     <Dialog open={open} onOpenChange={(o) => { if (!o) onClose() }}>
-      <DialogContent className="sm:max-w-md bg-white max-h-[85vh] overflow-y-auto">
+      <DialogContent className="sm:max-w-md bg-white max-h-[85vh] overflow-y-auto overflow-x-hidden">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm">
             <Globe size={16} />
@@ -411,16 +411,14 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
               {/* Access URL */}
               <div>
                 <label className="text-[11px] text-gray-500 uppercase tracking-wider">Access URL</label>
-                <div className="flex gap-2 mt-1">
-                  <code className="flex-1 px-2 py-1.5 text-xs bg-gray-50 rounded text-gray-700 truncate">{shareUrl}</code>
-                  <button onClick={() => copyUrl(shareUrl)} className="px-2 py-1.5 rounded hover:bg-gray-100 text-gray-500" title="Copy URL">
+                <div className="flex gap-2 mt-1 min-w-0">
+                  <code className="flex-1 min-w-0 px-2 py-1.5 text-xs bg-gray-50 rounded text-gray-700 truncate block">{shareUrl}</code>
+                  <button onClick={() => copyUrl(shareUrl)} className="shrink-0 px-2 py-1.5 rounded hover:bg-gray-100 text-gray-500" title="Copy URL">
                     {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
                   </button>
                 </div>
                 <p className="text-[10px] text-gray-400 mt-1">
-                  {isDirectTab
-                    ? "Direct TCP/UDP access — no domain needed"
-                    : "Domain suffix configured in Settings → Workspace → Workspace Serve"}
+                  Domain suffix configured in Settings → Workspace → Workspace Serve
                 </p>
               </div>
             </>
