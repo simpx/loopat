@@ -47,6 +47,13 @@ import { useClipboard } from "@/lib/useClipboard"
 const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors disabled:bg-gray-50 disabled:text-gray-400"
 const inputClassSm = "w-full px-2 py-1 border border-gray-300 rounded text-[11px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors"
 
+// OpenAI-compat endpoints (e.g. DashScope /compatible-mode/v1) speak the
+// OpenAI Chat Completions shape, not Anthropic's Messages API — they will
+// fail both the connection test and at runtime. Block client-side before
+// any fetch fires.
+const OPENAI_COMPAT_URL_RE = /\/compatible-mode\/v\d+/
+const OPENAI_COMPAT_WARN = "URL 看起来是 OpenAI 兼容端点，loopat 只支持 Anthropic Messages API"
+
 /** Mirror of server `providerEnvVarName` — keep the two in sync.
  *  "Anthropic" → "ANTHROPIC_API_KEY"; "DeepSeek" → "DEEPSEEK_API_KEY". */
 function providerEnvVarName(providerName: string): string {
@@ -544,6 +551,14 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
 
   const save = async () => {
     if (!draft) return
+    // Client-side guard: refuse to save OpenAI-compat URLs.
+    for (const n of providerOrder) {
+      const p = draft.providers[n]
+      if (p && OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
+        setErr(`${n}: ${OPENAI_COMPAT_WARN}`)
+        return
+      }
+    }
     setSaving(true)
     setErr(null)
     // Each provider derives a deterministic env var name: ANTHROPIC → ANTHROPIC_API_KEY etc.
@@ -598,6 +613,15 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
 
   return (
     <div className="flex flex-col gap-3">
+      <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2">
+        <AlertCircle size={16} className="text-amber-700 mt-0.5 shrink-0" />
+        <div className="text-[13px] text-amber-900 flex-1">
+          <div className="font-medium">只支持 Anthropic 协议</div>
+          <div className="text-[12px] text-amber-800/90 mt-0.5">
+            请求按 Messages API 发出（POST <code className="font-mono">/v1/messages</code>，带 <code className="font-mono">x-api-key</code> + <code className="font-mono">anthropic-version</code> 头）。OpenAI 兼容端点（如百炼 <code className="font-mono">/compatible-mode/v1</code>）连接测试和 runtime 都会失败。
+          </div>
+        </div>
+      </div>
       <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
       <SortableContext items={names} strategy={verticalListSortingStrategy}>
       {names.map((name) => {
@@ -664,6 +688,12 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                     placeholder="https://api.example.com"
                     className={inputClass}
                   />
+                  {OPENAI_COMPAT_URL_RE.test(p.baseUrl) && (
+                    <div className="mt-1 text-[11px] text-amber-700 flex items-start gap-1">
+                      <AlertCircle size={11} className="mt-0.5 shrink-0" />
+                      <span>{OPENAI_COMPAT_WARN}</span>
+                    </div>
+                  )}
                 </Labeled>
                 <Labeled label="Max context tokens">
                   <input
@@ -786,6 +816,15 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                         onClick={async () => {
                           const newKey = p.apiKeyNewValue.trim()
                           const tk = `${name}::${m.id}`
+                          if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
+                            setTestingModel((t) => ({ ...t, [tk]: "error" }))
+                            setTestError((t) => ({ ...t, [tk]: OPENAI_COMPAT_WARN }))
+                            setTimeout(() => {
+                              setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
+                              setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
+                            }, 4000)
+                            return
+                          }
                           if (!newKey && !p.apiKeyStored) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
                             setTestError((t) => ({ ...t, [tk]: "enter an API key first" }))
