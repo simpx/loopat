@@ -178,6 +178,24 @@ export type WorkspaceConfig = {
   serveDisplayPort?: number
   /** Admin-configured git provider for managed personal repos. */
   gitProvider?: GitProviderConfig
+  /** Enable standard serve (subdomain-based, serve-rs). */
+  serveEnabled?: boolean
+  /** Enable dynamic port forwarding (port-proxy). */
+  serveDynamicEnabled?: boolean
+  /** Domain or IP for dynamic port access URLs (empty = auto-detect IP). */
+  serveDynamicDomain?: string
+  /** Port range for dynamic port forwarding (e.g., "10000-20000"). */
+  serveDynamicPortRange?: string
+  /** Whether to allow UDP protocol in dynamic port forwarding. */
+  serveDynamicUdpEnabled?: boolean
+  /** Whether dynamic ports can serve static files from workdir. */
+  serveDynamicStaticEnabled?: boolean
+  /** Enable ephemeral-port mode: each loop container publishes its share
+   *  port via `podman -p :<internal>`, kernel-assigned host port, fresh
+   *  every container restart. No port-proxy involved. */
+  serveEphemeralEnabled?: boolean
+  /** Domain or IP for ephemeral-port access URLs (empty = auto-detect IP). */
+  serveEphemeralDomain?: string
   /** Admin-managed presets for quick-add in provider/mise tool configs. */
   presets?: PresetsData
 }
@@ -795,6 +813,14 @@ export async function saveWorkspaceConfig(cfg: Partial<WorkspaceConfig>): Promis
     const token = incoming.token.length > 0 ? incoming.token : (existing?.token ?? "")
     merged.gitProvider = { ...incoming, token }
   }
+  if (cfg.serveEnabled !== undefined) merged.serveEnabled = cfg.serveEnabled
+  if (cfg.serveDynamicEnabled !== undefined) merged.serveDynamicEnabled = cfg.serveDynamicEnabled
+  if (cfg.serveDynamicDomain !== undefined) merged.serveDynamicDomain = cfg.serveDynamicDomain
+  if (cfg.serveDynamicPortRange !== undefined) merged.serveDynamicPortRange = cfg.serveDynamicPortRange
+  if (cfg.serveDynamicUdpEnabled !== undefined) merged.serveDynamicUdpEnabled = cfg.serveDynamicUdpEnabled
+  if (cfg.serveDynamicStaticEnabled !== undefined) merged.serveDynamicStaticEnabled = cfg.serveDynamicStaticEnabled
+  if (cfg.serveEphemeralEnabled !== undefined) merged.serveEphemeralEnabled = cfg.serveEphemeralEnabled
+  if (cfg.serveEphemeralDomain !== undefined) merged.serveEphemeralDomain = cfg.serveEphemeralDomain
   if (cfg.presets !== undefined) merged.presets = cfg.presets
   await writeFile(configPath(), JSON.stringify(merged, null, 2) + "\n")
   cachedWorkspace = null
