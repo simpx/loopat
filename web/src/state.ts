@@ -2,6 +2,7 @@ import { useEffect, useState, useCallback } from "react"
 import {
   listLoops,
   createLoop as apiCreateLoop,
+  distillLoop as apiDistillLoop,
   setLoopArchived as apiSetLoopArchived,
   setLoopPublic as apiSetLoopPublic,
   setLoopTitle as apiSetLoopTitle,
@@ -24,6 +25,9 @@ export type WorkspaceState = {
   setShowArchived: (b: boolean) => void
   refresh: () => Promise<void>
   createLoop: (opts: { title: string; repo?: string; profiles?: string[]; vault?: string; knowledgeRw?: boolean; mountAllLoops?: boolean }) => Promise<LoopMeta>
+  /** Distill a loop into a new child loop and prepend it to the list (so the
+   *  sidebar updates without a manual refresh). */
+  distillLoop: (id: string) => Promise<LoopMeta | null>
   setLoopArchived: (id: string, archived: boolean) => Promise<void>
   setLoopPublic: (id: string, isPublic: boolean) => Promise<void>
   setLoopTitle: (id: string, title: string) => Promise<LoopMeta | null>
@@ -38,12 +42,13 @@ export type WorkspaceState = {
   currentUser: User | null
   authLoading: boolean
   login: (username: string, password: string) => Promise<{ error?: string }>
-  register: (input: { username: string; password: string; personalRepo?: string }) => Promise<{
+  register: (input: { username: string; password: string; personalRepo?: string; provisionManaged?: boolean; antcodePat?: string }) => Promise<{
     error?: string
     user?: User
     publicKey?: string | null
     personalRepo?: string | null
     needsImport?: boolean
+    managedQueued?: boolean
   }>
   logout: () => Promise<void>
 }
@@ -86,6 +91,15 @@ export function useWorkspaceState(): WorkspaceState {
     const m = await apiCreateLoop(opts)
     setLoops((prev) => [m, ...prev])
     return m
+  }, [])
+
+  const distillLoop = useCallback(async (id: string) => {
+    const child = await apiDistillLoop(id)
+    // Prepend so the distilled child shows in the sidebar immediately — same
+    // as createLoop. (Previously the raw api call bypassed this, so the new
+    // loop only appeared after a manual refresh.)
+    if (child) setLoops((prev) => [child, ...prev])
+    return child
   }, [])
 
   const setLoopArchived = useCallback(async (id: string, archived: boolean) => {
@@ -145,7 +159,7 @@ export function useWorkspaceState(): WorkspaceState {
   }, [])
 
   const register = useCallback(
-    async (input: { username: string; password: string; personalRepo?: string }) => {
+    async (input: { username: string; password: string; personalRepo?: string; provisionManaged?: boolean; antcodePat?: string }) => {
       const r = await apiRegister(input)
       // Only seed currentUser when registration actually established a session.
       // Pending accounts (everyone except the very first user) must wait for
@@ -157,6 +171,7 @@ export function useWorkspaceState(): WorkspaceState {
         publicKey: r.publicKey,
         personalRepo: r.personalRepo,
         needsImport: r.needsImport,
+        managedQueued: r.managedQueued,
       }
     },
     [],
@@ -183,6 +198,7 @@ export function useWorkspaceState(): WorkspaceState {
     setShowArchived,
     refresh,
     createLoop,
+    distillLoop,
     setLoopArchived,
     setLoopPublic,
     setLoopTitle,

@@ -9,16 +9,23 @@ import {
   useIsMarkdownCodeBlock,
 } from "@assistant-ui/react-markdown";
 import remarkGfm from "remark-gfm";
-import { memo, useState } from "react";
+import { memo, useMemo } from "react";
 import { CheckIcon, CopyIcon } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { useClipboard } from "@/lib/useClipboard";
+import { mermaidLanguageComponents } from "./MermaidBlock";
 
 const MarkdownTextImpl = () => {
+  const componentsByLanguage = useMemo(
+    () => ({ mermaid: mermaidLanguageComponents }),
+    [],
+  );
   return (
     <MarkdownTextPrimitive
       remarkPlugins={[remarkGfm]}
       className="aui-md"
       components={defaultComponents}
+      componentsByLanguage={componentsByLanguage}
     />
   );
 };
@@ -28,48 +35,31 @@ export const MarkdownBlock = memo(MarkdownTextImpl);
 /* ─── Code header with language label and copy button ─── */
 
 const CodeHeader: React.FC<CodeHeaderProps> = ({ language, code }) => {
-  const { isCopied, copyToClipboard } = useClipboard();
-  const onCopy = () => {
-    if (!code || isCopied) return;
-    copyToClipboard(code);
-  };
+  const { copied, copy } = useClipboard(2000);
 
   return (
-    <div className="flex items-center justify-between gap-2 rounded-t-lg border border-gray-700 border-b-0 bg-gray-800 px-3 py-1.5 text-xs">
+    <div
+      data-copy-ignore=""
+      className="flex select-none items-center justify-between gap-2 rounded-t-lg border border-gray-700 border-b-0 bg-gray-800 px-3 py-1.5 text-xs"
+    >
       <span className="font-medium text-gray-400 lowercase">
         {language || "text"}
       </span>
       <button
         type="button"
-        onClick={onCopy}
+        onClick={() => copy(code)}
         className="flex items-center gap-1 rounded px-1.5 py-0.5 text-gray-400 transition-colors hover:bg-gray-700 hover:text-gray-200"
       >
-        {isCopied ? (
+        {copied ? (
           <CheckIcon className="h-3 w-3 text-emerald-400" />
         ) : (
           <CopyIcon className="h-3 w-3" />
         )}
-        <span className="text-[10px]">{isCopied ? "Copied" : "Copy"}</span>
+        <span className="text-[10px]">{copied ? "Copied" : "Copy"}</span>
       </button>
     </div>
   );
 };
-
-/* ─── Clipboard hook ─── */
-
-function useClipboard({ copiedDuration = 2000 } = {}) {
-  const [isCopied, setIsCopied] = useState(false);
-
-  const copyToClipboard = (value: string) => {
-    if (!value) return;
-    navigator.clipboard.writeText(value).then(() => {
-      setIsCopied(true);
-      setTimeout(() => setIsCopied(false), copiedDuration);
-    });
-  };
-
-  return { isCopied, copyToClipboard };
-}
 
 /* ─── Custom markdown components ─── */
 

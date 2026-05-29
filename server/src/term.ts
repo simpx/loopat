@@ -2,8 +2,9 @@ import { spawn, type IPty } from "bun-pty"
 import type { WSContext } from "hono/ws"
 import { mkdir, chmod } from "node:fs/promises"
 import { join } from "node:path"
-import { buildBwrapArgs, prepareSandboxOverlay, buildSandboxSpawnArgv, isHomeOverlaySupported } from "./bwrap"
-import { effectiveDriver, getLoop } from "./loops"
+import { ensureContainer, buildPodmanExecArgs, markActive, markInactive, V_LOOP_WORKDIR, getLoopWarning } from "./podman"
+import { updateLoopStatus } from "./loop-status"
+import { effectiveDriver, getLoop, loopEphemeralPorts } from "./loops"
 import { loadPersonalConfig } from "./config"
 
 type Term = {
@@ -23,7 +24,7 @@ const SCROLLBACK_MAX_BYTES = 64 * 1024
 const terms = new Map<string, Term>()
 const pending = new Map<string, Promise<Term>>()
 
-async function getOrSpawn(loopId: string): Promise<Term> {
+async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise<Term> {
   const existing = terms.get(loopId)
   if (existing) return existing
   const inflight = pending.get(loopId)
@@ -31,30 +32,26 @@ async function getOrSpawn(loopId: string): Promise<Term> {
 
   const tag = loopId.slice(0, 8)
   const p = (async () => {
-    // Outer bwrap argv (same shape as Claude CLI's outer sandbox — virtual
-    // /loopat/loop/<id>/, /loopat/context/*). Wrap inner shell with `script`
-    // so it gets a fresh controlling tty (without this, the bash-in-bash
-    // chain strips tty control).
     const meta = await getLoop(loopId)
     if (!meta) throw new Error(`loop ${loopId} not found`)
     const driver = effectiveDriver(meta)
     const personalCfg = await loadPersonalConfig(driver, meta.config?.vault)
+
     // Shell resolution (highest precedence first):
     //   1. personal config `shell` — user's per-user override
-    //   2. /bin/bash — POSIX-guaranteed fallback (always present via /bin bind)
-    //   (sandbox-tier shell selection is gone in the profile model — loops
-    //   no longer have mise sandbox metadata.)
+    //   2. /bin/bash — POSIX-guaranteed fallback
     let innerShell = personalCfg.shell
     if (!innerShell) innerShell = "/bin/bash"
+    // `script -qfc "<shell> -i" /dev/null` gives the inner shell a fresh
+    // controlling tty so prompt + job control work cleanly. PATH (incl.
+    // the mise shims dir) is baked into the per-loop image's ENV, so the
+    // toolchain works in here without host-side activation.
     const innerCmd = `script -qfc "${innerShell} -i" /dev/null`
 
-    // Fish (and other interactive shells) want to write to XDG_DATA_HOME
-    // (history) and XDG_RUNTIME_DIR (notifier pipe). Both default to paths
-    // (~/.local/share, /run/user/$UID) that are ro-bound in our sandbox.
-    // Point them at /tmp/loopat-fish-<id>/ — /tmp is bind-rw and shared with
-    // the host, so the dir we mkdir here is visible to the sandbox at the
-    // same path. Per-loop dir avoids cross-loop history mixing and keeps
-    // XDG_RUNTIME_DIR's mode-0700 requirement easy to satisfy.
+    // Fish (and other interactive shells) want XDG_DATA_HOME / XDG_RUNTIME_DIR
+    // to be writable. /tmp is bound shared with host inside the container at
+    // the same path, so we can safely mkdir paths here that the container
+    // will see at the same location.
     const fishHome = `/tmp/loopat-fish-${loopId}`
     const fishData = join(fishHome, "data")
     const fishRuntime = join(fishHome, "runtime")
@@ -62,32 +59,41 @@ async function getOrSpawn(loopId: string): Promise<Term> {
     await mkdir(fishRuntime, { recursive: true })
     await chmod(fishRuntime, 0o700).catch(() => {})
 
-    const useOverlay = await isHomeOverlaySupported()
-    const bwrapArgs = await buildBwrapArgs(loopId, driver, {
-      // Vault envs go first so platform-managed vars below can't be clobbered
-      // by a stray vault entry named TERM / XDG_*.
-      ...personalCfg.vaultEnvs,
-      TERM: "xterm-256color",
-      XDG_DATA_HOME: fishData,
-      XDG_RUNTIME_DIR: fishRuntime,
-    }, meta.config?.vault, meta.config?.knowledge_rw, useOverlay, meta.config?.mount_all_loops)
-    // Overlay path: unshare -Umr + overlayfs $HOME + bwrap nested-userns uid
-    // drop. Tmpfs path: bwrap directly (older bwrap / restricted envs).
-    let binary: string
-    let fullArgs: string[]
-    if (useOverlay) {
-      const overlay = await prepareSandboxOverlay(loopId)
-      binary = "unshare"
-      fullArgs = buildSandboxSpawnArgv(overlay, bwrapArgs, "/bin/bash", ["-c", innerCmd])
-    } else {
-      binary = "bwrap"
-      fullArgs = [...bwrapArgs, "--", "/bin/bash", "-c", innerCmd]
-    }
-    console.error(`[term:${tag}] spawn ${binary} argc=${fullArgs.length} profiles=${meta.config?.profiles?.join(",") ?? "<none>"} overlay=${useOverlay}`)
-    const proc = spawn(binary, fullArgs, {
+    await ensureContainer({
+      loopId,
+      createdBy: driver,
+      vaultName: meta.config?.vault,
+      knowledgeRw: meta.config?.knowledge_rw,
+      mountAllLoops: meta.config?.mount_all_loops,
+      extraEnv: personalCfg.vaultEnvs,
+      ephemeralPorts: loopEphemeralPorts(meta),
+    }, {
+      onProgress: (msg) => updateLoopStatus(loopId, msg),
+    })
+    markActive(loopId, "pty")
+    updateLoopStatus(loopId, "Ready")
+
+    const podmanArgs = buildPodmanExecArgs({
+      loopId,
+      command: "/bin/bash",
+      args: ["-c", innerCmd],
+      env: {
+        ...personalCfg.vaultEnvs,
+        TERM: "xterm-256color",
+        XDG_DATA_HOME: fishData,
+        XDG_RUNTIME_DIR: fishRuntime,
+      },
+      tty: true,
+      interactive: true,
+      workdir: V_LOOP_WORKDIR(loopId),
+    })
+
+    const binary = process.env.LOOPAT_PODMAN_BIN || "podman"
+    console.error(`[term:${tag}] spawn ${binary} argc=${podmanArgs.length}`)
+    const proc = spawn(binary, podmanArgs, {
       name: "xterm-256color",
-      cols: 80,
-      rows: 24,
+      cols: initCols,
+      rows: initRows,
       env: { ...process.env, TERM: "xterm-256color" } as Record<string, string>,
     })
     const t: Term = { proc, subscribers: new Set(), scrollback: [], scrollbackBytes: 0 }
@@ -101,18 +107,13 @@ async function getOrSpawn(loopId: string): Promise<Term> {
         t.scrollbackBytes -= dropped.length
       }
       for (const ws of t.subscribers) {
-        try {
-          ws.send(JSON.stringify({ type: "data", data: chunk }))
-        } catch {}
+        try { ws.send(JSON.stringify({ type: "data", data: chunk })) } catch {}
       }
     })
     proc.onExit(({ exitCode }) => {
-      // bwrap nonzero exit usually means: argv malformed, bind src missing,
-      // inner cmd failed. Surface it in server log + scrollback so the user
-      // can debug without grepping. Zero exit = normal shell quit, silent.
       if (exitCode !== 0) {
         const trailing = t.scrollback.join("").slice(-400)
-        console.error(`[term:${tag}] bwrap exit=${exitCode}; last 400 bytes of pty output:\n${trailing}`)
+        console.error(`[term:${tag}] podman exit=${exitCode}; last 400 bytes of pty output:\n${trailing}`)
       }
       for (const ws of t.subscribers) {
         try {
@@ -137,16 +138,24 @@ async function getOrSpawn(loopId: string): Promise<Term> {
   }
 }
 
-export async function attachTerm(loopId: string, ws: WSContext) {
-  const t = await getOrSpawn(loopId)
-  // Replay scrollback BEFORE adding to subscribers so the new viewer sees the
-  // initial prompt + prior output exactly once (live chunks come after).
-  for (const chunk of t.scrollback) {
+export async function attachTerm(loopId: string, ws: WSContext, initCols = 80, initRows = 24) {
+  const t = await getOrSpawn(loopId, initCols, initRows)
+  t.subscribers.add(ws)
+  // If ensureLoopImage fell back to the base image because the loop's
+  // mise.toml failed to build, surface the reason to the user in-band.
+  // The loop is still usable — the user just doesn't get their toolchain
+  // until they fix mise.toml and restart the loop.
+  const warning = getLoopWarning(loopId)
+  if (warning) {
     try {
-      ws.send(JSON.stringify({ type: "data", data: chunk }))
+      ws.send(JSON.stringify({
+        type: "data",
+        data: `\r\n\x1b[33m⚠ ${warning}\x1b[0m\r\n`,
+      }))
     } catch {}
   }
-  t.subscribers.add(ws)
+  // Send ^L so the inner shell redraws once the new viewer is attached.
+  t.proc.write("\x0c")
 }
 
 export function detachTerm(loopId: string, ws: WSContext) {
@@ -154,10 +163,9 @@ export function detachTerm(loopId: string, ws: WSContext) {
   if (!t) return
   t.subscribers.delete(ws)
   if (t.subscribers.size === 0) {
-    try {
-      t.proc.kill()
-    } catch {}
+    try { t.proc.kill() } catch {}
     terms.delete(loopId)
+    markInactive(loopId, "pty")
   }
 }
 
@@ -170,9 +178,7 @@ export function writeTerm(loopId: string, data: string) {
 export function resizeTerm(loopId: string, cols: number, rows: number) {
   const t = terms.get(loopId)
   if (!t) return
-  try {
-    t.proc.resize(cols, rows)
-  } catch {}
+  try { t.proc.resize(cols, rows) } catch {}
 }
 
 /** Force-kill a loop's terminal PTY process and disconnect all subscribers.
@@ -201,4 +207,5 @@ export function killTerm(loopId: string) {
   }
   t.subscribers.clear()
   try { t.proc.kill() } catch {}
+  markInactive(loopId, "pty")
 }

@@ -35,27 +35,41 @@ const USERNAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export type UserRole = "admin" | "member"
 export type UserStatus = "active" | "pending"
 
+// Lifecycle of the platform-provisioned personal git repo. Decoupled from
+// `personalRepo` so a user can have a manual personalRepo AND a managed one
+// in flight (managed wins once ready and overwrites personalRepo).
+//   none        — user never opted in (default for legacy users)
+//   queued      — opt-in registered; worker will pick up
+//   provisioning— worker actively creating repo / uploading deploy key
+//   ready       — all steps done; managedRepo.url is set
+//   failed      — one of the steps blew up; error stored, retry available
+export type ManagedRepoState = "none" | "queued" | "provisioning" | "ready" | "failed"
+
+export type ManagedRepoInfo = {
+  state: ManagedRepoState
+  url?: string
+  error?: string
+  deployKeyId?: string
+  attempt: number
+  updatedAt: string
+  // Identity learned from the provider during provisioning. Optional —
+  // only antcode validateUserToken populates these today. Used at import
+  // finalize to seed .gitconfig in the personal vault so loops don't have
+  // to ask the user for git user.name / user.email by hand.
+  gitName?: string
+  gitEmail?: string
+}
+
 export type User = {
   id: string
-  /** scrypt salt + hash. Empty strings for token-only accounts (no password). */
   salt: string
   hash: string
   role: UserRole
   status: UserStatus
   personalRepo?: string
+  managedRepo?: ManagedRepoInfo
   createdAt: string
   activatedAt?: string
-  /**
-   * Account ownership. `null` (or missing) means this is a personal account —
-   * the human who owns it logs in via password. A non-null value points at
-   * another user.id who manages this account. Owned accounts can only be
-   * accessed via API token (no password login), cannot own further accounts
-   * (no nesting), and cannot issue tokens (only their owner can).
-   *
-   * Naming convention: shares the flat global namespace with personal users.
-   * Whoever registers a name first owns it.
-   */
-  ownerId?: string | null
 }
 
 export type PublicUser = {
@@ -63,9 +77,9 @@ export type PublicUser = {
   role: UserRole
   status: UserStatus
   personalRepo?: string
+  managedRepo?: ManagedRepoInfo
   createdAt: string
   activatedAt?: string
-  ownerId?: string | null
 }
 
 function toPublic(u: User): PublicUser {
@@ -74,9 +88,9 @@ function toPublic(u: User): PublicUser {
     role: u.role,
     status: u.status,
     personalRepo: u.personalRepo,
+    managedRepo: u.managedRepo,
     createdAt: u.createdAt,
     activatedAt: u.activatedAt,
-    ownerId: u.ownerId ?? null,
   }
 }
 
@@ -141,42 +155,25 @@ export function isValidUsername(id: string): boolean {
  */
 export async function createUser(input: {
   id: string
-  /** Password for personal accounts. Omit for owned (token-only) accounts. */
-  password?: string
+  password: string
   personalRepo?: string
-  /** If set, this account is owned by another user (a "public account").
-   *  No password is stored; access is API-token only. */
-  ownerId?: string | null
 }): Promise<User> {
   if (!isValidUsername(input.id)) throw new Error("invalid username (lowercase a-z0-9_- , 1-32 chars, leading alnum)")
+  if (!input.password || input.password.length < 1) throw new Error("password required")
   const f = await readUsersFile()
   if (f.users.some((u) => u.id === input.id)) throw new Error("username taken")
-  const isOwned = !!input.ownerId
-  if (isOwned) {
-    const owner = f.users.find((u) => u.id === input.ownerId)
-    if (!owner) throw new Error(`owner not found: ${input.ownerId}`)
-    if (owner.ownerId) throw new Error("cannot own from a non-personal account (no nesting)")
-    if (input.password) throw new Error("owned accounts cannot have a password")
-  } else {
-    if (!input.password || input.password.length < 1) throw new Error("password required")
-  }
-  const { salt, hash } = isOwned
-    ? { salt: "", hash: "" }
-    : await hashPassword(input.password!)
+  const { salt, hash } = await hashPassword(input.password)
   const isFirst = f.users.length === 0
   const now = new Date().toISOString()
   const user: User = {
     id: input.id,
     salt,
     hash,
-    // Owned accounts: always member, never first-admin special-cased.
-    role: isOwned ? "member" : (isFirst ? "admin" : "member"),
-    // Owned accounts: active immediately (their owner is the real human, already vetted).
-    status: isOwned ? "active" : (isFirst ? "active" : "pending"),
+    role: isFirst ? "admin" : "member",
+    status: isFirst ? "active" : "pending",
     personalRepo: input.personalRepo?.trim() || undefined,
     createdAt: now,
-    activatedAt: (isOwned || isFirst) ? now : undefined,
-    ownerId: input.ownerId ?? undefined,
+    activatedAt: isFirst ? now : undefined,
   }
   await writeUsersFile({ users: [...f.users, user] })
   return user
@@ -249,6 +246,64 @@ export async function setPersonalRepo(userId: string, repoUrl: string): Promise<
   users[idx] = updated
   await writeUsersFile({ users })
   return updated
+}
+
+/**
+ * Merge a partial managed-repo state update onto the user record. Caller
+ * passes only the fields it wants to change; `updatedAt` is auto-stamped.
+ * The single mutation point lets the worker state-machine churn freely
+ * without each step having to read-modify-write users.json by hand.
+ */
+export async function setManagedRepo(
+  userId: string,
+  patch: Partial<Omit<ManagedRepoInfo, "updatedAt">>,
+): Promise<User | null> {
+  const f = await readUsersFile()
+  const idx = f.users.findIndex((u) => u.id === userId)
+  if (idx < 0) return null
+  const prev: ManagedRepoInfo = f.users[idx].managedRepo ?? {
+    state: "none",
+    attempt: 0,
+    updatedAt: new Date().toISOString(),
+  }
+  const merged: ManagedRepoInfo = {
+    ...prev,
+    ...patch,
+    updatedAt: new Date().toISOString(),
+  }
+  const updated: User = { ...f.users[idx], managedRepo: merged }
+  const users = f.users.slice()
+  users[idx] = updated
+  await writeUsersFile({ users })
+  return updated
+}
+
+/**
+ * Drop the managedRepo field entirely so the user falls back to the manual
+ * import flow. Used when a user wants to abandon a stuck provisioning
+ * attempt (e.g. createRepo failed because the workspace group isn't set up
+ * yet) and provide their own repo URL instead. Also clears personalRepo if
+ * it was set to a managed URL — we don't want the UI to keep trying to
+ * import from a repo that never got created.
+ *
+ * Idempotent: no-op when the user has no managedRepo.
+ */
+export async function clearManagedRepo(userId: string): Promise<User | null> {
+  const f = await readUsersFile()
+  const idx = f.users.findIndex((u) => u.id === userId)
+  if (idx < 0) return null
+  const cur = f.users[idx]
+  if (!cur.managedRepo) return cur
+  const managedUrl = cur.managedRepo.url
+  const next: User = { ...cur }
+  delete next.managedRepo
+  if (managedUrl && next.personalRepo === managedUrl) {
+    delete next.personalRepo
+  }
+  const users = f.users.slice()
+  users[idx] = next
+  await writeUsersFile({ users })
+  return next
 }
 
 // ── Persistent sessions (disk-backed, survives restarts) ──

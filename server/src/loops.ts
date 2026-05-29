@@ -33,10 +33,43 @@ import {
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
 import { loadConfig } from "./config"
+import { findUser } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 
 const execFileP = promisify(execFile)
+
+/**
+ * Commit identity to use for server-side commits into personal/<user>/.
+ *
+ * Default is local-only (`loopat <loopat@local>`) — fine for github, which
+ * doesn't validate committer email. antcode (gitlab fork) enforces a
+ * pre-receive hook that rejects pushes whose committer email isn't a valid
+ * intranet address, so for antcode workspaces we derive the address from the
+ * loopat userId — the documented contract is that managed-antcode users
+ * register with their alibaba intranet account name.
+ */
+async function commitIdentity(userId: string): Promise<{ name: string; email: string }> {
+  const cfg = await loadConfig()
+  if (cfg.gitProvider?.kind === "antcode") {
+    // Prefer the antcode profile identity captured during provisioning so
+    // committer email matches the user's actual antcode account. Falls back
+    // to the synthesized intranet address for users provisioned before the
+    // capture step landed (managedRepo.gitEmail unset) or who set up via the
+    // manual flow (no managedRepo at all).
+    const user = await findUser(userId)
+    const email = user?.managedRepo?.gitEmail ?? `${userId}@alibaba-inc.com`
+    const name = user?.managedRepo?.gitName ?? userId
+    return { name, email }
+  }
+  return { name: "loopat", email: "loopat@local" }
+}
+
+async function setCommitIdentity(repoDir: string, userId: string): Promise<void> {
+  const id = await commitIdentity(userId)
+  await execFileP("git", ["-C", repoDir, "config", "user.email", id.email])
+  await execFileP("git", ["-C", repoDir, "config", "user.name", id.name])
+}
 
 export type LoopMeta = {
   id: string
@@ -161,13 +194,25 @@ export type LoopMeta = {
   publicAt?: string
   /**
    * Workspace serve config. When shareEnabled, the loop's workdir is accessible
-   * via <id|alias>.<domain>. Two modes: "static" serves files, "port" forwards
-   * HTTP to the configured sharePort (10000-20000). Mutually exclusive.
+   * via one of three modes:
+   *
+   *  - "static"    — serve container streams workdir files via subdomain
+   *  - "port"      — serve container HTTP-proxies to sharePort via subdomain
+   *  - "direct"    — port-proxy container TCP/UDP-relays a fixed external
+   *                  port (shareExternalPort) to sharePort
+   *  - "ephemeral" — the loop container itself publishes sharePort via
+   *                  `-p :<sharePort>`, kernel-assigned host port that
+   *                  changes on every container restart. No port-proxy.
+   *                  Read the current host port via `podman port`.
    */
   shareEnabled?: boolean
-  shareMode?: "static" | "port"
+  shareMode?: "static" | "port" | "ephemeral"
   shareAlias?: string
   sharePort?: number
+  /** External port for direct TCP/UDP access (see port-proxy). */
+  shareExternalPort?: number
+  /** Protocol for shareExternalPort: "tcp" (default), "udp", or "static". */
+  shareProtocol?: "tcp" | "udp" | "static"
   /**
    * Set when the loop was spawned from a chat conversation. The snapshot of
    * the chat history is at loops/<id>/context/chat/<convId>.jsonl (mounted as
@@ -221,6 +266,21 @@ export function effectiveDriver(meta: { createdBy: string; driver?: string }): s
 
 export function isDriver(meta: { createdBy: string; driver?: string }, userId: string): boolean {
   return effectiveDriver(meta) === userId
+}
+
+/**
+ * Derive the ephemeral `-p` set to pass into the loop's container at create
+ * time. Returns an empty list unless the loop is in "ephemeral" share mode
+ * with a valid internal port. Static mode and the legacy "port"/"direct"
+ * modes don't touch the loop container's own port mappings (they go via
+ * the serve / port-proxy containers instead).
+ */
+export function loopEphemeralPorts(
+  meta: Pick<LoopMeta, "shareEnabled" | "shareMode" | "sharePort" | "shareProtocol">,
+): { internalPort: number; protocol?: "tcp" | "udp" }[] {
+  if (!meta.shareEnabled || meta.shareMode !== "ephemeral" || !meta.sharePort) return []
+  const proto = meta.shareProtocol === "udp" ? "udp" : "tcp"
+  return [{ internalPort: meta.sharePort, protocol: proto }]
 }
 
 async function gitInitIfMissing(dir: string) {
@@ -574,10 +634,10 @@ async function autoInitGitCrypt(
     }
   }
 
-  // Local-only commit author so this doesn't depend on global git config
+  // Local commit identity — picks valid antcode email for antcode workspaces
+  // so the pre-receive hook doesn't reject the auto-init push.
   try {
-    await execFileP("git", ["-C", repoDir, "config", "user.email", "loopat@alibaba-inc.com"])
-    await execFileP("git", ["-C", repoDir, "config", "user.name", "loopat"])
+    await setCommitIdentity(repoDir, userId)
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
   }
@@ -807,8 +867,7 @@ export async function syncPersonalToRemote(
   // Author must be set for the commit step. Set locally so we don't rely
   // on the host's global git config.
   try {
-    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@alibaba-inc.com"])
-    await execFileP("git", ["-C", dir, "config", "user.name", "loopat"])
+    await setCommitIdentity(dir, userId)
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
   }
@@ -883,7 +942,9 @@ export type PersonalPullResult =
 
 export async function pullPersonalFromRemote(
   userId: string,
+  opts?: { force?: boolean },
 ): Promise<PersonalPullResult> {
+  const force = opts?.force ?? false
   const dir = personalDir(userId)
   if (!existsSyncBase(join(dir, ".git"))) {
     return { ok: false, error: "personal/ is not a git repo" }
@@ -913,6 +974,28 @@ export async function pullPersonalFromRemote(
     uncommitted = stdout.split("\n").filter((l) => l.trim().length > 0).length
   } catch {}
 
+  if (force) {
+    // Force pull: discard ALL local state and reset to origin/<branch>.
+    // Runs regardless of uncommitted count — works around broken git state
+    // (stuck merge, corrupted index, hook failures) that normal pull can't fix.
+    try {
+      const silentEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
+      // Abort any in-progress merge (ignore errors — there may not be one)
+      try { await execFileP("git", ["-C", dir, "merge", "--abort"], { env: silentEnv }) } catch {}
+      await execFileP("git", ["-C", dir, "reset", "--hard", "HEAD"], { env: silentEnv })
+      await execFileP("git", ["-C", dir, "clean", "-fd"], { env: silentEnv })
+      await execFileP("git", ["-C", dir, "fetch", "origin"], {
+        env: { ...silentEnv, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+        timeout: 30_000,
+      })
+      await execFileP("git", ["-C", dir, "reset", "--hard", `origin/${branch}`], { env: silentEnv })
+      await execFileP("git", ["-C", dir, "clean", "-fd"], { env: silentEnv })
+      return { ok: true, message: "force pulled — reset to origin/" + branch }
+    } catch (e: any) {
+      return { ok: false, error: `force pull failed: ${e?.stderr ?? e?.message ?? e}`, needsStash: true }
+    }
+  }
+
   if (uncommitted > 0) {
     // Stash changes before pull
     try {
@@ -932,20 +1015,25 @@ export async function pullPersonalFromRemote(
     return { ok: false, error: `fetch failed: ${e?.stderr ?? e?.message ?? e}` }
   }
 
-  // Merge
+  // Merge — abort any stuck merge state first (e.g. leftover from a previous
+  // failure, or a git-crypt hook that bailed mid-way).
+  try { await execFileP("git", ["-C", dir, "merge", "--abort"]) } catch {}
+
   try {
-    await execFileP("git", ["-C", dir, "merge", `origin/${branch}`])
+    await execFileP("git", ["-C", dir, "merge", `origin/${branch}`], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    })
   } catch (e: any) {
     const stderr = (e?.stderr ?? "").toString()
+    // Always abort after a failed merge to leave the repo clean
+    try { await execFileP("git", ["-C", dir, "merge", "--abort"]) } catch {}
     if (stderr.includes("CONFLICT")) {
-      // Extract conflicted files
       const conflicts: string[] = []
       const lines = stderr.split("\n")
       for (const line of lines) {
         const match = line.match(/CONFLICT\s*\(.*?\):\s*Merge conflict in\s*(.+)/)
         if (match) conflicts.push(match[1].trim())
       }
-      // Also check git status for conflicts
       try {
         const { stdout } = await execFileP("git", ["-C", dir, "diff", "--name-only", "--diff-filter=U"])
         const statusConflicts = stdout.split("\n").filter((l) => l.trim())
@@ -953,7 +1041,7 @@ export async function pullPersonalFromRemote(
       } catch {}
       return { ok: false, error: "merge conflicts", conflicts: [...new Set(conflicts)] }
     }
-    return { ok: false, error: `merge failed: ${stderr || e?.message || e}` }
+    return { ok: false, error: `merge failed: ${stderr || e?.message || e}`, needsStash: true }
   }
 
   // Pop stash if we stashed earlier
@@ -986,8 +1074,7 @@ export async function pushPersonalToRemote(
 
   // Author must be set
   try {
-    await execFileP("git", ["-C", dir, "config", "user.email", "loopat@alibaba-inc.com"])
-    await execFileP("git", ["-C", dir, "config", "user.name", "loopat"])
+    await setCommitIdentity(dir, userId)
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
   }
@@ -1045,6 +1132,133 @@ export async function pushPersonalToRemote(
   }
 
   return { ok: true, message: hadStaged ? "committed and pushed" : "pushed (no new changes)" }
+}
+
+/**
+ * Finish an in-progress merge after the user resolved conflicts manually.
+ * Stages everything, commits with the standard MERGE_MSG (git's default),
+ * then pushes. Fails cleanly if there's no merge in progress or if any
+ * unresolved conflict markers remain (git commit refuses).
+ */
+export async function continueMergePersonal(
+  userId: string,
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const dir = personalDir(userId)
+  if (!existsSyncBase(join(dir, ".git"))) {
+    return { ok: false, error: "personal/ is not a git repo" }
+  }
+  // Refuse if there's no merge in flight — otherwise "Continue merge" silently
+  // turns into a normal commit, which is surprising.
+  if (!existsSyncBase(join(dir, ".git/MERGE_HEAD"))) {
+    return { ok: false, error: "no merge in progress" }
+  }
+  try {
+    await setCommitIdentity(dir, userId)
+    await execFileP("git", ["-C", dir, "add", "-A"])
+    // `git commit` with MERGE_HEAD present writes a merge commit using MERGE_MSG.
+    // It refuses if any path still has unresolved conflicts (unmerged entries).
+    await execFileP("git", ["-C", dir, "commit", "--no-edit"])
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `commit failed: ${stderr || e?.message || e}` }
+  }
+  let branch = "main"
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
+    const v = stdout.trim()
+    if (v) branch = v
+  } catch {}
+  try {
+    await execFileP("git", ["-C", dir, "push", "origin", `HEAD:${branch}`], {
+      env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+    })
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `push failed: ${stderr || e?.message || e}` }
+  }
+  return { ok: true, message: "merge committed and pushed" }
+}
+
+/**
+ * Overwrite the remote with local HEAD via `push --force-with-lease`. Used
+ * when push was rejected as non-fast-forward and the user has chosen to
+ * intentionally discard the remote-only commits. `--force-with-lease` (rather
+ * than `--force`) still refuses if the remote advanced between our last fetch
+ * and the push — a thin extra guard against another machine racing us. The
+ * user can refetch (Pull) and retry if that happens.
+ */
+export async function forcePushPersonalToRemote(
+  userId: string,
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const dir = personalDir(userId)
+  if (!existsSyncBase(join(dir, ".git"))) {
+    return { ok: false, error: "personal/ is not a git repo" }
+  }
+  let branch = "main"
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
+    const v = stdout.trim()
+    if (v) branch = v
+  } catch {}
+  try {
+    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
+  } catch {
+    return { ok: false, error: "no remote configured" }
+  }
+  try {
+    await execFileP(
+      "git",
+      ["-C", dir, "push", "--force-with-lease", "origin", `HEAD:${branch}`],
+      { env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) } },
+    )
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `force push failed: ${stderr || e?.message || e}` }
+  }
+  return { ok: true, message: "force-pushed to remote" }
+}
+
+/**
+ * Reset local to match remote: fetch, then `reset --hard origin/<branch>`.
+ * This is the universal escape hatch — also clears any in-progress merge or
+ * uncommitted state. Destroys local-only commits and uncommitted changes.
+ */
+export async function resetPersonalToRemote(
+  userId: string,
+): Promise<{ ok: true; message: string } | { ok: false; error: string }> {
+  const dir = personalDir(userId)
+  if (!existsSyncBase(join(dir, ".git"))) {
+    return { ok: false, error: "personal/ is not a git repo" }
+  }
+  let branch = "main"
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
+    const v = stdout.trim()
+    if (v) branch = v
+  } catch {}
+  try {
+    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
+  } catch {
+    return { ok: false, error: "no remote configured" }
+  }
+  try {
+    await execFileP("git", ["-C", dir, "fetch", "origin"], {
+      env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+      timeout: 30_000,
+    })
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `fetch failed: ${stderr || e?.message || e}` }
+  }
+  // reset --hard from a clean state covers merge-in-progress too: it drops
+  // MERGE_HEAD + working-tree conflict markers in one shot.
+  try {
+    await execFileP("git", ["-C", dir, "reset", "--hard", `origin/${branch}`])
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `reset failed: ${stderr || e?.message || e}` }
+  }
+  return { ok: true, message: "reset to origin/" + branch }
 }
 
 // ── Generic repo sync (knowledge / notes / repos) ─────────────────────

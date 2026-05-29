@@ -4,7 +4,8 @@ import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
 import { execSync, execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, isPersonalFresh, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote } from "./loops"
+import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, isPersonalFresh, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, continueMergePersonal, forcePushPersonalToRemote, resetPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote } from "./loops"
+import { getEphemeralHostPort } from "./podman"
 import { getOnboardingStatus, startOnboardingLoop, markOnboardingDone } from "./onboarding"
 import { listLoopAgents } from "./compose"
 import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, type OAuthSupport } from "./mcp-oauth"
@@ -50,14 +51,19 @@ import {
   workspaceNotesDir,
   workspaceRepoDir,
   workspaceReposDir,
+  loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, type ProviderConfig, type ModelEntry } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, parseDefault, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
+import { getGitProvider } from "./git-providers"
+import { enqueueProvision, finalizeManagedRepoAfterImport, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard } from "./kanban"
 import { printBootstrapBanner } from "./bootstrap"
 import {
   createUser,
   findUser,
   setPersonalRepo,
+  setManagedRepo,
+  clearManagedRepo,
   verifyPassword,
   createSession,
   destroySession,
@@ -127,28 +133,47 @@ function getLocalIp(): string {
   return "127.0.0.1"
 }
 
-app.get("/api/serve/domain", requireAdmin, async (c) => {
+app.get("/api/serve/config", requireAdmin, async (c) => {
   const cfg = await loadConfig()
-  const domain = cfg.serveDomain ?? "nip.io"
+  const domain = cfg.serveDomain ?? ""
   const ip = getLocalIp()
-  const isNip = domain === "nip.io"
   return c.json({
+    // Standard serve
+    serveEnabled: cfg.serveEnabled ?? true,
     domain,
     ip,
-    baseUrl: isNip ? `.${ip}.${domain}` : `.${domain}`,
+    baseUrl: domain ? `.${domain}` : "",
     withPort: cfg.serveWithPort ?? false,
     https: cfg.serveHttps ?? false,
-    displayPort: cfg.serveDisplayPort ?? 7788,
+    displayPort: cfg.serveDisplayPort ?? 5173,
+    // Dynamic port
+    serveDynamicEnabled: cfg.serveDynamicEnabled ?? false,
+    serveDynamicDomain: cfg.serveDynamicDomain ?? "",
+    serveDynamicPortRange: cfg.serveDynamicPortRange ?? "10000-20000",
+    serveDynamicUdpEnabled: cfg.serveDynamicUdpEnabled ?? false,
+    serveDynamicStaticEnabled: cfg.serveDynamicStaticEnabled ?? false,
+    // Ephemeral port: kernel-assigned host port per loop, changes on
+    // every loop restart. No port-proxy involved.
+    serveEphemeralEnabled: cfg.serveEphemeralEnabled ?? false,
+    serveEphemeralDomain: cfg.serveEphemeralDomain ?? "",
   })
 })
 
-app.put("/api/serve/domain", requireAdmin, async (c) => {
+app.put("/api/serve/config", requireAdmin, async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const patch: Record<string, unknown> = {}
   if (typeof body.domain === "string" && body.domain.trim()) patch.serveDomain = body.domain.trim()
   if (typeof body.withPort === "boolean") patch.serveWithPort = body.withPort
   if (typeof body.https === "boolean") patch.serveHttps = body.https
   if (typeof body.displayPort === "number") patch.serveDisplayPort = body.displayPort
+  if (typeof body.serveEnabled === "boolean") patch.serveEnabled = body.serveEnabled
+  if (typeof body.serveDynamicEnabled === "boolean") patch.serveDynamicEnabled = body.serveDynamicEnabled
+  if (typeof body.serveDynamicDomain === "string") patch.serveDynamicDomain = body.serveDynamicDomain.trim()
+  if (typeof body.serveDynamicPortRange === "string") patch.serveDynamicPortRange = body.serveDynamicPortRange.trim()
+  if (typeof body.serveDynamicUdpEnabled === "boolean") patch.serveDynamicUdpEnabled = body.serveDynamicUdpEnabled
+  if (typeof body.serveDynamicStaticEnabled === "boolean") patch.serveDynamicStaticEnabled = body.serveDynamicStaticEnabled
+  if (typeof body.serveEphemeralEnabled === "boolean") patch.serveEphemeralEnabled = body.serveEphemeralEnabled
+  if (typeof body.serveEphemeralDomain === "string") patch.serveEphemeralDomain = body.serveEphemeralDomain.trim()
   if (Object.keys(patch).length === 0) return c.json({ error: "no fields to update" }, 400)
   await saveWorkspaceConfig(patch)
   return c.json({ ok: true })
@@ -171,6 +196,55 @@ app.get("/api/serve/alias-check", requireAuth, async (c) => {
   return c.json({ available: true })
 })
 
+// Return a random unused port from the dynamic port range, or null if none available.
+app.get("/api/serve/available-port", requireAuth, async (c) => {
+  const cfg = await loadConfig()
+  const range = cfg.serveDynamicPortRange || "10000-20000"
+  const [lo, hi] = range.split("-").map(Number)
+  if (!lo || !hi || lo >= hi) return c.json({ port: null, error: "invalid port range" })
+
+  // Port-proxy maps the entire range — binding test would always fail.
+  // Just pick a port not already claimed by another ENABLED loop.
+  const used = new Set<number>()
+  try {
+    const all = await listLoops()
+    for (const loop of all) {
+      if (loop.shareEnabled && loop.shareExternalPort) used.add(loop.shareExternalPort)
+    }
+  } catch {}
+
+  for (let i = 0; i < 100; i++) {
+    const port = lo + Math.floor(Math.random() * (hi - lo + 1))
+    if (!used.has(port)) return c.json({ port })
+  }
+  return c.json({ port: null, error: "no available port in range" })
+})
+
+// Check if a specific port is available for use by a loop.
+app.get("/api/serve/check-port", requireAuth, async (c) => {
+  const port = parseInt(c.req.query("port") ?? "")
+  const loopId = (c.req.query("loopId") ?? "").trim()
+  if (!port || port < 1 || port > 65535) return c.json({ available: false, reason: "Invalid port" })
+
+  const cfg = await loadConfig()
+  const range = cfg.serveDynamicPortRange || "10000-20000"
+  const [lo, hi] = range.split("-").map(Number)
+  if (port < lo || port > hi) return c.json({ available: false, reason: `Port outside configured range (${range})` })
+
+  // Check if another ENABLED loop already claims this port
+  try {
+    const all = await listLoops()
+    for (const loop of all) {
+      if (loop.id === loopId) continue
+      if (loop.shareEnabled && loop.shareExternalPort === port) {
+        return c.json({ available: false, reason: `Port ${port} is already used by another loop` })
+      }
+    }
+  } catch {}
+
+  return c.json({ available: true })
+})
+
 // ── providers (auth required) ──
 // Merges personal + workspace configs. Personal providers take precedence
 // (they carry per-user apiKeys via secrets/). Source field indicates origin.
@@ -186,7 +260,10 @@ app.get("/api/providers", requireAuth, async (c) => {
       providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "workspace", enabled: hasKey ? p.enabled : false, hasKey }
     }
   }
-  let active = wCfg.default ?? ""
+  // Workspace default — only use if the provider is enabled and has a key.
+  const wDefault = wCfg.default ?? ""
+  const wDefaultProv = wDefault ? wCfg.providers?.[parseDefault(wDefault).providerName] : undefined
+  let active = (wDefaultProv && wDefaultProv.enabled !== false && wDefaultProv.apiKey) ? wDefault : ""
   const userId = c.get("userId") as string
   try {
     const pCfg = await loadPersonalConfig(userId)
@@ -213,7 +290,16 @@ app.get("/api/providers", requireAuth, async (c) => {
         }
       }
     }
-    active = pCfg.default || Object.keys(pCfg.providers)[0] || active
+    // Only use a provider as the active default if it's enabled and has a key.
+    const parsedDefault = pCfg.default ? parseDefault(pCfg.default) : null
+    const defaultEnabled = parsedDefault?.providerName
+      && pCfg.providers[parsedDefault.providerName]?.enabled !== false
+      && pCfg.providers[parsedDefault.providerName]?.apiKey
+    const firstEnabledPersonal = Object.entries(pCfg.providers)
+      .find(([, p]) => p.enabled !== false && p.apiKey)?.[0]
+    active = (defaultEnabled ? pCfg.default : null)
+      || firstEnabledPersonal
+      || active
   } catch (e: any) {
     console.warn(`[loopat] /api/providers: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
   }
@@ -272,15 +358,61 @@ app.post("/api/providers/test", requireAuth, async (c) => {
 })
 
 // ── auth (public) ──
+
+// Tiny pre-auth probe so the register form can decide whether to offer the
+// "let loopat create my repo" option. We leak only kind (antcode|github) so
+// the UI can label the toggle — nothing else about the workspace's provider
+// is visible without admin auth.
+app.get("/api/auth/managed-available", async (c) => {
+  const cfg = await loadConfig()
+  const gp = cfg.gitProvider
+  if (!gp || !gp.token) return c.json({ available: false })
+  // antcode requires a per-user PAT to actually fire the worker (we register
+  // the SSH key as PERSONAL_KEY on the user's own antcode account — project
+  // deploy keys there are read-only). For pending users (admin must activate
+  // before login) we defer that PAT prompt to the post-activation login
+  // panel; the register form skips the field entirely. firstUser tells the
+  // UI which side of that fork we're on. GitHub never needs a user token.
+  const firstUser = (await listUsers()).length === 0
+  return c.json({
+    available: true,
+    kind: gp.kind,
+    requiresUserToken: gp.kind === "antcode",
+    firstUser,
+  })
+})
+
 app.post("/api/auth/register", async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : ""
   const password = typeof body.password === "string" ? body.password : ""
-  const personalRepo = typeof body.personalRepo === "string" && body.personalRepo.trim()
+  const provisionManaged = body.provisionManaged === true
+  const antcodePat = typeof body.antcodePat === "string" ? body.antcodePat.trim() : ""
+  const personalRepo = !provisionManaged && typeof body.personalRepo === "string" && body.personalRepo.trim()
     ? body.personalRepo.trim()
     : undefined
   if (!isValidUsername(username)) return c.json({ error: "invalid username" }, 400)
   if (!password) return c.json({ error: "password required" }, 400)
+  // willBeActive == "this user will be the bootstrap admin and skip the
+  // pending→active activation step". For pending users (everyone else) we
+  // defer antcode PAT validation: it'll be re-requested after admin
+  // activation since we never persist PATs, so validating it now (and forcing
+  // the field at register time) just adds friction with no payoff.
+  const willBeActive = (await listUsers()).length === 0
+  if (provisionManaged) {
+    const cfg = await loadConfig()
+    if (!cfg.gitProvider || !cfg.gitProvider.token) {
+      return c.json({ error: "managed repo unavailable — workspace gitProvider not configured" }, 400)
+    }
+    if (cfg.gitProvider.kind === "antcode" && willBeActive) {
+      if (!antcodePat) return c.json({ error: "Aone Code personal access token required for managed repo" }, 400)
+      // Validate the PAT BEFORE createUser so a bad token doesn't leave a
+      // half-registered account behind. Reaches /api/v3/user — fast.
+      const provider = getGitProvider(cfg.gitProvider)
+      const v = await (provider as import("./git-providers").AntcodeUserKeyProvider).validateUserToken(antcodePat)
+      if (!v.ok) return c.json({ error: `Aone Code token invalid: ${v.error}` }, 400)
+    }
+  }
   try {
     const user = await createUser({ id: username, password, personalRepo })
     // Scaffold personal/<user>/ (empty git init + memory stub) and generate a
@@ -294,11 +426,27 @@ app.post("/api/auth/register", async (c) => {
       const token = createSession(user.id)
       setSessionCookie(c, token)
     }
+    // Fire-and-forget managed provisioning. Worker is async; UI polls
+    // /api/personal/status for state transitions (queued → ready/failed).
+    // antcodePat is passed through to the worker via an in-memory map and
+    // cleared after the run — never persisted.
+    if (provisionManaged && user.status === "active") {
+      await enqueueProvision(user.id, antcodePat || undefined)
+    } else if (provisionManaged && user.status === "pending") {
+      // Pending accounts can't log in yet, so the worker can't safely run
+      // (antcode needs a PAT we don't have; github could but there's no UI
+      // affordance to surface failures pre-login). Mark intent only — the
+      // /activate handler picks it up: github fires the worker immediately,
+      // antcode waits for the user to supply a PAT on first login via
+      // PersonalRepoPanel.
+      await setManagedRepo(user.id, { state: "queued", attempt: 0 })
+    }
     return c.json({
       user: { id: user.id, role: user.role, status: user.status },
       publicKey,
       personalRepo: user.personalRepo ?? null,
-      needsImport: user.status === "active" && !!user.personalRepo && !!publicKey,
+      needsImport: user.status === "active" && !provisionManaged && !!user.personalRepo && !!publicKey,
+      managedQueued: provisionManaged && user.status === "active",
     })
   } catch (e: any) {
     return c.json({ error: e?.message ?? "register failed" }, 400)
@@ -312,9 +460,6 @@ app.post("/api/auth/login", async (c) => {
   if (!username || !password) return c.json({ error: "username + password required" }, 400)
   const user = await findUser(username)
   if (!user) return c.json({ error: "invalid credentials" }, 401)
-  // Owned (公共账号 / token-only) accounts cannot password-login. Reject with
-  // the same generic message — don't leak the account's existence.
-  if (user.ownerId) return c.json({ error: "invalid credentials" }, 401)
   const ok = await verifyPassword(password, user.salt, user.hash)
   if (!ok) return c.json({ error: "invalid credentials" }, 401)
   if (user.status !== "active") {
@@ -351,6 +496,17 @@ app.post("/api/admin/users/:id/activate", requireAdmin, async (c) => {
   const id = c.req.param("id") ?? ""
   const updated = await activateUser(id)
   if (!updated) return c.json({ error: "not found" }, 404)
+  // Fire managed provisioning if the user registered with managed intent
+  // (state="queued" was set at register time). GitHub goes fully autonomous
+  // — admin activation alone completes setup. Antcode can't: it requires a
+  // user-supplied PAT we never persist, so we leave it queued and the
+  // PersonalRepoPanel prompts for the PAT on the user's first login.
+  if (updated.managedRepo?.state === "queued") {
+    const cfg = await loadConfig()
+    if (cfg.gitProvider?.kind === "github") {
+      await enqueueProvision(updated.id)
+    }
+  }
   return c.json({ user: { id: updated.id, role: updated.role, status: updated.status } })
 })
 
@@ -932,6 +1088,89 @@ app.put("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
   }
 })
 
+// ── Admin: workspace-wide git provider for managed personal repos ──
+// Token storage follows the Workspace AI Providers pattern: token never leaves
+// the host; GET returns `hasToken:bool` only; PUT with an empty token field
+// preserves whatever was saved before (so the admin can edit other fields
+// without re-pasting the secret).
+
+app.get("/api/admin/git-provider", requireAuth, requireAdmin, async (c) => {
+  const cfg = await loadConfig()
+  const p = cfg.gitProvider
+  if (!p) return c.json({ provider: null })
+  const { token, ...safe } = p
+  return c.json({ provider: { ...safe, hasToken: !!token } })
+})
+
+app.put("/api/admin/git-provider", requireAuth, requireAdmin, async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  const kind = body.kind === "github" ? "github" : "antcode"
+  const required = ["apiBase", "groupPath", "repoNameTemplate", "deployKeyTitle", "sshHost", "sshUser"] as const
+  for (const f of required) {
+    if (typeof body[f] !== "string" || !body[f].trim()) {
+      return c.json({ ok: false, error: `${f} is required` }, 400)
+    }
+  }
+  const next: GitProviderConfig = {
+    kind,
+    apiBase: body.apiBase.trim(),
+    groupPath: body.groupPath.trim(),
+    token: typeof body.token === "string" ? body.token : "",
+    repoNameTemplate: body.repoNameTemplate.trim(),
+    deployKeyTitle: body.deployKeyTitle.trim(),
+    sshHost: body.sshHost.trim(),
+    sshUser: body.sshUser.trim(),
+    knownHostsEntry: typeof body.knownHostsEntry === "string" && body.knownHostsEntry.trim()
+      ? body.knownHostsEntry.trim()
+      : undefined,
+  }
+  try {
+    await saveWorkspaceConfig({ gitProvider: next })
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ ok: false, error: e?.message ?? "save failed" }, 500)
+  }
+})
+
+// Smoke-test the saved gitProvider config: hit the provider's API with the
+// stored token to confirm auth + group visibility. Used by the admin panel's
+// "Test Connection" button before relying on the config in registration.
+app.post("/api/admin/git-provider/test", requireAuth, requireAdmin, async (c) => {
+  const cfg = await loadConfig()
+  if (!cfg.gitProvider) return c.json({ ok: false, error: "no provider configured" }, 400)
+  if (!cfg.gitProvider.token) return c.json({ ok: false, error: "no token configured (save token first)" }, 400)
+  try {
+    const r = await getGitProvider(cfg.gitProvider).testConnection()
+    return c.json(r)
+  } catch (e: any) {
+    return c.json({ ok: false, error: e?.message ?? "test failed" })
+  }
+})
+
+// Run ssh-keyscan against a host on the server and return its output so the
+// admin doesn't have to copy-paste from a terminal. Host is validated against
+// a tight character class — execFile avoids shell parsing, but we still
+// reject anything outside hostname syntax to be safe.
+app.post("/api/admin/git-provider/keyscan", requireAuth, requireAdmin, async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  const host = typeof body.host === "string" ? body.host.trim() : ""
+  if (!host) return c.json({ ok: false, error: "host required" }, 400)
+  if (!/^[a-zA-Z0-9.\-]{1,253}$/.test(host)) {
+    return c.json({ ok: false, error: "invalid host (letters, digits, dot, hyphen only)" }, 400)
+  }
+  try {
+    const { execFile } = await import("node:child_process")
+    const { promisify } = await import("node:util")
+    const run = promisify(execFile)
+    const { stdout } = await run("ssh-keyscan", ["-T", "10", "-t", "rsa,ed25519,ecdsa", host], { timeout: 15_000 })
+    const entry = stdout.trim()
+    if (!entry) return c.json({ ok: false, error: "ssh-keyscan returned no keys (host unreachable or non-ssh)" })
+    return c.json({ ok: true, entry })
+  } catch (e: any) {
+    return c.json({ ok: false, error: `ssh-keyscan failed: ${e?.message ?? e}` })
+  }
+})
+
 app.get("/api/settings/token-usage/daily", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const daily = await recomputeDailyTokenUsage(userId)
@@ -952,7 +1191,7 @@ app.get("/api/settings/token-usage/members", requireAdmin, async (c) => {
 
 // ── token usage recompute helpers ──
 
-import { readFile, appendFile, mkdir } from "node:fs/promises"
+import { readFile, writeFile, appendFile, mkdir } from "node:fs/promises"
 
 type TokenUsageEntry = { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }
 
@@ -1151,7 +1390,7 @@ async function recomputeLoopTokenUsage(userId: string): Promise<Array<{
 
 app.get("/api/personal/status", requireAuth, async (c) => {
   const userId = c.get("userId") as string
-  const user = await findUser(userId)
+  let user = await findUser(userId)
   if (!user) return c.json({ error: "user missing" }, 500)
   // If the user never went through register-with-personalRepo (or ssh-keygen
   // was unavailable then), the keypair may be missing — try once now so this
@@ -1162,12 +1401,44 @@ app.get("/api/personal/status", requireAuth, async (c) => {
     publicKey = r.publicKey
   }
   const imported = !(await isPersonalFresh(userId))
+  // Defensive: if the user has already imported their personal repo via the
+  // manual flow but still carries a stale managedRepo from a long-failed
+  // provisioning attempt (different/missing URL), drop the stale record so
+  // the UI doesn't trap them on the failure panel. We only auto-clear when
+  // the managed url isn't the one the user is actually using — a ready
+  // managed record matching personalRepo is the desired steady state.
+  const mr = user.managedRepo
+  if (
+    imported
+    && mr
+    && mr.state !== "ready"
+    && mr.state !== "none"
+    && mr.state !== "provisioning"
+    && (!mr.url || mr.url !== user.personalRepo)
+  ) {
+    await clearManagedRepo(userId)
+    user = (await findUser(userId)) ?? user
+  }
   return c.json({
     userId,
     personalRepo: user.personalRepo ?? null,
     publicKey,
     imported,
+    managedRepo: user.managedRepo ?? null,
   })
+})
+
+// Retry a failed managed-repo provision. Caller is the user themselves (they
+// own the lifecycle of their own personal repo). Admin can also kick this
+// from the user-management UI via /api/admin/users/:id/managed/retry, which
+// reuses the same enqueue path.
+app.post("/api/personal/managed/retry", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const antcodePat = typeof body?.antcodePat === "string" ? body.antcodePat.trim() : ""
+  const r = await requestRetry(userId, antcodePat || undefined)
+  if (!r.ok) return c.json({ ok: false, error: r.error }, 409)
+  return c.json({ ok: true })
 })
 
 // Export the user's git-crypt key (base64). Behind a fresh password check
@@ -1209,7 +1480,29 @@ app.post("/api/personal/import", requireAuth, async (c) => {
   if (provided && provided !== user.personalRepo) {
     await setPersonalRepo(userId, provided)
   }
-  const r = await importPersonalFromRepo(userId, repoUrl, cryptKey)
+  // Auto-BYOK fallback: when the client didn't supply a cryptKey but we have
+  // one on disk for this user (host-secrets/<user>/git-crypt.key), use it.
+  // This is the normal path for managed-repo users on first import: the key
+  // was created during provisioning and the remote may already be git-crypt
+  // init'd from a prior partial attempt. Without this, the auto-init path
+  // would refuse (notClean: remote has .gitattributes) and the user would be
+  // forced into the manual Recovery flow even though we know the key.
+  let effectiveCryptKey = cryptKey
+  const autoByok = !effectiveCryptKey
+  if (autoByok) {
+    const { gitCryptKeyExists, getGitCryptKey } = await import("./git-crypt-key")
+    if (await gitCryptKeyExists(userId)) {
+      try {
+        effectiveCryptKey = (await getGitCryptKey(userId)).toString("base64")
+      } catch (e: any) {
+        console.warn(`[personal/import] failed to load host crypt key for ${userId}: ${e?.message ?? e}`)
+      }
+    }
+  }
+  let r = await importPersonalFromRepo(userId, repoUrl, effectiveCryptKey)
+  if (!r.ok && autoByok && effectiveCryptKey && r.error?.includes("no git-crypt config")) {
+    r = await importPersonalFromRepo(userId, repoUrl, undefined)
+  }
   if (!r.ok) {
     // 422 = data condition prevents proceeding (secrets leaked — user must
     // fix locally first, no amount of input here helps).
@@ -1224,9 +1517,26 @@ app.post("/api/personal/import", requireAuth, async (c) => {
     if (r.needsCryptKey) return c.json({ error: r.error, needsCryptKey: true }, 409)
     return c.json({ error: r.error }, 400)
   }
+  // Post-import hook for managed-repo users: drop the managed deploy key +
+  // ssh_config into the now-init'd vault, commit + push. Failure here is
+  // non-fatal — log and surface as a warning so the user can retry sync
+  // later, but the import itself is already complete.
+  let managedFinalizeWarning: string | undefined
+  if (user.managedRepo?.state === "ready") {
+    const fin = await finalizeManagedRepoAfterImport(userId)
+    if (!fin.ok) {
+      console.warn(`[managed-repo] finalize after import failed for ${userId}: ${fin.error}`)
+      managedFinalizeWarning = fin.error
+    }
+  }
   // On auto-init, `cryptKey` is returned exactly once for the user to back
   // up. Subsequent /api/personal/status calls do NOT expose it.
-  return c.json({ ok: true, autoInitialized: !!r.autoInitialized, cryptKey: r.cryptKey ?? null })
+  return c.json({
+    ok: true,
+    autoInitialized: !!r.autoInitialized,
+    cryptKey: r.cryptKey ?? null,
+    managedFinalizeWarning,
+  })
 })
 
 // Destroy personal/<user>/ AND the saved git-crypt key. Two-step from the
@@ -1268,6 +1578,11 @@ app.post("/api/personal/delete", requireAuth, async (c) => {
 
   const del = await deletePersonalVault(userId)
   if (!del.ok) return c.json({ error: del.error }, 500)
+  // Reset managed state so the panel routes back to the initial chooser
+  // (manual fallthrough). Keep user.personalRepo so the URL input pre-fills
+  // for BYOK recovery convenience — user can paste cryptKey and re-import,
+  // or switch repos / re-trigger managed provisioning from there.
+  await clearManagedRepo(userId)
   return c.json({
     ok: true,
     synced: !force && dirty,
@@ -1276,9 +1591,12 @@ app.post("/api/personal/delete", requireAuth, async (c) => {
 })
 
 // Pull from remote. Stashes local changes, fetches, merges, then pops stash.
+// If `force: true` is passed in the body, discards all local changes instead
+// of stashing (for recovering from stash failures).
 app.post("/api/personal/pull", requireAuth, async (c) => {
   const userId = c.get("userId") as string
-  const r = await pullPersonalFromRemote(userId)
+  const body = await c.req.json().catch(() => ({}))
+  const r = await pullPersonalFromRemote(userId, { force: !!body.force })
   if (!r.ok) {
     const status: Record<string, unknown> = { error: r.error }
     if (r.conflicts) status.conflicts = r.conflicts
@@ -1296,6 +1614,68 @@ app.post("/api/personal/push", requireAuth, async (c) => {
     return c.json({ error: r.error, needsPull: r.needsPull }, r.needsPull ? 409 : 400)
   }
   return c.json({ ok: true, message: r.message })
+})
+
+// Continue an in-progress merge after the user resolved conflicts. Commits
+// the resolved state with the default merge message, then pushes.
+app.post("/api/personal/merge-continue", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const r = await continueMergePersonal(userId)
+  if (!r.ok) return c.json({ error: r.error }, 400)
+  return c.json({ ok: true, message: r.message })
+})
+
+// Force-push local HEAD to remote (--force-with-lease). Destructive: drops
+// remote-only commits. UI should confirm before calling.
+app.post("/api/personal/push-force", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const r = await forcePushPersonalToRemote(userId)
+  if (!r.ok) return c.json({ error: r.error }, 400)
+  return c.json({ ok: true, message: r.message })
+})
+
+// Reset local to match remote. Destructive: drops local-only commits and any
+// uncommitted changes; also clears in-progress merge state. UI should confirm.
+app.post("/api/personal/reset", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const r = await resetPersonalToRemote(userId)
+  if (!r.ok) return c.json({ error: r.error }, 400)
+  return c.json({ ok: true, message: r.message })
+})
+
+// Abandon a stuck managed-repo provisioning attempt and fall back to manual.
+// Used when createRepo failed in a way the user can't unblock themselves
+// (e.g. workspace gitProvider not configured yet, or group doesn't exist).
+// Clears managedRepo on the user record + drops personalRepo if it pointed
+// at the never-created managed URL so the UI shows the manual import form.
+// Refuses while a worker is actually running so we don't race state.
+app.post("/api/personal/managed-cancel", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const user = await findUser(userId)
+  if (!user) return c.json({ error: "user not found" }, 404)
+  if (user.managedRepo?.state === "provisioning") {
+    return c.json({ error: "provisioning in progress — wait for it to finish first" }, 409)
+  }
+  await clearManagedRepo(userId)
+  const after = await findUser(userId)
+  return c.json({ ok: true, user: after ? { id: after.id, personalRepo: after.personalRepo, managedRepo: after.managedRepo } : null })
+})
+
+// Re-run finalizeManagedRepoAfterImport for the calling user. Idempotent:
+// rewrites the marked SSH config + .gitconfig blocks in the personal vault,
+// commits + pushes if anything actually changed. UI entry was removed but the
+// endpoint is kept so existing users can pick up future fixes to
+// writeSandboxSshFiles without re-importing their whole personal vault.
+app.post("/api/personal/managed-repair", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const user = await findUser(userId)
+  if (!user) return c.json({ error: "user not found" }, 404)
+  if (user.managedRepo?.state !== "ready") {
+    return c.json({ error: "no ready managed repo to repair" }, 400)
+  }
+  const r = await finalizeManagedRepoAfterImport(userId)
+  if (!r.ok) return c.json({ error: r.error }, 400)
+  return c.json({ ok: true })
 })
 
 // ── Workspace repo sync (knowledge / notes / repos/<name>) ──
@@ -1571,11 +1951,36 @@ app.patch("/api/loops/:id", requireAuth, async (c) => {
   }
   // Share config fields
   if (typeof body.shareEnabled === "boolean") patch.shareEnabled = body.shareEnabled
-  if (body.shareMode === "static" || body.shareMode === "port") patch.shareMode = body.shareMode
+  if (body.shareMode === "static" || body.shareMode === "port" || body.shareMode === "ephemeral") patch.shareMode = body.shareMode
   if (typeof body.shareAlias === "string") patch.shareAlias = body.shareAlias.trim() || undefined
   if (typeof body.sharePort === "number") patch.sharePort = body.sharePort
+  if (typeof body.shareExternalPort === "number") patch.shareExternalPort = body.shareExternalPort
+  if (body.shareProtocol === "tcp" || body.shareProtocol === "udp" || body.shareProtocol === "static") patch.shareProtocol = body.shareProtocol
   if (Object.keys(patch).length === 0) return c.json({ error: "no allowed fields" }, 400)
+  const previous = await getLoop(id) // before patch (for old mode comparison)
   const updated = await patchLoopMeta(id, patch)
+  const shareTouched =
+    "shareEnabled" in patch || "shareExternalPort" in patch || "sharePort" in patch ||
+    "shareProtocol" in patch || "shareMode" in patch
+  if (shareTouched) {
+    // Touch trigger for port-proxy (direct mode hot-reloads from inotify).
+    try {
+      const trigger = pathJoin(loopsDir(), ".port-proxy-trigger")
+      await writeFile(trigger, String(Date.now())) // write ts to guarantee inotify Modify event
+    } catch {}
+    // Ephemeral mode: -p flags live on the loop container's create-args,
+    // so the container itself must be recreated. Kill attached SDK + PTY;
+    // the next attach calls ensureContainer, sees config-hash drift, and
+    // recreates with the new `-p :<sharePort>` (kernel picks new host port).
+    const wasEphemeral = previous && previous.shareEnabled && previous.shareMode === "ephemeral"
+    const isEphemeral = updated && updated.shareEnabled && updated.shareMode === "ephemeral"
+    const portChanged = previous && updated && previous.sharePort !== updated.sharePort
+    const protoChanged = previous && updated && previous.shareProtocol !== updated.shareProtocol
+    if (wasEphemeral || isEphemeral || (isEphemeral && (portChanged || protoChanged))) {
+      destroyLoopSession(id)
+      killTerm(id)
+    }
+  }
   // On archive: tear down the Claude SDK process and terminal PTY so no
   // orphaned processes linger. Un-archive is fine — next connect re-spawns.
   if (body.archived === true) {
@@ -1658,6 +2063,18 @@ app.get("/api/loops/:id/agents", requireAuth, async (c) => {
   if (!(await loopExists(id))) return c.json({ error: "not found" }, 404)
   const agents = await listLoopAgents(id)
   return c.json({ agents })
+})
+
+app.get("/api/loops/:id/share/current-port", requireAuth, async (c) => {
+  const id = c.req.param("id") ?? ""
+  const meta = await getLoop(id)
+  if (!meta) return c.json({ error: "not found" }, 404)
+  if (!meta.shareEnabled || meta.shareMode !== "ephemeral" || !meta.sharePort) {
+    return c.json({ port: null })
+  }
+  const proto: "tcp" | "udp" = meta.shareProtocol === "udp" ? "udp" : "tcp"
+  const port = await getEphemeralHostPort(id, meta.sharePort, proto)
+  return c.json({ port, internalPort: meta.sharePort, protocol: proto })
 })
 
 app.get("/api/loops/:id/context", requireAuth, async (c) => {
@@ -2664,12 +3081,21 @@ app.get(
         },
       }
     }
+    // Read client dimensions from query params so we can resize the PTY
+    // before replaying scrollback — avoids displaying 80×24 content on a
+    // larger terminal, which misplaces the cursor.
+    const qCols = parseInt(c.req.query("cols") || "0")
+    const qRows = parseInt(c.req.query("rows") || "0")
     let attachedTerm: any = null
     return {
       async onOpen(_e, ws) {
         attachedTerm = ws
         try {
-          await attachTerm(id, ws)
+          if (qCols > 0 && qRows > 0) {
+            await attachTerm(id, ws, qCols, qRows)
+          } else {
+            await attachTerm(id, ws)
+          }
         } catch (e: any) {
           attachedTerm = null
           const msg = e?.message ?? String(e)
@@ -2858,6 +3284,8 @@ app.get(
               const selectedModel = typeof msg.model === "string" ? msg.model : undefined
               // Persist to loop meta so it survives reloads
               patchLoopMeta(id, { config: { default_model: msg.provider, default_model_source: source, ...(selectedModel ? { default_model_id: selectedModel } : {}) } }).catch(() => {})
+              const newDefault = selectedModel ? `${msg.provider}/${selectedModel}` : msg.provider
+              savePersonalConfig(userId, { default: newDefault }).catch(() => {})
               try {
                 // Resolve provider info: personal first, then workspace fallback.
                 let p: ProviderConfig | undefined
@@ -2992,29 +3420,52 @@ initChat(chatSeed)
 await printBootstrapBanner(cfg)
 if (backfilled > 0) console.log(`[loopat] backfilled context mounts on ${backfilled} loop(s)`)
 
-// Start workspace serve service (separate port)
-import "./serve"
+// Probe podman availability up front so misconfigured hosts fail loudly on
+// boot rather than mid-session.
+import { probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer } from "./podman"
+const podmanProbe = await probePodman()
+if (podmanProbe.ok) {
+  console.log(`[loopat] sandbox runtime: ${podmanProbe.version}`)
+  // Start workspace serve in a container on the shared bridge network.
+  ensureServeContainer().catch((e) => {
+    console.warn(`[loopat] serve container failed: ${e?.message ?? e}`)
+  })
+  ensurePortProxyContainer().catch((e) => {
+    console.warn(`[loopat] port-proxy container failed: ${e?.message ?? e}`)
+  })
+} else {
+  console.warn(`[loopat] sandbox runtime: NOT AVAILABLE — ${podmanProbe.hint}`)
+  console.warn(`[loopat] chat / terminal will fail until podman is installed.`)
+}
 
-const serveHost = process.env.LOOPAT_SERVE_HOST ?? "127.0.0.1"
-const servePort = process.env.LOOPAT_SERVE_PORT ?? "7788"
-
-// Probe $HOME overlay support up front so the first user-facing spawn
-// doesn't pay for it (and the warning lands in boot logs, not mid-session).
-import { isHomeOverlaySupported } from "./bwrap"
-const overlayOk = await isHomeOverlaySupported()
-console.log(`[loopat] sandbox $HOME overlay: ${overlayOk ? "enabled" : "disabled (tmpfs fallback)"}`)
+// On graceful shutdown, stop every loopat-managed container so the host
+// isn't left with orphaned sandbox processes after the server dies.
+const stopAllOnExit = async () => {
+  try {
+    await stopAllWorkspaceContainers()
+  } catch (e: any) {
+    console.warn(`[loopat] stop-all on exit failed: ${e?.message ?? e}`)
+  }
+}
+process.on("SIGINT", () => { void stopAllOnExit().finally(() => process.exit(0)) })
+process.on("SIGTERM", () => { void stopAllOnExit().finally(() => process.exit(0)) })
 
 // Plugin caching is delegated to CC itself — admin uses `claude plugin
 // install` inside each sandbox's .claude/ dir. No loopat-side prewarm.
 
 console.log(`[loopat] server listening on http://${hostname}:${port}`)
-console.log(`[loopat] workspace serve listening on http://${serveHost}:${servePort}`)
+console.log(`[loopat] workspace serve starting via podman container (port ${process.env.LOOPAT_SERVE_PORT ?? "7788"})`)
 
 const server = Bun.serve({
   port,
   hostname,
   fetch: app.fetch,
   websocket,
+  idleTimeout: 30,
 })
+
+// Re-enqueue managed-repo provisioning jobs that were mid-flight when the
+// previous process exited. Fire-and-forget — failure is logged inside.
+void recoverManagedRepoOnStartup()
 
 export { server }

@@ -28,9 +28,11 @@ export type LoopMeta = {
   public?: boolean
   publicAt?: string
   shareEnabled?: boolean
-  shareMode?: "static" | "port"
+  shareMode?: "static" | "port" | "ephemeral"
   shareAlias?: string
   sharePort?: number
+  shareExternalPort?: number
+  shareProtocol?: "tcp" | "udp" | "static"
   config?: {
     profiles?: string[]
     vault?: string
@@ -102,6 +104,9 @@ export type RegisterResult = {
   /** True iff user supplied a personalRepo AND publicKey was generated. The
    *  UI should walk them through the deploy-key + import step. */
   needsImport?: boolean
+  /** True iff the user opted into managed provisioning and the worker has
+   *  been enqueued. UI should poll /api/personal/status for ready/failed. */
+  managedQueued?: boolean
   error?: string
 }
 
@@ -109,6 +114,11 @@ export async function register(input: {
   username: string
   password: string
   personalRepo?: string
+  provisionManaged?: boolean
+  /** Required when provisionManaged && availability.kind === "antcode" — the
+   *  server uses this PAT once to register the user's SSH key as PERSONAL_KEY
+   *  on their antcode account. Never stored. */
+  antcodePat?: string
 }): Promise<RegisterResult> {
   const r = await apiFetch("/api/auth/register", {
     method: "POST",
@@ -122,22 +132,59 @@ export async function register(input: {
     publicKey: j.publicKey,
     personalRepo: j.personalRepo ?? null,
     needsImport: !!j.needsImport,
+    managedQueued: !!j.managedQueued,
   }
 }
 
+/** Public pre-auth probe: does the workspace have a configured git provider
+ *  the register form can offer as "loopat creates a repo for me"? Returns
+ *  the kind so the toggle can be labeled. `requiresUserToken` is true for
+ *  antcode (push depends on a PERSONAL_KEY registered via user PAT).
+ *  `firstUser` is true iff this would be the very first registration on the
+ *  workspace (the bootstrap admin — auto-active, so PAT is needed inline).
+ *  Everyone else lands in pending status and supplies PAT post-activation. */
+export async function getManagedRepoAvailability(): Promise<{ available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean; firstUser?: boolean }> {
+  const r = await apiFetch("/api/auth/managed-available")
+  if (!r.ok) return { available: false }
+  return (await r.json()) as { available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean; firstUser?: boolean }
+}
+
 // ── personal repo bootstrap ──
+
+export type ManagedRepoState = "none" | "queued" | "provisioning" | "ready" | "failed"
+
+export type ManagedRepoInfo = {
+  state: ManagedRepoState
+  url?: string
+  error?: string
+  deployKeyId?: string
+  attempt: number
+  updatedAt: string
+}
 
 export type PersonalStatus = {
   userId: string
   personalRepo: string | null
   publicKey: string | null
   imported: boolean
+  managedRepo: ManagedRepoInfo | null
 }
 
 export async function getPersonalStatus(): Promise<PersonalStatus | null> {
   const r = await apiFetch("/api/personal/status")
   if (!r.ok) return null
   return (await r.json()) as PersonalStatus
+}
+
+export async function retryManagedRepo(antcodePat?: string): Promise<{ ok: true } | { ok: false; error: string }> {
+  const r = await apiFetch("/api/personal/managed/retry", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(antcodePat ? { antcodePat } : {}),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (j?.ok === true) return { ok: true }
+  return { ok: false, error: j?.error ?? `retry failed (${r.status})` }
 }
 
 export async function exportPersonalCryptKey(
@@ -196,14 +243,18 @@ export async function deletePersonalVault(
   return { ok: true, synced: j.synced, dataLost: j.dataLost }
 }
 
-export async function pullPersonalVault(): Promise<{
+export async function pullPersonalVault(opts?: { force?: boolean }): Promise<{
   ok: boolean
   error?: string
   conflicts?: string[]
   needsStash?: boolean
   message?: string
 }> {
-  const r = await apiFetch("/api/personal/pull", { method: "POST" })
+  const r = await apiFetch("/api/personal/pull", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ force: opts?.force ?? false }),
+  })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) {
     return {
@@ -232,6 +283,41 @@ export async function pushPersonalVault(): Promise<{
     }
   }
   return { ok: true, message: j.message }
+}
+
+export async function continueMergePersonal(): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const r = await apiFetch("/api/personal/merge-continue", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `continue merge failed (${r.status})` }
+  return { ok: true, message: j.message }
+}
+
+export async function forcePushPersonalVault(): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const r = await apiFetch("/api/personal/push-force", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `force push failed (${r.status})` }
+  return { ok: true, message: j.message }
+}
+
+export async function resetPersonalVault(): Promise<{ ok: boolean; error?: string; message?: string }> {
+  const r = await apiFetch("/api/personal/reset", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `reset failed (${r.status})` }
+  return { ok: true, message: j.message }
+}
+
+export async function cancelManagedRepo(): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch("/api/personal/managed-cancel", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `cancel failed (${r.status})` }
+  return { ok: true }
+}
+
+export async function repairManagedRepo(): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch("/api/personal/managed-repair", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `repair failed (${r.status})` }
+  return { ok: true }
 }
 
 export async function importPersonal(
@@ -1212,6 +1298,63 @@ export async function updateWorkspaceSettings(patch: {
   return r.ok
 }
 
+// ── git provider (admin) ──
+
+export type GitProviderKind = "antcode" | "github"
+
+/** Wire shape from GET — token is never sent down; `hasToken` is the only
+ *  signal. PUT accepts a `token` field with these semantics:
+ *    - non-empty string → replace token
+ *    - empty string     → keep existing token (so the UI can save other
+ *                         fields without re-typing the token) */
+export type GitProviderSettings = {
+  kind: GitProviderKind
+  apiBase: string
+  groupPath: string
+  repoNameTemplate: string
+  deployKeyTitle: string
+  sshHost: string
+  sshUser: string
+  knownHostsEntry?: string
+  hasToken: boolean
+}
+
+export async function getGitProvider(): Promise<GitProviderSettings | null> {
+  const r = await apiFetch("/api/admin/git-provider")
+  if (!r.ok) return null
+  const j = await r.json() as { provider: GitProviderSettings | null }
+  return j.provider
+}
+
+export async function saveGitProvider(p: Omit<GitProviderSettings, "hasToken"> & { token: string }): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch("/api/admin/git-provider", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(p),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `save failed (${r.status})` }
+  return { ok: true }
+}
+
+export async function testGitProviderConnection(): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch("/api/admin/git-provider/test", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (j.ok === true) return { ok: true }
+  return { ok: false, error: j.error ?? `test failed (${r.status})` }
+}
+
+export async function keyscanGitHost(host: string): Promise<{ ok: true; entry: string } | { ok: false; error: string }> {
+  const r = await apiFetch("/api/admin/git-provider/keyscan", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ host }),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (j.ok === true && typeof j.entry === "string") return { ok: true, entry: j.entry }
+  return { ok: false, error: j.error ?? `keyscan failed (${r.status})` }
+}
+
 export type DailyUsage = Record<string, Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens?: number; cacheCreationInputTokens?: number }>>
 
 export async function getDailyTokenUsage(): Promise<DailyUsage> {
@@ -1332,21 +1475,65 @@ export async function deleteAdminUser(id: string): Promise<{ ok: boolean; error?
 
 // ── workspace serve ──
 
-export type ServeDomain = { domain: string; ip: string; baseUrl: string; withPort: boolean; https: boolean; displayPort: number }
-
-export async function getServeDomain(): Promise<ServeDomain> {
-  const r = await apiFetch("/api/serve/domain")
-  if (!r.ok) return { domain: "nip.io", ip: "127.0.0.1", baseUrl: ".127.0.0.1.nip.io", withPort: false, https: false, displayPort: 7788 }
-  return (await r.json()) as ServeDomain
+export type ServeConfig = {
+  // Standard serve
+  serveEnabled: boolean
+  domain: string
+  ip: string
+  baseUrl: string
+  withPort: boolean
+  https: boolean
+  displayPort: number
+  // Dynamic port
+  serveDynamicEnabled: boolean
+  serveDynamicDomain: string
+  serveDynamicPortRange: string
+  serveDynamicUdpEnabled: boolean
+  serveDynamicStaticEnabled: boolean
+  // Ephemeral port
+  serveEphemeralEnabled: boolean
+  serveEphemeralDomain: string
 }
 
-export async function setServeDomain(data: { domain?: string; withPort?: boolean; https?: boolean; displayPort?: number }): Promise<boolean> {
-  const r = await apiFetch("/api/serve/domain", {
+export async function getServeConfig(): Promise<ServeConfig> {
+  const r = await apiFetch("/api/serve/config")
+  if (!r.ok) return {
+    serveEnabled: true, domain: "", ip: "127.0.0.1", baseUrl: "",
+    withPort: false, https: false, displayPort: 5173,
+    serveDynamicEnabled: false, serveDynamicDomain: "", serveDynamicPortRange: "10000-20000",
+    serveDynamicUdpEnabled: false, serveDynamicStaticEnabled: false,
+    serveEphemeralEnabled: false, serveEphemeralDomain: "",
+  }
+  return (await r.json()) as ServeConfig
+}
+
+/** Read the live host port for a loop's ephemeral share. Returns null if
+ *  the loop isn't in ephemeral mode, or the container isn't running yet. */
+export async function getCurrentSharePort(loopId: string): Promise<{ port: number | null; internalPort?: number; protocol?: "tcp" | "udp" }> {
+  const r = await apiFetch(`/api/loops/${loopId}/share/current-port`)
+  if (!r.ok) return { port: null }
+  return (await r.json()) as { port: number | null; internalPort?: number; protocol?: "tcp" | "udp" }
+}
+
+export async function setServeConfig(data: Record<string, unknown>): Promise<boolean> {
+  const r = await apiFetch("/api/serve/config", {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(data),
   })
   return r.ok
+}
+
+export async function getAvailablePort(): Promise<{ port: number | null; error?: string }> {
+  const r = await apiFetch("/api/serve/available-port")
+  if (!r.ok) return { port: null, error: "request failed" }
+  return (await r.json()) as { port: number | null; error?: string }
+}
+
+export async function checkPortAvailable(port: number, loopId?: string): Promise<{ available: boolean; reason?: string }> {
+  const r = await apiFetch(`/api/serve/check-port?port=${port}&loopId=${loopId || ""}`)
+  if (!r.ok) return { available: false, reason: "request failed" }
+  return (await r.json()) as { available: boolean; reason?: string }
 }
 
 export async function checkAliasAvailable(alias: string, loopId?: string): Promise<{ available: boolean; reason?: string }> {
@@ -1804,46 +1991,6 @@ export async function saveDefaultProfiles(profiles: string[]): Promise<{ ok: boo
   return { ok: true }
 }
 
-// ── Public accounts (v1 /me/accounts) ──
-// "Public account" = ownerId != null. See docs/account-model.md.
-
-export type PublicAccount = {
-  id: string
-  role: "admin" | "member"
-  status: "active" | "pending"
-  ownerId?: string | null
-  createdAt: string
-  activatedAt?: string
-  personalRepo?: string | null
-}
-
-export async function listMyAccounts(): Promise<PublicAccount[]> {
-  const r = await apiFetch("/api/v1/me/accounts")
-  if (!r.ok) return []
-  const j = await r.json().catch(() => ({ accounts: [] }))
-  return j.accounts ?? []
-}
-
-export async function createMyAccount(id: string): Promise<{ account?: PublicAccount; error?: string }> {
-  const r = await apiFetch("/api/v1/me/accounts", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ id }),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { error: j?.error?.message ?? `create failed (${r.status})` }
-  return { account: j as PublicAccount }
-}
-
-export async function deleteMyAccount(id: string): Promise<{ ok: boolean; error?: string }> {
-  const r = await apiFetch(`/api/v1/me/accounts/${encodeURIComponent(id)}`, {
-    method: "DELETE",
-  })
-  if (r.ok) return { ok: true }
-  const j = await r.json().catch(() => ({}))
-  return { ok: false, error: j?.error?.message ?? `delete failed (${r.status})` }
-}
-
 // ── API tokens (v1 /me/tokens) ──
 
 export type ApiTokenEntry = {
@@ -1853,25 +2000,18 @@ export type ApiTokenEntry = {
   lastUsedAt?: string
 }
 
-/** List tokens for the caller, or for a public account they own. */
-export async function listApiTokens(forAccount?: string): Promise<ApiTokenEntry[]> {
-  const url = forAccount
-    ? `/api/v1/me/tokens?forAccount=${encodeURIComponent(forAccount)}`
-    : "/api/v1/me/tokens"
-  const r = await apiFetch(url)
+export async function listApiTokens(): Promise<ApiTokenEntry[]> {
+  const r = await apiFetch("/api/v1/me/tokens")
   if (!r.ok) return []
   const j = await r.json().catch(() => ({ tokens: [] }))
   return j.tokens ?? []
 }
 
-/** Create a token. `forAccount` (optional) issues for a public account caller owns. */
-export async function createApiToken(label: string, forAccount?: string): Promise<{ tokenId: string; token: string; label: string; createdAt: string; forAccount?: string } | null> {
-  const body: Record<string, unknown> = { label }
-  if (forAccount) body.forAccount = forAccount
+export async function createApiToken(label: string): Promise<{ tokenId: string; token: string; label: string; createdAt: string } | null> {
   const r = await apiFetch("/api/v1/me/tokens", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify(body),
+    body: JSON.stringify({ label }),
   })
   if (!r.ok) return null
   return await r.json().catch(() => null)

@@ -170,31 +170,6 @@ test.describe("/loop page", () => {
     expect(typeof body.permission_mode === "string" || body.permission_mode === undefined).toBe(true);
   });
 
-  test("Settings → Accounts tab creates an account via v1", async ({ page }) => {
-    // Watch for the POST that fires on create.
-    const accountReq = page.waitForRequest(
-      (req) => req.url().includes("/api/v1/me/accounts") && req.method() === "POST",
-      { timeout: 15_000 },
-    );
-
-    await page.goto("/settings/accounts");
-
-    // The tab header should be visible.
-    await expect(page.getByText("Your accounts")).toBeVisible({ timeout: 10_000 });
-
-    // Type a new account id and create.
-    const input = page.getByPlaceholder("e.g. my-coderev-bot");
-    await input.fill("e2e-account");
-    await page.getByRole("button", { name: /^Create$/ }).click();
-
-    const r = await accountReq;
-    expect(r.url()).toContain("/api/v1/me/accounts");
-    expect(r.postDataJSON()).toEqual({ id: "e2e-account" });
-
-    // After creation the new account appears in the list.
-    await expect(page.locator("code", { hasText: "e2e-account" }).first()).toBeVisible({ timeout: 5_000 });
-  });
-
   test("scope tabs filter loops", async ({ page }) => {
     await page.goto("/loop");
     const sidebar = page.locator("aside");

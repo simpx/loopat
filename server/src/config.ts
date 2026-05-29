@@ -127,6 +127,38 @@ export type OperatorMount = {
  * Per-user pieces (sandbox, providers, default provider) live in
  * personal/<user>/.loopat/config.json — see PersonalConfig.
  */
+/**
+ * Workspace-wide git provider for auto-provisioning users' personal repos.
+ * admin-configured single provider (antcode or github). When set, registering
+ * users can opt into "managed repo" — server uses `token` to create a repo
+ * under `groupPath` and attach a deploy key. `token` is stored as plaintext
+ * here (admin-only file, never echoed to non-admin clients).
+ */
+export type GitProviderConfig = {
+  kind: "antcode" | "github"
+  /** REST API root WITHOUT a version suffix. Examples:
+   *    antcode → "https://code.alibaba-inc.com/api"  (provider adds /v3)
+   *    github  → "https://api.github.com"
+   *  For back-compat a trailing /v3 or /v4 is stripped at use time. */
+  apiBase: string
+  /** Group / org under which user repos are created. */
+  groupPath: string
+  /** Service-account token with create-project + manage-deploy-keys scope.
+   *  Empty string = unconfigured (provider effectively off). */
+  token: string
+  /** Repo name template. `{username}` is replaced at provision time. */
+  repoNameTemplate: string
+  /** Deploy key title template. `{username}` is replaced. */
+  deployKeyTitle: string
+  /** SSH host for git URLs (e.g. "code.alibaba-inc.com"). */
+  sshHost: string
+  /** SSH user (typically "git"). */
+  sshUser: string
+  /** Optional ssh-keyscan line(s) pre-seeded into sandbox known_hosts so the
+   *  first push doesn't prompt. Admin pastes from `ssh-keyscan <host>`. */
+  knownHostsEntry?: string
+}
+
 export type WorkspaceConfig = {
   knowledge?: RemoteSpec
   notes?: RemoteSpec
@@ -144,6 +176,26 @@ export type WorkspaceConfig = {
   serveHttps?: boolean
   /** Custom port to show in share URL (does not affect actual server listen port). */
   serveDisplayPort?: number
+  /** Admin-configured git provider for managed personal repos. */
+  gitProvider?: GitProviderConfig
+  /** Enable standard serve (subdomain-based, serve-rs). */
+  serveEnabled?: boolean
+  /** Enable dynamic port forwarding (port-proxy). */
+  serveDynamicEnabled?: boolean
+  /** Domain or IP for dynamic port access URLs (empty = auto-detect IP). */
+  serveDynamicDomain?: string
+  /** Port range for dynamic port forwarding (e.g., "10000-20000"). */
+  serveDynamicPortRange?: string
+  /** Whether to allow UDP protocol in dynamic port forwarding. */
+  serveDynamicUdpEnabled?: boolean
+  /** Whether dynamic ports can serve static files from workdir. */
+  serveDynamicStaticEnabled?: boolean
+  /** Enable ephemeral-port mode: each loop container publishes its share
+   *  port via `podman -p :<internal>`, kernel-assigned host port, fresh
+   *  every container restart. No port-proxy involved. */
+  serveEphemeralEnabled?: boolean
+  /** Domain or IP for ephemeral-port access URLs (empty = auto-detect IP). */
+  serveEphemeralDomain?: string
   /** Admin-managed presets for quick-add in provider/mise tool configs. */
   presets?: PresetsData
 }
@@ -755,6 +807,20 @@ export async function saveWorkspaceConfig(cfg: Partial<WorkspaceConfig>): Promis
   if (cfg.serveWithPort !== undefined) merged.serveWithPort = cfg.serveWithPort
   if (cfg.serveHttps !== undefined) merged.serveHttps = cfg.serveHttps
   if (cfg.serveDisplayPort !== undefined) merged.serveDisplayPort = cfg.serveDisplayPort
+  if (cfg.gitProvider !== undefined) {
+    const incoming = cfg.gitProvider
+    const existing = merged.gitProvider
+    const token = incoming.token.length > 0 ? incoming.token : (existing?.token ?? "")
+    merged.gitProvider = { ...incoming, token }
+  }
+  if (cfg.serveEnabled !== undefined) merged.serveEnabled = cfg.serveEnabled
+  if (cfg.serveDynamicEnabled !== undefined) merged.serveDynamicEnabled = cfg.serveDynamicEnabled
+  if (cfg.serveDynamicDomain !== undefined) merged.serveDynamicDomain = cfg.serveDynamicDomain
+  if (cfg.serveDynamicPortRange !== undefined) merged.serveDynamicPortRange = cfg.serveDynamicPortRange
+  if (cfg.serveDynamicUdpEnabled !== undefined) merged.serveDynamicUdpEnabled = cfg.serveDynamicUdpEnabled
+  if (cfg.serveDynamicStaticEnabled !== undefined) merged.serveDynamicStaticEnabled = cfg.serveDynamicStaticEnabled
+  if (cfg.serveEphemeralEnabled !== undefined) merged.serveEphemeralEnabled = cfg.serveEphemeralEnabled
+  if (cfg.serveEphemeralDomain !== undefined) merged.serveEphemeralDomain = cfg.serveEphemeralDomain
   if (cfg.presets !== undefined) merged.presets = cfg.presets
   await writeFile(configPath(), JSON.stringify(merged, null, 2) + "\n")
   cachedWorkspace = null

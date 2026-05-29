@@ -19,7 +19,7 @@
  * own tree are a privilege-escalation vector and never bind into the sandbox.
  */
 import { existsSync, readdirSync, statSync } from "node:fs"
-import { readFile, realpath, readdir, stat } from "node:fs/promises"
+import { chmod, readFile, realpath, readdir, stat } from "node:fs/promises"
 import { join, relative, sep } from "node:path"
 import {
   personalDir,
@@ -185,5 +185,26 @@ export function listVaultHomeMounts(user: string, vault: string): VaultHomeMount
     }))
   } catch {
     return []
+  }
+}
+
+/**
+ * Ensure the deploy keypair + ssh config in `mounts/home/.ssh/` have SSH-acceptable
+ * perms (0600 for private key / config, 0700 for the dir). Git checkout does not
+ * preserve mode bits, so after any pull/merge of personal/, the loopat-personal
+ * key reverts to 0644 and SSH refuses to use it (`UNPROTECTED PRIVATE KEY FILE`).
+ * Called at loop-spawn time so every bound `~/.ssh/loopat-personal` is usable
+ * regardless of how its perms drifted.
+ *
+ * Silent on missing files (non-managed users have no .ssh/ at all). Best-effort
+ * on chmod errors — we'd rather mount with wrong perms than fail the spawn.
+ */
+export async function ensureVaultSshPerms(user: string, vault: string): Promise<void> {
+  const sshDir = join(personalVaultMountsHomeDir(user, vault), ".ssh")
+  if (!existsSync(sshDir)) return
+  await chmod(sshDir, 0o700).catch(() => {})
+  for (const name of ["loopat-personal", "config"]) {
+    const p = join(sshDir, name)
+    if (existsSync(p)) await chmod(p, 0o600).catch(() => {})
   }
 }

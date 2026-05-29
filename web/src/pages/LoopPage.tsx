@@ -2,7 +2,7 @@
  * Loop tab — AI chat with Claude Code-like experience.
  * Chat area uses assistant-ui runtime with custom claudecodeui-styled components.
  */
-import { useEffect, useState, useMemo, Fragment } from "react"
+import { useEffect, useState, useMemo, useRef, Fragment } from "react"
 import { createPortal } from "react-dom"
 import { useParams, useNavigate, Navigate, useLocation } from "react-router-dom"
 import { AssistantRuntimeProvider } from "@assistant-ui/react"
@@ -11,13 +11,14 @@ import { Panel, Group, Separator } from "react-resizable-panels"
 import ChatInterface from "@/components/chat/ChatInterface"
 import { useWorkspace } from "../ctx"
 import { useLoopRuntime, LoopRuntimeProvider } from "../useLoopRuntime"
-import { getContext, distillLoop, listProfiles, type ContextMount, type LoopMeta, markLoopViewed } from "../api"
+import { getContext, distillLoop, listProfiles, type ContextMount, type LoopMeta, markLoopViewed, getServeConfig, type ServeConfig } from "../api"
 import { SharePage } from "./SharePage"
 import { useIsMobile } from "../lib/useIsMobile"
 import { useLoopStatus } from "../useLoopStatus"
 import { FileTree } from "../FileTree"
 import { GitDiffSidebar } from "../components/GitDiffSidebar"
 import { ShareArtifactDialog } from "../components/ShareArtifactDialog"
+import { useClipboard } from "../lib/useClipboard"
 import { lazy, Suspense } from "react"
 const Editor = lazy(() => import("../Editor").then(m => ({ default: m.Editor })))
 const Terminal = lazy(() => import("../Terminal").then(m => ({ default: m.Terminal })))
@@ -143,6 +144,7 @@ function LoopsList({ currentId }: { currentId: string }) {
         </div>
         <input
           type="text"
+          name="loop-search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="search loops…"
@@ -157,7 +159,7 @@ function LoopsList({ currentId }: { currentId: string }) {
           // upfront so users don't think the button is broken.
           const isOwner = ws.currentUser?.id === loop.createdBy
           const entry = statusMap[loop.id]
-          const isDone = entry?.status === "Done"
+          const isDone = entry?.status === "Done" || entry?.status === "Ready"
           const isRunning = entry !== undefined && !isDone
           return (
             <div
@@ -292,6 +294,8 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
   // sandboxInfo + refresh-sandbox UI removed — profile model re-composes every spawn,
   // so there's nothing to "refresh" mid-loop.
   const [shareOpen, setShareOpen] = useState(false)
+  const [serveCfg, setServeCfg] = useState<ServeConfig | null>(null)
+  useEffect(() => { getServeConfig().then(setServeCfg) }, [])
   const [editorSelection, setEditorSelection] = useState<{ from: number; to: number } | null>(null)
   const openFile = (path: string) => {
     setPickedFile(path)
@@ -302,6 +306,9 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
   useEffect(() => {
     getContext(meta.id).then(setMounts)
     markLoopViewed(meta.id)
+    if (ws.currentUser?.id) {
+      localStorage.setItem(`loopat:lastLoop:${ws.currentUser.id}`, meta.id)
+    }
   }, [meta.id])
 
   // Kickoff message: when navigated here with router state { kickoff: "..." },
@@ -322,6 +329,14 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
     setOpenPanels((prev) => {
       if (prev.includes(m)) return prev.filter((p) => p !== m)
       return [...prev, m]
+    })
+  }
+
+  // Mobile quick-access buttons: exclusive — opening one closes others.
+  const exclusiveToggleMode = (m: RightMode) => {
+    setOpenPanels((prev) => {
+      if (prev.includes(m)) return prev.filter((p) => p !== m)
+      return [m]
     })
   }
 
@@ -369,9 +384,6 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
     }
   }
   const renderPanel = (mode: RightMode) => {
-    if (mode === "git") {
-      return <GitDiffSidebar key={mode} loopId={meta.id} onClose={() => closePanel("git")} onPickFile={openFile} />
-    }
     const isFullscreen = fullscreenPanel === mode
     return (
       <RightPanel
@@ -406,6 +418,7 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
         onShareWork={() => setShareOpen(true)}
         outlineOpen={outlineOpen}
         onToggleOutline={() => setOutlineOpen((v) => !v)}
+        showShareButton={!serveCfg || serveCfg.serveEnabled || serveCfg.serveDynamicEnabled || serveCfg.serveEphemeralEnabled}
       />
       {isMobile ? (
         <div className="flex-1 min-h-0">
@@ -536,11 +549,30 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
         </div>
       )}
       {hasPanels && isMobile && openPanels.map((mode) => (
-        <div key={mode} className="fixed inset-0 z-40">
+        <Fragment key={mode}>
           {renderPanel(mode)}
-        </div>
+        </Fragment>
       ))}
-      <ShareArtifactDialog loop={meta} open={shareOpen} onClose={() => setShareOpen(false)} onSaved={() => ws.refresh()} />
+      {isMobile && (
+        <div className="fixed bottom-0 left-0 z-30 w-9 flex flex-col items-center gap-0.5 pb-2">
+          {(["terminal", "editor", "workdir", "git"] as const).map((m) => {
+            const active = openPanels.includes(m)
+            const sym = m === "terminal" ? "▷" : m === "editor" ? "✎" : m === "workdir" ? "▤" : "⑂"
+            return (
+              <button
+                key={m}
+                type="button"
+                onClick={() => exclusiveToggleMode(m)}
+                className={`w-7 h-7 flex items-center justify-center rounded text-xs ${active ? "bg-gray-200 text-gray-900" : "text-gray-400 hover:text-gray-700 hover:bg-gray-100"}`}
+                title={m}
+              >
+                {sym}
+              </button>
+            )
+          })}
+        </div>
+      )}
+      <ShareArtifactDialog loop={meta} open={shareOpen} onClose={() => setShareOpen(false)} onSaved={async () => { await ws.refresh() }} />
     </div>
   )
 }
@@ -563,6 +595,7 @@ function LoopHeader({
   onShareWork,
   outlineOpen,
   onToggleOutline,
+  showShareButton,
 }: {
   meta: LoopMeta
   mounts: ContextMount[]
@@ -577,6 +610,7 @@ function LoopHeader({
   onShareWork: () => void
   outlineOpen: boolean
   onToggleOutline: () => void
+  showShareButton?: boolean
 }) {
   const isMobile = useIsMobile()
   const navigate = useNavigate()
@@ -590,7 +624,7 @@ function LoopHeader({
     if (distilling) return
     setDistilling(true)
     try {
-      const child = await distillLoop(meta.id)
+      const child = await ws.distillLoop(meta.id)
       if (child) navigate(`/loop/${child.id}`)
     } finally {
       setDistilling(false)
@@ -692,6 +726,7 @@ function LoopHeader({
           <FlaskConical size={11} />
           {distilling ? "Distilling…" : "Distill"}
         </button>
+        {showShareButton !== false && (
         <button
           onClick={onShareWork}
           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border ${meta.shareEnabled ? "bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100" : "bg-white text-gray-700 border-gray-300 hover:bg-gray-100"}`}
@@ -700,6 +735,7 @@ function LoopHeader({
           <Globe size={11} />
           Share Artifact
         </button>
+        )}
         <DriveToggle meta={meta} />
         <ShareToggle meta={meta} />
       </div>
@@ -787,7 +823,7 @@ function LoopHeader({
  */
 function ShareToggle({ meta }: { meta: LoopMeta }) {
   const ws = useWorkspace()
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useClipboard()
   const [busy, setBusy] = useState(false)
   const isOwner = ws.currentUser?.id === meta.createdBy
   const isPublic = meta.public === true
@@ -803,14 +839,6 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
     } finally {
       setBusy(false)
     }
-  }
-
-  const onCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(shareUrl)
-      setCopied(true)
-      setTimeout(() => setCopied(false), 1500)
-    } catch {}
   }
 
   if (!isOwner) {
@@ -836,7 +864,7 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
       {isPublic && (
         <button
           type="button"
-          onClick={onCopy}
+          onClick={() => copy(shareUrl)}
           title={shareUrl}
           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-gray-600 hover:bg-gray-100"
         >
@@ -979,6 +1007,71 @@ function RightPanel({
   onEditorSelection?: (sel: { from: number; to: number } | null) => void
 }) {
   const isMobile = useIsMobile()
+  const [mobilePct, setMobilePct] = useState(() => {
+    const saved = localStorage.getItem("loopat:mobilePanelPct")
+    return saved ? Math.max(20, Math.min(95, parseInt(saved) || 55)) : 55
+  })
+  const dragRef = useRef<{ startY: number; startPct: number } | null>(null)
+
+  const persistPct = (pct: number) => {
+    localStorage.setItem("loopat:mobilePanelPct", String(pct))
+  }
+
+  // shared drag logic
+  const startDrag = (clientY: number) => {
+    dragRef.current = { startY: clientY, startPct: mobilePct }
+    if (isFullscreen) {
+      const pct = Math.round((clientY / window.innerHeight) * 100)
+      const clamped = Math.max(20, Math.min(95, pct))
+      setMobilePct(clamped)
+      persistPct(clamped)
+      onToggleFullscreen?.()
+    }
+  }
+
+  const moveDrag = (clientY: number) => {
+    if (!dragRef.current) return
+    const dy = clientY - dragRef.current.startY
+    const dpct = Math.round((dy / window.innerHeight) * 100)
+    const pct = Math.max(20, Math.min(95, dragRef.current.startPct + dpct))
+    setMobilePct(pct)
+    persistPct(pct)
+  }
+
+  const endDrag = () => {
+    dragRef.current = null
+  }
+
+  // touch handlers (mobile)
+  const onMobileTouchStart = (e: React.TouchEvent) => {
+    e.preventDefault()
+    e.stopPropagation()
+    startDrag(e.touches[0].clientY)
+  }
+  const onMobileTouchMove = (e: React.TouchEvent) => {
+    e.preventDefault()
+    moveDrag(e.touches[0].clientY)
+  }
+  const onMobileTouchEnd = (e: React.TouchEvent) => {
+    e.preventDefault()
+    endDrag()
+  }
+
+  // pointer handlers (mouse on desktop)
+  const onMobilePointerDown = (e: React.PointerEvent) => {
+    if (e.pointerType === "touch") return // let touch handlers handle it
+    e.preventDefault()
+    ;(e.target as HTMLElement).setPointerCapture(e.pointerId)
+    startDrag(e.clientY)
+  }
+  const onMobilePointerMove = (e: React.PointerEvent) => {
+    if (e.pointerType === "touch" || !dragRef.current) return
+    moveDrag(e.clientY)
+  }
+  const onMobilePointerUp = (e: React.PointerEvent) => {
+    if (e.pointerType === "touch") return
+    endDrag()
+  }
 
   const header = (
     <header className="px-3 h-8 shrink-0 border-b border-gray-200 flex items-center gap-1 text-[11px] text-gray-500">
@@ -1023,10 +1116,24 @@ function RightPanel({
 
       <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading...</div>}>
         {mode === "editor" && <Editor loopId={loopId} path={pickedFile} onSelectionChange={onEditorSelection} />}
-        {mode === "terminal" && (
-          <div className="flex-1 min-h-0 bg-[#1a1c20] overflow-auto">
-            <Terminal loopId={loopId} currentUserId={currentUserId} />
-          </div>
+        {mode === "terminal" && (() => {
+          const driver = meta.driver ?? meta.createdBy
+          const canWrite = driver === currentUserId
+          return (
+            <div className="flex-1 min-h-0 flex flex-col bg-[#1a1c20]">
+              {!canWrite && (
+                <div className="px-3 py-1.5 text-[11px] text-amber-300/90 bg-amber-950/40 border-b border-amber-800/40 shrink-0">
+                  view-only — driver is <span className="font-medium">{driver}</span>. Click "Drive" to take over.
+                </div>
+              )}
+              <div className="flex-1 min-h-0 overflow-hidden">
+                <Terminal loopId={loopId} currentUserId={currentUserId} canWrite={canWrite} />
+              </div>
+            </div>
+          )
+        })()}
+        {mode === "git" && (
+          <GitDiffSidebar loopId={loopId} onClose={onClose} onPickFile={onPickFile} />
         )}
       </Suspense>
     </aside>
@@ -1034,9 +1141,26 @@ function RightPanel({
 
   if (isMobile) {
     return (
-      <div className="fixed inset-0 z-40">
-        {panel}
-      </div>
+      <div
+        className="fixed inset-x-0 top-0 z-40 bg-white rounded-b-xl shadow-xl pointer-events-auto overflow-hidden"
+        style={{ height: isFullscreen ? "100vh" : `${mobilePct}vh` }}
+      >
+          <div className="absolute inset-0 bottom-7 overflow-y-auto flex flex-col">
+            {panel}
+          </div>
+          <div
+            className="absolute inset-x-0 bottom-0 h-7 z-10 flex items-center justify-center cursor-row-resize active:bg-gray-50 rounded-b-xl"
+            style={{ touchAction: "none" }}
+            onTouchStart={onMobileTouchStart}
+            onTouchMove={onMobileTouchMove}
+            onTouchEnd={onMobileTouchEnd}
+            onPointerDown={onMobilePointerDown}
+            onPointerMove={onMobilePointerMove}
+            onPointerUp={onMobilePointerUp}
+          >
+            <div className="w-8 h-1 rounded-full bg-gray-300" />
+          </div>
+        </div>
     )
   }
 
