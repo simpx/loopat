@@ -1183,6 +1183,12 @@ app.get("/api/settings/token-usage/loops", requireAuth, async (c) => {
   return c.json(loops)
 })
 
+app.get("/api/settings/token-usage/members", requireAdmin, async (c) => {
+  const { recomputeMemberAggregate } = await import("./token-member-aggregate")
+  const aggregate = await recomputeMemberAggregate()
+  return c.json({ members: aggregate.members, computedAt: aggregate.computedAt })
+})
+
 // ── token usage recompute helpers ──
 
 import { readFile, writeFile, appendFile, mkdir } from "node:fs/promises"

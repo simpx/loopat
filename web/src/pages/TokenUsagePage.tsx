@@ -502,7 +502,6 @@ const VIEWS: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
 ]
 
 export function TokenUsagePage() {
-  const navigate = useNavigate()
   const [view, setView] = useState<ViewMode>("models")
   const [timeRange, setTimeRange] = useState<TimeRange>("30d")
   const [dailyUsage, setDailyUsage] = useState<DailyUsage>({})
