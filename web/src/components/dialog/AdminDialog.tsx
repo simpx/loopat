@@ -115,6 +115,11 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
 
   useEffect(() => { reload() }, [reload])
 
+  const sorted = [...users].sort((a, b) => {
+    if (a.status !== b.status) return a.status === "pending" ? -1 : 1
+    return b.createdAt.localeCompare(a.createdAt)
+  })
+
   const adminCount = users.filter((u) => u.role === "admin").length
 
   async function activate(id: string) {
@@ -167,7 +172,7 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
             </tr>
           </thead>
           <tbody>
-            {users.map((u) => {
+            {sorted.map((u) => {
               const isMe = u.id === currentUserId
               const lastAdmin = u.role === "admin" && adminCount <= 1
               const busy = busyId === u.id
