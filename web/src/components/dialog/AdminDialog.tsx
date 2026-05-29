@@ -3,9 +3,16 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
-import { Plus, Trash2, Check } from "lucide-react"
+import { Plus, Trash2, Check, AlertCircle } from "lucide-react"
 
 const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors disabled:bg-gray-50 disabled:text-gray-400"
+
+// OpenAI-compat endpoints (e.g. DashScope /compatible-mode/v1) speak the
+// OpenAI Chat Completions shape, not Anthropic's Messages API — they will
+// fail both the connection test and at runtime. Block client-side before
+// any fetch fires.
+const OPENAI_COMPAT_URL_RE = /\/compatible-mode\/v\d+/
+const OPENAI_COMPAT_WARN = "URL 看起来是 OpenAI 兼容端点，loopat 只支持 Anthropic Messages API"
 import {
   listAdminUsers,
   activateAdminUser,
@@ -398,6 +405,7 @@ export function WorkspacePanel() {
   const renameProvider = (oldName: string) => {
     const newName = provRenameValue.trim()
     if (!newName || newName === oldName || newName === "default") { setEditingProvName(null); return }
+    let warnReEnterKey = false
     setDraft((d) => {
       if (!d || !d.providers[oldName]) return d
       if (d.providers[newName]) return d
@@ -408,8 +416,17 @@ export function WorkspacePanel() {
       } else if (d.default.startsWith(`${oldName}/`)) {
         newDefault = newName + d.default.slice(oldName.length)
       }
-      return { ...d, default: newDefault, providers: { ...rest, [newName]: prov } }
+      // Workspace API keys are stored server-side and never exposed to the
+      // client — so we can't carry the existing ${VAR} ref forward through
+      // a rename. Drop the "stored" indicator and force the user to re-enter
+      // the key under the new name before saving.
+      if (prov.hasKey && !prov.keyDirty) warnReEnterKey = true
+      const renamed = { ...prov, hasKey: false }
+      return { ...d, default: newDefault, providers: { ...rest, [newName]: renamed } }
     })
+    if (warnReEnterKey) {
+      setErr(`已重命名 "${oldName}" → "${newName}"。Workspace API key 不能跨重命名转移，请在保存前重新填 "${newName}" 的 API Key。`)
+    }
     setEditingProvName(null)
   }
 
@@ -430,6 +447,13 @@ export function WorkspacePanel() {
 
   const save = async () => {
     if (!draft) return
+    // Client-side guard: refuse to save OpenAI-compat URLs.
+    for (const [name, p] of Object.entries(draft.providers)) {
+      if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
+        setErr(`${name}: ${OPENAI_COMPAT_WARN}`)
+        return
+      }
+    }
     setSaving(true); setErr(null)
     try {
       const out: Record<string, any> = {}
@@ -474,6 +498,15 @@ export function WorkspacePanel() {
 
   return (
     <div className="flex flex-col gap-3">
+      <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2">
+        <AlertCircle size={16} className="text-amber-700 mt-0.5 shrink-0" />
+        <div className="text-[13px] text-amber-900 flex-1">
+          <div className="font-medium">只支持 Anthropic 协议</div>
+          <div className="text-[12px] text-amber-800/90 mt-0.5">
+            请求按 Messages API 发出（POST <code className="font-mono">/v1/messages</code>，带 <code className="font-mono">x-api-key</code> + <code className="font-mono">anthropic-version</code> 头）。OpenAI 兼容端点（如百炼 <code className="font-mono">/compatible-mode/v1</code>）连接测试和 runtime 都会失败。
+          </div>
+        </div>
+      </div>
       {names.map((name) => {
         const p = draft.providers[name]
         const isAddingModel = addingModel[name] ?? false
@@ -534,6 +567,12 @@ export function WorkspacePanel() {
                     placeholder="https://api.example.com"
                     className={inputClass}
                   />
+                  {OPENAI_COMPAT_URL_RE.test(p.baseUrl) && (
+                    <div className="mt-1 text-[11px] text-amber-700 flex items-start gap-1">
+                      <AlertCircle size={11} className="mt-0.5 shrink-0" />
+                      <span>{OPENAI_COMPAT_WARN}</span>
+                    </div>
+                  )}
                 </Labeled>
                 <Labeled label="Max context tokens">
                   <input
@@ -656,6 +695,15 @@ export function WorkspacePanel() {
                         onClick={async () => {
                           const newKey = p.apiKey.trim()
                           const tk = `${name}::${m.id}`
+                          if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
+                            setTestingModel((t) => ({ ...t, [tk]: "error" }))
+                            setTestError((t) => ({ ...t, [tk]: OPENAI_COMPAT_WARN }))
+                            setTimeout(() => {
+                              setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
+                              setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
+                            }, 4000)
+                            return
+                          }
                           if (!newKey && !p.hasKey) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
                             setTestError((t) => ({ ...t, [tk]: "enter an API key first" }))

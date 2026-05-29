@@ -103,6 +103,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
     const snapshot = pendingImages;
     if (snapshot.length === 0) return [];
     setPendingImages([]);
+    for (const p of snapshot) URL.revokeObjectURL(p.previewUrl);
     // Strip preview-only fields before sending.
     return snapshot.map((p) => ({
       mediaType: p.mediaType,
