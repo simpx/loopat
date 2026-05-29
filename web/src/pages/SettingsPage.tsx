@@ -36,6 +36,7 @@ import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel } from ".
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
 import { PresetsPanel } from "../components/settings/PresetsPanel"
+import { AdminUsagePanel } from "../components/settings/AdminUsagePanel"
 import { getAdminPresets, type ProviderPreset } from "../api"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
@@ -57,7 +58,7 @@ function providerEnvVarName(providerName: string): string {
   return `${sanitized || "PROVIDER"}_API_KEY`
 }
 
-type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "accounts" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-presets"
+type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "accounts" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-presets" | "admin-usage"
 
 const TABS: { id: TabId; label: string; gated: boolean; description: string; icon: typeof User }[] = [
   { id: "personal-repo", label: "Personal Repo",          gated: false, description: "Your private repo carrying credentials + dotfiles.", icon: User },
@@ -72,6 +73,7 @@ const TABS: { id: TabId; label: string; gated: boolean; description: string; ico
   { id: "admin-workspace",label: "Workspace AI Providers", gated: false, description: "Shared workspace provider configuration.", icon: Globe },
   { id: "admin-serve",    label: "Share Artifact Serve",   gated: false, description: "Public share domain and HTTPS settings.",   icon: Share2 },
   { id: "admin-presets",  label: "Presets",                gated: false, description: "Manage preset defaults — AI providers and Mise tool suggestions.", icon: Bookmark },
+  { id: "admin-usage",    label: "Usage Overview",          gated: false, description: "Token consumption and focus areas by member.",   icon: BarChart3 },
 ]
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -338,6 +340,9 @@ export function SettingsPage() {
                   )}
                   {active === "admin-presets" && (
                     <PresetsPanel />
+                  )}
+                  {active === "admin-usage" && (
+                    <AdminUsagePanel />
                   )}
                 </div>
                 </div>

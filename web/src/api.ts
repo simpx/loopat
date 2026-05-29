@@ -1251,6 +1251,7 @@ export type MemberTokenUsage = {
     tags: string[]
     tokens: { input: number; output: number; cacheRead: number; cacheCreation: number }
     messageCount: number
+    lastModified: number
   }>
 }
 

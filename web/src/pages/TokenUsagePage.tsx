@@ -1,9 +1,9 @@
-import { useState, useEffect, useMemo, Fragment } from "react"
+import { useState, useEffect, useMemo } from "react"
 import { useNavigate } from "react-router-dom"
-import { BarChart3, Hash, MessageSquare, Users, ArrowUpDown, ArrowUp, ArrowDown, ChevronDown, ChevronRight } from "lucide-react"
-import { getDailyTokenUsage, getLoopTokenUsage, getMemberTokenUsage, type DailyUsage, type LoopTokenUsage, type MemberTokenUsage } from "@/api"
+import { BarChart3, Hash, MessageSquare, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react"
+import { getDailyTokenUsage, getLoopTokenUsage, type DailyUsage, type LoopTokenUsage } from "@/api"
 
-type ViewMode = "models" | "daily" | "loops" | "members"
+type ViewMode = "models" | "daily" | "loops"
 type TimeRange = "today" | "7d" | "30d" | "all"
 type SortDir = "asc" | "desc" | null
 
@@ -486,221 +486,6 @@ function LoopsView({ loopUsage, timeRange }: { loopUsage: LoopTokenUsage[]; time
   )
 }
 
-// ── Members view ──
-
-function MembersView({ memberUsage }: { memberUsage: MemberTokenUsage[] }) {
-  const [sortField, setSortField] = useState<string | null>("totalTokens")
-  const [sortDir, setSortDir] = useState<SortDir>("desc")
-  const [expanded, setExpanded] = useState<Set<string>>(new Set())
-  const [selectedTag, setSelectedTag] = useState<string | null>(null)
-
-  const filteredMembers = useMemo(() => {
-    if (!selectedTag) return memberUsage
-    return memberUsage.filter(m => m.tags[selectedTag] > 0)
-  }, [memberUsage, selectedTag])
-
-  const sortedMembers = useMemo(() => {
-    const sorted = [...filteredMembers]
-    if (sortField && sortDir) {
-      sorted.sort((a: any, b: any) => {
-        const va = sortField === "userId" ? a.userId : a[sortField] ?? 0
-        const vb = sortField === "userId" ? b.userId : b[sortField] ?? 0
-        if (typeof va === "string" && typeof vb === "string") return sortDir === "desc" ? vb.localeCompare(va) : va.localeCompare(vb)
-        return sortDir === "desc" ? (vb as number) - (va as number) : (va as number) - (vb as number)
-      })
-    }
-    return sorted
-  }, [filteredMembers, sortField, sortDir])
-
-  const handleSort = (f: string) => {
-    if (sortField === f) {
-      const next = nextSortDir(sortDir)
-      if (!next) { setSortField(null); setSortDir(null) }
-      else setSortDir(next)
-    } else {
-      setSortField(f)
-      setSortDir("desc")
-    }
-  }
-
-  const toggleExpand = (userId: string) => {
-    setExpanded(prev => {
-      const next = new Set(prev)
-      if (next.has(userId)) next.delete(userId)
-      else next.add(userId)
-      return next
-    })
-  }
-
-  const grandTotal = memberUsage.reduce((s, m) => s + m.totalTokens, 0)
-  const maxTotal = Math.max(...memberUsage.map(m => m.totalTokens), 1)
-
-  const allTags = useMemo(() => {
-    const tagMap: Record<string, number> = {}
-    for (const m of memberUsage) {
-      for (const [tag, count] of Object.entries(m.tags)) {
-        tagMap[tag] = (tagMap[tag] ?? 0) + count
-      }
-    }
-    return Object.entries(tagMap).sort((a, b) => b[1] - a[1]).slice(0, 15)
-  }, [memberUsage])
-
-  const topMembers = sortedMembers.slice(0, 10)
-  const chartData = topMembers.map(m => ({ label: m.userId, input: m.inputTokens, output: m.outputTokens }))
-
-  return (
-    <div>
-      {/* Summary cards */}
-      <div className="grid grid-cols-4 gap-3 mb-6">
-        <div className="bg-white border border-gray-200 rounded-lg p-4">
-          <div className="text-[11px] text-gray-500 mb-1">Total Tokens</div>
-          <div className="text-xl font-semibold text-gray-900">{formatTokens(grandTotal)}</div>
-        </div>
-        <div className="bg-white border border-gray-200 rounded-lg p-4">
-          <div className="text-[11px] text-gray-500 mb-1">Members</div>
-          <div className="text-xl font-semibold text-gray-900">{memberUsage.length}</div>
-        </div>
-        <div className="bg-white border border-gray-200 rounded-lg p-4">
-          <div className="text-[11px] text-gray-500 mb-1">Total Loops</div>
-          <div className="text-xl font-semibold text-gray-900">{memberUsage.reduce((s, m) => s + m.loopCount, 0)}</div>
-        </div>
-        <div className="bg-white border border-gray-200 rounded-lg p-4">
-          <div className="text-[11px] text-gray-500 mb-1">Tags</div>
-          <div className="text-xl font-semibold text-gray-900">{allTags.length}</div>
-        </div>
-      </div>
-
-      {/* Bar chart */}
-      {topMembers.length > 0 && (
-        <div className="bg-white border border-gray-200 rounded-lg p-4 mb-4">
-          <div className="flex items-center gap-4 mb-3">
-            <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Top Members</span>
-            <span className="flex items-center gap-1 text-[10px] text-gray-500"><span className="w-2.5 h-2.5 rounded-sm bg-blue-500 opacity-70" /> Input</span>
-            <span className="flex items-center gap-1 text-[10px] text-gray-500"><span className="w-2.5 h-2.5 rounded-sm bg-green-500 opacity-70" /> Output</span>
-          </div>
-          <div className="overflow-x-auto">
-            <HBarChart data={chartData} maxVal={maxTotal} />
-          </div>
-        </div>
-      )}
-
-      {/* Tag chips */}
-      {allTags.length > 0 && (
-        <div className="bg-white border border-gray-200 rounded-lg p-4 mb-4">
-          <div className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider mb-2">Tags</div>
-          <div className="flex flex-wrap gap-1.5">
-            {selectedTag && (
-              <button
-                onClick={() => setSelectedTag(null)}
-                className="px-2 py-0.5 rounded text-[11px] font-medium bg-gray-200 text-gray-700 hover:bg-gray-300 transition-colors"
-              >
-                Clear
-              </button>
-            )}
-            {allTags.map(([tag, count]) => (
-              <button
-                key={tag}
-                onClick={() => setSelectedTag(selectedTag === tag ? null : tag)}
-                className={`px-2 py-0.5 rounded text-[11px] font-medium transition-colors ${
-                  selectedTag === tag
-                    ? "bg-blue-100 text-blue-700 border border-blue-300"
-                    : "bg-gray-100 text-gray-600 hover:bg-gray-200"
-                }`}
-              >
-                {tag} <span className="text-[10px] opacity-60">({count})</span>
-              </button>
-            ))}
-          </div>
-        </div>
-      )}
-
-      {/* Members table */}
-      <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
-        <table className="w-full">
-          <thead>
-            <tr className="border-b border-gray-200 bg-gray-50/50">
-              <th className="w-6" />
-              <SortableTh label="Member" field="userId" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-left" />
-              <SortableTh label="Total" field="totalTokens" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
-              <SortableTh label="Loops" field="loopCount" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
-              <th className="text-right px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">%</th>
-              <th className="px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider text-left">Top Tags</th>
-            </tr>
-          </thead>
-          <tbody>
-            {sortedMembers.map(m => {
-              const isExpanded = expanded.has(m.userId)
-              const topTags = Object.entries(m.tags).sort((a, b) => b[1] - a[1]).slice(0, 3)
-              return (
-                <Fragment key={m.userId}>
-                  <tr
-                    className="border-b border-gray-100 hover:bg-gray-50/50 transition-colors cursor-pointer"
-                    onClick={() => toggleExpand(m.userId)}
-                  >
-                    <td className="pl-3 py-2.5 text-gray-400">
-                      {isExpanded ? <ChevronDown className="h-3.5 w-3.5" /> : <ChevronRight className="h-3.5 w-3.5" />}
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <span className="text-[12px] text-gray-800 font-medium">{m.userId}</span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right text-[12px] text-gray-900 font-medium tabular-nums">{formatTokens(m.totalTokens)}</td>
-                    <td className="px-4 py-2.5 text-right text-[12px] text-gray-600 tabular-nums">{m.loopCount}</td>
-                    <td className="px-4 py-2.5 text-right text-[11px] text-gray-400 tabular-nums">
-                      {grandTotal > 0 ? ((m.totalTokens / grandTotal) * 100).toFixed(1) : 0}%
-                    </td>
-                    <td className="px-4 py-2.5">
-                      <div className="flex gap-1">
-                        {topTags.map(([tag]) => (
-                          <span key={tag} className="px-1.5 py-0.5 rounded bg-gray-100 text-[10px] text-gray-600">{tag}</span>
-                        ))}
-                      </div>
-                    </td>
-                  </tr>
-                  {isExpanded && m.loops.length > 0 && (
-                    <tr className="bg-gray-50/30">
-                      <td colSpan={6} className="px-8 py-3">
-                        <div className="space-y-1.5">
-                          {m.loops
-                            .sort((a, b) => (b.tokens.input + b.tokens.output) - (a.tokens.input + a.tokens.output))
-                            .slice(0, 20)
-                            .map(loop => {
-                              const loopTotal = loop.tokens.input + loop.tokens.output + loop.tokens.cacheRead + loop.tokens.cacheCreation
-                              return (
-                                <div key={loop.loopId} className="flex items-center gap-3 text-[11px]">
-                                  <span className="text-gray-700 truncate max-w-[280px]">{loop.title}</span>
-                                  <span className="text-gray-400 tabular-nums">{formatTokens(loopTotal)}</span>
-                                  {loop.tags.length > 0 && (
-                                    <div className="flex gap-1">
-                                      {loop.tags.slice(0, 3).map(t => (
-                                        <span key={t} className="px-1 py-0 rounded bg-gray-100 text-[9px] text-gray-500">{t}</span>
-                                      ))}
-                                    </div>
-                                  )}
-                                </div>
-                              )
-                            })}
-                          {m.loops.length > 20 && (
-                            <div className="text-[10px] text-gray-400 italic">…and {m.loops.length - 20} more loops</div>
-                          )}
-                        </div>
-                      </td>
-                    </tr>
-                  )}
-                </Fragment>
-              )
-            })}
-            {sortedMembers.length === 0 && (
-              <tr>
-                <td colSpan={6} className="px-4 py-8 text-center text-[12px] text-gray-400 italic">No member usage data</td>
-              </tr>
-            )}
-          </tbody>
-        </table>
-      </div>
-    </div>
-  )
-}
-
 // ── Page ──
 
 const TIME_RANGES: { id: TimeRange; label: string }[] = [
@@ -714,16 +499,13 @@ const VIEWS: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
   { id: "models", label: "By Model", icon: <Hash className="h-3.5 w-3.5" /> },
   { id: "daily", label: "Daily", icon: <BarChart3 className="h-3.5 w-3.5" /> },
   { id: "loops", label: "By Loop", icon: <MessageSquare className="h-3.5 w-3.5" /> },
-  { id: "members", label: "By Member", icon: <Users className="h-3.5 w-3.5" /> },
 ]
 
 export function TokenUsagePage() {
-  const navigate = useNavigate()
   const [view, setView] = useState<ViewMode>("models")
   const [timeRange, setTimeRange] = useState<TimeRange>("30d")
   const [dailyUsage, setDailyUsage] = useState<DailyUsage>({})
   const [loopUsage, setLoopUsage] = useState<LoopTokenUsage[]>([])
-  const [memberUsage, setMemberUsage] = useState<MemberTokenUsage[]>([])
   const [loading, setLoading] = useState(true)
 
   useEffect(() => {
@@ -731,7 +513,6 @@ export function TokenUsagePage() {
     Promise.all([
       getDailyTokenUsage().then(setDailyUsage),
       getLoopTokenUsage().then(setLoopUsage),
-      getMemberTokenUsage().then(r => setMemberUsage(r.members)),
     ]).finally(() => setLoading(false))
   }, [])
 
@@ -785,7 +566,6 @@ export function TokenUsagePage() {
         {view === "models" && <ModelsView dailyUsage={dailyUsage} timeRange={timeRange} />}
         {view === "daily" && <DailyView dailyUsage={dailyUsage} timeRange={timeRange} />}
         {view === "loops" && <LoopsView loopUsage={loopUsage} timeRange={timeRange} />}
-        {view === "members" && <MembersView memberUsage={memberUsage} />}
     </div>
   )
 }
