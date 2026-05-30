@@ -53,7 +53,7 @@ const inputClassSm = "w-full px-2 py-1 border border-gray-300 rounded text-[11px
 // fail both the connection test and at runtime. Block client-side before
 // any fetch fires.
 const OPENAI_COMPAT_URL_RE = /\/compatible-mode\/v\d+/
-const OPENAI_COMPAT_WARN = "URL 看起来是 OpenAI 兼容端点，loopat 只支持 Anthropic Messages API"
+const OPENAI_COMPAT_WARN = "URL 看起来是 OpenAI 兼容端点,loopat 只支持 Anthropic Messages API"
 
 /** Mirror of server `providerEnvVarName` — keep the two in sync.
  *  "Anthropic" → "ANTHROPIC_API_KEY"; "DeepSeek" → "DEEPSEEK_API_KEY". */
@@ -372,6 +372,7 @@ type ProvidersDraft = {
     enabled: boolean
     apiKeyNewValue: string
     apiKeyStored: boolean
+    bearerAuth: boolean
     /** On-disk `${VAR}` template ref preserved verbatim so renames don't lose
      *  the link to the vault env file. `undefined` for brand-new providers. */
     apiKeyRef?: string
@@ -428,6 +429,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
           enabled: p.enabled !== false,
           apiKeyNewValue: "",
           apiKeyStored: !!refInfo?.exists,
+          bearerAuth: p.authScheme === "bearer",
           apiKeyRef: p.apiKey,
         }
         order.push(name)
@@ -549,7 +551,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       if (d.providers[n]) return d
       return { ...d, providers: { ...d.providers, [n]: {
         models: [], baseUrl: "", maxContextTokens: "", enabled: true,
-        apiKeyNewValue: "", apiKeyStored: false,
+        apiKeyNewValue: "", apiKeyStored: false, bearerAuth: false,
       } } }
     })
     setProviderOrder((o) => o.includes(n) ? o : [...o, n])
@@ -598,8 +600,9 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
         ? `\${${providerEnvVarName(name)}}`
         : (p.apiKeyRef ?? `\${${providerEnvVarName(name)}}`)
       providersOut[name] = {
-        baseUrl: p.baseUrl,
+        baseUrl: p.baseUrl.trim(),
         apiKey,
+        ...(p.bearerAuth ? { authScheme: "bearer" as const } : {}),
         ...(models.length > 0 ? { models } : {}),
         ...(p.maxContextTokens ? { maxContextTokens: Number(p.maxContextTokens) } : {}),
         ...(p.enabled ? {} : { enabled: false }),
@@ -633,7 +636,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
         <div className="text-[13px] text-amber-900 flex-1">
           <div className="font-medium">只支持 Anthropic 协议</div>
           <div className="text-[12px] text-amber-800/90 mt-0.5">
-            请求按 Messages API 发出（POST <code className="font-mono">/v1/messages</code>，带 <code className="font-mono">x-api-key</code> + <code className="font-mono">anthropic-version</code> 头）。OpenAI 兼容端点（如百炼 <code className="font-mono">/compatible-mode/v1</code>）连接测试和 runtime 都会失败。
+            请求按 Messages API 发出(POST <code className="font-mono">/v1/messages</code>,带 <code className="font-mono">x-api-key</code> + <code className="font-mono">anthropic-version</code> 头)。OpenAI 兼容端点(如百炼 <code className="font-mono">/compatible-mode/v1</code>)连接测试和 runtime 都会失败。
           </div>
         </div>
       </div>
@@ -726,7 +729,21 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                     onChange={(e) => updateProv(name, { apiKeyNewValue: e.target.value })}
                     placeholder={p.apiKeyStored ? "•••••• stored encrypted in vault" : "paste API key"}
                     className={inputClass}
+                    autoComplete="new-password"
+                    data-1p-ignore
+                    data-lpignore="true"
+                    data-form-type="other"
                   />
+                </Labeled>
+                <Labeled label="Auth header" className="sm:col-span-2">
+                  <label className="flex items-center gap-2 select-none text-[12px] text-gray-600">
+                    <Switch
+                      checked={p.bearerAuth}
+                      onCheckedChange={(v) => updateProv(name, { bearerAuth: v })}
+                      size="sm"
+                    />
+                    Send key as <code className="text-[11px]">Authorization: Bearer</code> (for Anthropic-compatible gateways)
+                  </label>
                 </Labeled>
               </div>
 
@@ -927,6 +944,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                       enabled: true,
                       apiKeyNewValue: "",
                       apiKeyStored: false,
+                      bearerAuth: false,
                     },
                   },
                 }
@@ -1310,4 +1328,3 @@ function ApiTokensSection() {
     </div>
   )
 }
-
