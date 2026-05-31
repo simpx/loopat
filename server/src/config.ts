@@ -73,6 +73,11 @@ export type ProviderConfigDisk = {
   models?: ModelEntry[]   // canonical multi-model format
   baseUrl: string
   apiKey?: string
+  /** Which HTTP auth header the resolved key is sent as. "bearer" →
+   *  Authorization: Bearer (ANTHROPIC_AUTH_TOKEN); default/omitted →
+   *  x-api-key (ANTHROPIC_API_KEY). Needed for Anthropic-compatible
+   *  gateways (e.g. bailian claude-code-proxy) that only accept Bearer. */
+  authScheme?: "bearer"
   maxContextTokens?: number
   enabled?: boolean       // provider-level toggle, default true
 }
@@ -86,6 +91,9 @@ export type ProviderConfig = {
    *  expanded against the active vault's envs/. Empty string if the
    *  referenced env doesn't exist (provider effectively disabled). */
   apiKey: string
+  /** See ProviderConfigDisk.authScheme. Selects which auth env var the
+   *  resolved apiKey is injected as at spawn time. */
+  authScheme?: "bearer"
   /**
    * Override cli's context-window detection for this model. cli has a
    * hardcoded list (DP / XV8 / coral_reef_sonnet predicates) of claude
@@ -460,9 +468,10 @@ export async function loadPersonalConfig(
       : (p.model ? [{ id: p.model, enabled: true }] : [])
     providers[name] = {
       models,
-      baseUrl: p.baseUrl,
+      baseUrl: typeof p.baseUrl === "string" ? p.baseUrl.trim() : p.baseUrl,
       apiKey,
       enabled: p.enabled !== false,
+      ...(p.authScheme === "bearer" ? { authScheme: "bearer" as const } : {}),
       ...(p.maxContextTokens ? { maxContextTokens: p.maxContextTokens } : {}),
     }
   }
@@ -606,6 +615,9 @@ export async function savePersonalDisk(
       }
       if (p.apiKey !== undefined && typeof p.apiKey !== "string" && !(typeof p.apiKey === "object" && typeof (p.apiKey as any).vault === "string")) {
         return { ok: false, error: `provider "${name}" apiKey must be a string or { vault }` }
+      }
+      if (p.authScheme !== undefined && p.authScheme !== "bearer") {
+        return { ok: false, error: `provider "${name}" authScheme must be "bearer" if set` }
       }
     }
     const defName = patch.providers.default

@@ -454,9 +454,17 @@ class LoopSession {
     // then platform-controlled vars (which can't be overridden by a stray
     // vault env file).
     const personalCfg = await loadPersonalConfig(driver, meta.config?.vault)
+    // Anthropic-compatible gateways (e.g. bailian claude-code-proxy) accept the
+    // key only as Authorization: Bearer; the default Anthropic API uses
+    // x-api-key. The SDK maps ANTHROPIC_AUTH_TOKEN→Bearer and
+    // ANTHROPIC_API_KEY→x-api-key. Set the chosen one and blank the other so an
+    // inherited value can't shadow the active scheme.
+    const authEnv: Record<string, string> = provider.authScheme === "bearer"
+      ? { ANTHROPIC_AUTH_TOKEN: provider.apiKey, ANTHROPIC_API_KEY: "" }
+      : { ANTHROPIC_API_KEY: provider.apiKey, ANTHROPIC_AUTH_TOKEN: "" }
     const extraEnv: Record<string, string> = {
       ...personalCfg.vaultEnvs,
-      ANTHROPIC_API_KEY: provider.apiKey,
+      ...authEnv,
       ANTHROPIC_BASE_URL: provider.baseUrl,
       CLAUDE_CONFIG_DIR: V_LOOP_CLAUDE(loopId),
     }
@@ -511,7 +519,7 @@ class LoopSession {
     const claudeBinary = getClaudeBinary()
     if (DEBUG) {
       const tag = loopId.slice(0, 8)
-      console.error(`[sdk:${tag}] config: provider=${providerName} model=${activeModel?.id ?? "?"} baseUrl=${provider.baseUrl} apiKey=${provider.apiKey ? `<set len=${provider.apiKey.length}>` : "<empty>"}`)
+      console.error(`[sdk:${tag}] config: provider=${providerName} model=${activeModel?.id ?? "?"} baseUrl=${provider.baseUrl} auth=${provider.authScheme === "bearer" ? "bearer" : "x-api-key"} apiKey=${provider.apiKey ? `<set len=${provider.apiKey.length}>` : "<empty>"}`)
       console.error(`[sdk:${tag}] config: continue=${shouldContinue} cwd=${V_LOOP_WORKDIR(loopId)} CLAUDE_CONFIG_DIR=${V_LOOP_CLAUDE(loopId)}`)
       console.error(`[sdk:${tag}] config: binary=${claudeBinary}`)
     }
@@ -523,7 +531,7 @@ class LoopSession {
         env: {
           ...process.env,
           CLAUDE_CONFIG_DIR: V_LOOP_CLAUDE(loopId),
-          ANTHROPIC_API_KEY: provider.apiKey,
+          ...authEnv,
           ANTHROPIC_BASE_URL: provider.baseUrl,
         },
         model: activeModel?.id ?? "",
