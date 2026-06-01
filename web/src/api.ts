@@ -1558,6 +1558,28 @@ export async function deleteAdminUser(id: string): Promise<{ ok: boolean; error?
   return { ok: true }
 }
 
+export async function resetAdminUserPassword(id: string, password: string): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch(`/api/admin/users/${encodeURIComponent(id)}/reset-password`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ password }),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `reset failed (${r.status})` }
+  return { ok: true }
+}
+
+export async function changePassword(oldPassword: string, newPassword: string): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch("/api/auth/change-password", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ oldPassword, newPassword }),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `change password failed (${r.status})` }
+  return { ok: true }
+}
+
 // ── workspace serve ──
 
 export type ServeConfig = {

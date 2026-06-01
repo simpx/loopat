@@ -18,6 +18,7 @@ import {
   activateAdminUser,
   setAdminUserRole,
   deleteAdminUser,
+  resetAdminUserPassword,
   getWorkspaceSettings,
   updateWorkspaceSettings,
   getServeConfig,
@@ -148,6 +149,15 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
     } finally { setBusyId(null) }
   }
 
+  async function resetPwd(u: AdminUser) {
+    if (!confirm(`Reset ${u.id}'s password to "123456"?`)) return
+    setBusyId(u.id); setError("")
+    try {
+      const r = await resetAdminUserPassword(u.id, "123456")
+      if (!r.ok) { setError(r.error ?? "reset failed"); return }
+    } finally { setBusyId(null) }
+  }
+
   async function remove(u: AdminUser) {
     if (!confirm(`Delete user ${u.id}? Entry in users.json will be removed; personal/${u.id}/ on disk is preserved.`)) return
     setBusyId(u.id); setError("")
@@ -212,6 +222,15 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
                       title={lastAdmin ? "cannot demote the last admin" : undefined}
                     >
                       {u.role === "admin" ? "Demote" : "Promote"}
+                    </Button>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      onClick={() => resetPwd(u)}
+                      disabled={busy}
+                      title={`Reset ${u.id}'s password to 123456`}
+                    >
+                      Reset pwd
                     </Button>
                     <button
                       type="button"

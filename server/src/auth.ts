@@ -208,6 +208,19 @@ export async function setUserRole(id: string, role: UserRole): Promise<User | nu
   return updated
 }
 
+export async function resetPassword(id: string, newPassword: string): Promise<User | null> {
+  if (!newPassword || newPassword.length < 1) throw new Error("password required")
+  const f = await readUsersFile()
+  const idx = f.users.findIndex((u) => u.id === id)
+  if (idx < 0) return null
+  const { salt, hash } = await hashPassword(newPassword)
+  const updated: User = { ...f.users[idx], salt, hash }
+  const users = f.users.slice()
+  users[idx] = updated
+  await writeUsersFile({ users })
+  return updated
+}
+
 /**
  * Remove a user from users.json. Does NOT touch personal/<id>/ on disk —
  * data is preserved for safety. Caller must guard against self-delete and
