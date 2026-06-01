@@ -23,6 +23,7 @@ import { AdminSystemPage } from "./pages/AdminSystemPage"
 import { AuthPage } from "./pages/AuthPage"
 import { FloatingDm } from "./components/FloatingDm"
 import { SetupPersonalRepoCard, isSetupPersonalRepoDismissed } from "./components/SetupPersonalRepoCard"
+import { ChangePasswordDialog } from "./components/dialog/ChangePasswordDialog"
 import { getServerWorkspace, getVersion, getBuildInfo, linkKanbanLoop, getPersonalStatus, type PersonalStatus } from "./api"
 import { useChatUnreadTitle } from "./useChatUnreadTitle"
 import { ThemeProvider, useTheme } from "./theme"
@@ -50,6 +51,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
   const [workspaceName, setWorkspaceName] = useState("loopat")
   const [menuOpen, setMenuOpen] = useState(false)
   const [aboutOpen, setAboutOpen] = useState(false)
+  const [changePwdOpen, setChangePwdOpen] = useState(false)
   const [showUpdateBanner, setShowUpdateBanner] = useState(false)
   const [newVersionCommit, setNewVersionCommit] = useState("")
   const [newVersionTime, setNewVersionTime] = useState("")
@@ -263,6 +265,16 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                   type="button"
                   onClick={() => {
                     setMenuOpen(false)
+                    setChangePwdOpen(true)
+                  }}
+                  className="w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100"
+                >
+                  Change Password
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMenuOpen(false)
                     setAboutOpen(true)
                   }}
                   className="w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100"
@@ -332,6 +344,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
         <NewLoopDialog onClose={() => ws.setNewLoopDialogOpen(false)} onCreate={handleCreate} initialTitle={ws.newLoopDialogTitle} />
       )}
       <AboutDialog open={aboutOpen} onClose={() => setAboutOpen(false)} />
+      {changePwdOpen && <ChangePasswordDialog onClose={() => setChangePwdOpen(false)} />}
       {/* Floating DM bubble — hidden on /chat where the full surface is already up. */}
       {!onChatRoute && <FloatingDm me={me} />}
     </div>

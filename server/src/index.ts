@@ -83,6 +83,7 @@ import {
   activateUser,
   setUserRole,
   deleteUser,
+  resetPassword,
 } from "./auth"
 import { getCookie } from "hono/cookie"
 
@@ -490,6 +491,24 @@ app.get("/api/auth/me", async (c) => {
   return c.json({ user: { id: user.id, role: user.role, status: user.status } })
 })
 
+app.post("/api/auth/change-password", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const oldPassword = typeof body.oldPassword === "string" ? body.oldPassword : ""
+  const newPassword = typeof body.newPassword === "string" ? body.newPassword : ""
+  if (!oldPassword || !newPassword) return c.json({ error: "old and new password required" }, 400)
+  const user = await findUser(userId)
+  if (!user) return c.json({ error: "user not found" }, 404)
+  const ok = await verifyPassword(oldPassword, user.salt, user.hash)
+  if (!ok) return c.json({ error: "wrong password" }, 403)
+  try {
+    await resetPassword(userId, newPassword)
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message ?? "change password failed" }, 400)
+  }
+})
+
 // ── admin (requireAdmin) ──
 
 app.get("/api/admin/users", requireAdmin, async (c) => {
@@ -539,6 +558,20 @@ app.delete("/api/admin/users/:id", requireAdmin, async (c) => {
     return c.json({ ok: true })
   } catch (e: any) {
     return c.json({ error: e?.message ?? "delete failed" }, 400)
+  }
+})
+
+app.post("/api/admin/users/:id/reset-password", requireAdmin, async (c) => {
+  const id = c.req.param("id") ?? ""
+  const body = await c.req.json().catch(() => ({}))
+  const password = body.password
+  if (!password || typeof password !== "string") return c.json({ error: "password required" }, 400)
+  try {
+    const updated = await resetPassword(id, password)
+    if (!updated) return c.json({ error: "not found" }, 404)
+    return c.json({ ok: true })
+  } catch (e: any) {
+    return c.json({ error: e?.message ?? "reset failed" }, 400)
   }
 })
 
