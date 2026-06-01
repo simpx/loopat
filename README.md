@@ -3,6 +3,12 @@
 > **Self-hosted AI workspace built around context management — works solo, scales to teams**
 
 <p align="center">
+  <a href="https://www.npmjs.com/package/loopat"><img src="https://img.shields.io/npm/v/loopat?logo=npm&color=cb3837" alt="npm version"></a>
+  <a href="https://github.com/simpx/loopat/pkgs/container/loopat"><img src="https://img.shields.io/badge/ghcr.io-simpx%2Floopat-2496ED?logo=docker&logoColor=white" alt="GHCR image"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-green" alt="License"></a>
+</p>
+
+<p align="center">
   <img src="docs/screenshot.png" alt="loopat — Loop view with chat, workdir, terminal, and team DM" width="100%">
 </p>
 
@@ -85,19 +91,30 @@ sessions or teammates.
 ## Quick start
 
 ```sh
+npx loopat
+```
+
+Open <http://localhost:10001>. The first run bootstraps `~/.loopat/`,
+prints a checklist, and prompts you to set your API key in
+`~/.loopat/config.json`. Restart — done.
+
+> **Needs:** [Node][node] to launch — the [Bun][bun] runtime is fetched
+> automatically, so you don't install it yourself. The terminal / chat
+> sandbox additionally needs a Linux host with [podman][podman]. Change
+> the port with `PORT=8080 npx loopat`. macOS / Windows is via Docker
+> (see below).
+
+### From source (for development)
+
+```sh
 git clone https://github.com/simpx/loopat.git
 cd loopat && bun install
 bun run dev
 ```
 
-Open <http://localhost:7787>. The first run bootstraps `~/.loopat/`,
-prints a checklist, and prompts you to set your API key in
-`~/.loopat/config.json`. Restart — done.
-
-> **Needs:** Linux + [bubblewrap][bwrap] + [mise][mise] + [bun][bun] on
-> the host. macOS / Windows is via Docker (see below). For team setups
-> with shared knowledge/notes git repos and full bootstrap details, see
-> the [installation guide](docs/install.md).
+> Needs [bun][bun] + [bubblewrap][bwrap] + [mise][mise] on the host. For
+> team setups with shared knowledge/notes git repos and full bootstrap
+> details, see the [installation guide](docs/install.md).
 
 ### Setup guides
 
@@ -113,16 +130,26 @@ Loopat splits configuration along role lines — read whichever applies:
 [bwrap]: https://github.com/containers/bubblewrap
 [mise]: https://mise.jdx.dev/
 [bun]: https://bun.sh/
+[node]: https://nodejs.org/
+[podman]: https://podman.io/
 
 ## Deployment
 
 ### Docker (recommended)
 
+Pull the prebuilt image from GHCR:
+
+```sh
+docker run -d --privileged -p 20001:10001 ghcr.io/simpx/loopat:latest
+```
+
+Or, to build from source and persist the workspace in a named volume:
+
 ```sh
 docker compose up -d
 ```
 
-Open <http://localhost:17787> (note: **17787**, not 7787 — the host
+Open <http://localhost:20001> (note: **20001**, not 10001 — the host
 port is remapped to avoid collision with a local dev server; see
 [`docker-compose.yml`](docker-compose.yml)). Workspace persists in
 the `loopat-data` volume. Needs `SYS_ADMIN` + unconfined AppArmor for
@@ -132,7 +159,7 @@ bwrap mount namespaces.
 
 ```sh
 bun run build                     # installs deps + builds frontend → web/dist/
-PORT=7787 bun run server/src/index.ts
+PORT=10001 bun run server/src/index.ts
 ```
 
 Single Hono process serves API + static SPA + websocket on one port.
@@ -148,6 +175,12 @@ Put a reverse proxy in front and proxy `/api` + `/ws` to the server.
   environment variables.
 - **[Architecture](docs/architecture.md)** — the read/write path, layered
   context model, distillation pipeline, Claude config injection paths.
+- **[Context flow](docs/context-flow.md)** — the horizontal working model: a
+  loop is a git worktree, shared context is `main`, and loops exchange it over
+  two edges — pull and promote.
+- **[Identity](docs/identity.md)** — who a loop acts as: the credential chain
+  (deploy key → git-crypt → vault), and how loopat integrates with your git
+  host so onboarding is one authorization.
 - **[.claude composition](docs/composition.md)** — how team / profile /
   personal / repo `.claude/` tiers merge into the loop runtime, and what
   you can put in each tier.

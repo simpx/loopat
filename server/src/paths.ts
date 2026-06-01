@@ -26,7 +26,29 @@ export const workspaceKnowledgeDir = () => join(workspaceContextDir(), "knowledg
 export const workspaceNotesDir = () => join(workspaceContextDir(), "notes")
 export const workspaceReposDir = () => join(workspaceContextDir(), "repos")
 export const workspaceRepoDir = (name: string) => join(workspaceReposDir(), name)
+// Local git hosting: when a context repo has no remote, loopat hosts the
+// `origin` itself as a bare repo here (docs/context-flow.md "solo").
+export const workspaceOriginsDir = () => join(LOOPAT_HOME, "origins")
+export const workspaceOriginPath = (name: string) => join(workspaceOriginsDir(), `${name}.git`)
+// External git-host provider extensions (e.g. internal "Code" platform). Drop a
+// duck-typed provider file here; loopat loads it without any core change.
+export const extensionsProvidersDir = () => join(LOOPAT_HOME, "extensions", "providers")
 export const personalDir = (user: string) => join(LOOPAT_HOME, "personal", user)
+
+// Per-user context main repos. knowledge/notes/repos are NOT workspace-shared:
+// each user's loop sees ONLY what their personal.knowledge points at (no
+// fallback to the workspace default). These are the main repos the loop's
+// context worktrees are derived from — the per-user analogue of the shared
+// workspaceKnowledgeDir()/workspaceNotesDir(). Live under context/users/<user>/
+// so they never collide with the workspace-default context/knowledge.
+export const userContextDir = (user: string) => join(workspaceContextDir(), "users", user)
+export const personalKnowledgeDir = (user: string) => join(userContextDir(user), "knowledge")
+export const personalNotesDir = (user: string) => join(userContextDir(user), "notes")
+export const personalReposDir = (user: string) => join(userContextDir(user), "repos")
+export const personalRepoDir = (user: string, name: string) => join(personalReposDir(user), name)
+// The per-user knowledge repo's .loopat root (holds its config.json = notes +
+// repo roster). Workspace-default equivalent is workspaceLoopatRoot().
+export const personalKnowledgeLoopatRoot = (user: string) => join(personalKnowledgeDir(user), ".loopat")
 
 export const loopDir = (id: string) => join(loopsDir(), id)
 export const loopWorkdir = (id: string) => join(loopDir(id), "workdir")
@@ -38,6 +60,12 @@ export const loopContextPersonal = (id: string) => join(loopContextDir(id), "per
 export const loopContextRepos = (id: string) => join(loopContextDir(id), "repos")
 export const loopContextChatDir = (id: string) => join(loopContextDir(id), "chat")
 export const loopMetaPath = (id: string) => join(loopDir(id), "meta.json")
+
+// UI loop checkouts — a per-user worktree for editing team context (notes) from
+// outside any AI loop (a "no-AI UI loop", see docs/context-flow.md). Disposable:
+// opened from origin/main, synced back ff-only.
+export const uiDir = (user: string) => join(LOOPAT_HOME, "ui", user)
+export const uiNotesDir = (user: string) => join(uiDir(user), "notes")
 export const loopHistoryPath = (id: string) => join(loopDir(id), "messages.jsonl")
 export const loopChatHistoryPath = (id: string) => join(loopDir(id), "chat_history.jsonl")
 

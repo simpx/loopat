@@ -6,8 +6,7 @@
  * See docs/composition.md for the model.
  */
 import { useEffect, useRef, useState, type FormEvent } from "react"
-import { getDefaultProfiles, getLoopStats, listProfiles, listRepos, listVaults, type LoopStats, type ProfileEntry, type RepoEntry } from "../../api"
-import { RepoSelect } from "./RepoSelect"
+import { getDefaultProfiles, getLoopStats, listProfiles, getContextRepos, listVaults, type LoopStats, type ProfileEntry, type ContextRepoSpec } from "../../api"
 
 export function NewLoopDialog({
   onClose,
@@ -23,7 +22,7 @@ export function NewLoopDialog({
   const [selectedProfiles, setSelectedProfiles] = useState<Set<string>>(new Set())
   const [defaultProfileNames, setDefaultProfileNames] = useState<string[]>([])
   const [vault, setVault] = useState("default")
-  const [repos, setRepos] = useState<RepoEntry[]>([])
+  const [repos, setRepos] = useState<ContextRepoSpec[]>([])
   const [profiles, setProfiles] = useState<ProfileEntry[]>([])
   const [vaults, setVaults] = useState<string[]>([])
   const [stats, setStats] = useState<LoopStats | null>(null)
@@ -32,11 +31,7 @@ export function NewLoopDialog({
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    listRepos().then((rs) => {
-      setRepos(rs)
-      const lastRepo = localStorage.getItem("loopat:newLoop:lastRepo")
-      if (lastRepo && rs.some((r) => r.name === lastRepo)) setRepo(lastRepo)
-    })
+    getContextRepos().then((r) => setRepos(r.repos))
     Promise.all([listProfiles(), getDefaultProfiles()]).then(([allProfiles, defaults]) => {
       setProfiles(allProfiles)
       setDefaultProfileNames(defaults)
@@ -130,10 +125,22 @@ export function NewLoopDialog({
         <div className="text-base font-semibold text-gray-900 mb-4">New loop</div>
         <form onSubmit={submit} className="flex flex-col gap-4">
           <DialogField label="Repo" hint="Sets the workdir. Optional — leave (none) for an empty workdir.">
-            <RepoSelect value={repo} onChange={setRepo} repos={repos} />
+            <select
+              value={repo}
+              onChange={(e) => setRepo(e.target.value)}
+              className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500 bg-white"
+            >
+              <option value="">(none — empty workdir)</option>
+              {repos.map((r) => (
+                <option key={r.name} value={r.name}>
+                  {r.name}
+                  {r.git ? ` · ${r.git}` : ""}
+                </option>
+              ))}
+            </select>
             {repos.length === 0 && (
               <div className="text-[11px] text-gray-400 mt-1">
-                No repos registered. Run `git clone` into context/repos/&lt;name&gt;/.
+                No repos in the roster. Add them on the Context → Repos page.
               </div>
             )}
           </DialogField>
