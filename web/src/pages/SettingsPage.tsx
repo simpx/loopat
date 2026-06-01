@@ -1245,6 +1245,36 @@ function ApiTokensSection() {
           Requests run under your identity with your configured providers and API keys.
         </p>
       </div>
+
+      {/* A2A (研小喵) usage */}
+      <div className="rounded-lg border border-gray-100 bg-gray-50 px-4 py-3 space-y-1.5">
+        <p className="text-[11px] text-gray-700 font-medium">接入研小喵 / A2A（Agent-to-Agent）</p>
+        <p className="text-[11px] text-gray-500 leading-relaxed">
+          loopat 内置 A2A server，可作为子 Agent 接入研小喵（meow-agent-server）。研小喵通过标准 A2A 协议（JSON-RPC + SSE）调度 loopat 跑 turn。
+        </p>
+        <ul className="text-[11px] text-gray-500 leading-relaxed list-disc pl-4 space-y-1">
+          <li>
+            Agent Card：<code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">GET /.well-known/agent.json</code>
+          </li>
+          <li>
+            调用入口：<code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">POST /a2a</code>{" "}
+            （JSON-RPC，支持 <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">message/send</code> 与流式 <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">message/stream</code>）
+          </li>
+          <li>
+            把本页创建的某个 token 作为「服务账号」凭据：写入{" "}
+            <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">$LOOPAT_HOME/a2a.json</code>{" "}
+            （<code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">{"{ \"token\": \"la_...\", \"publicUrl\": \"http://<host>:7787\" }"}</code>）
+            或环境变量 <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">LOOPAT_A2A_TOKEN</code>。研小喵的请求会以该 token 的身份、用其 providers/keys 运行。
+          </li>
+          <li>
+            把 Agent Card 地址（<code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">&lt;publicUrl&gt;/a2a</code>，即 agent.json 的{" "}
+            <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">url</code> 字段）提供给研小喵管理员注册即可。
+          </li>
+        </ul>
+        <p className="text-[11px] text-gray-400 leading-relaxed">
+          说明：A2A 调用走「服务账号」token，不是每个外部调用方各自带 token；turn 以 bypassPermissions 运行。
+        </p>
+      </div>
     </div>
   )
 }
