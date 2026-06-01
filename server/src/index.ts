@@ -4,7 +4,7 @@ import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
 import { execSync, execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, isPersonalFresh, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, continueMergePersonal, forcePushPersonalToRemote, resetPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote } from "./loops"
+import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, providerTokenHelp, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, continueMergePersonal, forcePushPersonalToRemote, resetPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, promoteKnowledgeConfig, listVaultPublicKeys } from "./loops"
 import { getEphemeralHostPort } from "./podman"
 import { getOnboardingStatus, startOnboardingLoop, markOnboardingDone } from "./onboarding"
 import { listLoopAgents } from "./compose"
@@ -32,7 +32,7 @@ import { ensurePersonalKeypair, getPublicKey } from "./personal-keys"
 // keep both callable without import-order-dependent shadowing.
 import { getSession, destroySession as destroyLoopSession, restartSession, getActivitySnapshot } from "./session"
 import { listDir, listDirRecursive, readWorkdirFile, writeWorkdirFile, deleteWorkdirFile, createWorkdirFolder } from "./files"
-import { vaultList, vaultFlatList, vaultRead, vaultWrite, vaultCreateFile, vaultCreateFolder, vaultDelete, vaultBacklinks, listRepos, readRepoDetail, pullRepo, addRepo, listTopics, type VaultId } from "./workspace"
+import { vaultList, vaultFlatList, vaultRead, vaultWrite, vaultCreateFile, vaultCreateFolder, vaultDelete, vaultBacklinks, listTopics, type VaultId } from "./workspace"
 // sandboxes module removed — no /api/sandboxes/* routes in the profile model.
 // Use /api/profiles + /api/personal/default-profiles instead.
 import { attachTerm, detachTerm, writeTerm, resizeTerm, killTerm } from "./term"
@@ -51,13 +51,18 @@ import {
   workspaceNotesDir,
   workspaceRepoDir,
   workspaceReposDir,
+  personalKnowledgeDir,
+  personalNotesDir,
+  personalRepoDir,
+  personalReposDir,
   loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, parseDefault, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadKnowledgeConfig, saveKnowledgeConfig, parseDefault, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
 import { getGitProvider } from "./git-providers"
 import { enqueueProvision, finalizeManagedRepoAfterImport, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
-import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard } from "./kanban"
+import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
 import { printBootstrapBanner } from "./bootstrap"
+import { serveHostExec, hostExecSocketPath } from "./host-exec"
 import {
   createUser,
   findUser,
@@ -798,38 +803,6 @@ app.post("/api/settings/personal/value", requireAuth, async (c) => {
   return c.json({ ok: true })
 })
 
-// ── onboarding (auth required) ──
-// Welcome-card state machine for new users. See server/src/onboarding.ts.
-
-app.get("/api/onboarding", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const status = await getOnboardingStatus(userId)
-  // If state says "started" but the loop has since been deleted, fall back to
-  // "fresh" so the user can re-start instead of staring at a dead link.
-  if (status.state === "started" && status.loopId) {
-    if (!(await loopExists(status.loopId))) {
-      return c.json({ state: "fresh" })
-    }
-  }
-  return c.json(status)
-})
-
-app.post("/api/onboarding/start", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  try {
-    const r = await startOnboardingLoop(userId)
-    return c.json({ ok: true, loopId: r.loopId })
-  } catch (e: any) {
-    return c.json({ error: e?.message ?? "start failed" }, 500)
-  }
-})
-
-app.post("/api/onboarding/done", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  await markOnboardingDone(userId)
-  return c.json({ ok: true })
-})
-
 // ── MCP OAuth (auth required) ──
 // loopat owns the OAuth dance entirely: discovery + DCR + auth code + PKCE
 // + token exchange happen server-side. The resulting access token is written
@@ -1404,9 +1377,7 @@ app.get("/api/personal/status", requireAuth, async (c) => {
   // Defensive: if the user has already imported their personal repo via the
   // manual flow but still carries a stale managedRepo from a long-failed
   // provisioning attempt (different/missing URL), drop the stale record so
-  // the UI doesn't trap them on the failure panel. We only auto-clear when
-  // the managed url isn't the one the user is actually using — a ready
-  // managed record matching personalRepo is the desired steady state.
+  // the UI doesn't trap them on the failure panel.
   const mr = user.managedRepo
   if (
     imported
@@ -1419,12 +1390,22 @@ app.get("/api/personal/status", requireAuth, async (c) => {
     await clearManagedRepo(userId)
     user = (await findUser(userId)) ?? user
   }
+  const vaultKeys = await listVaultPublicKeys(userId)
+  const wcfg = await loadConfig()
+  const providerId = wcfg.gitHost?.provider ?? "github"
   return c.json({
     userId,
     personalRepo: user.personalRepo ?? null,
     publicKey,
+    vaultKeys,
     imported,
     managedRepo: user.managedRepo ?? null,
+    gitHost: {
+      provider: providerId,
+      baseUrl: wcfg.gitHost?.baseUrl ?? null,
+      defaultRepo: wcfg.gitHost?.defaultRepo ?? "loopat-personal",
+      tokenHelp: await providerTokenHelp(providerId),
+    },
   })
 })
 
@@ -1539,6 +1520,52 @@ app.post("/api/personal/import", requireAuth, async (c) => {
   })
 })
 
+// POST /api/personal/github — onboard personal via a GitHub PAT (host-side
+// only): create the repo, register the deploy key, clone + git-crypt. The PAT
+// never enters a sandbox; runtime git uses the deploy key / vault. See
+// docs/identity.md (integration contract).
+app.post("/api/personal/github", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const user = await findUser(userId)
+  if (!user) return c.json({ error: "user missing" }, 500)
+  const body = await c.req.json().catch(() => ({}))
+  const token = typeof body.token === "string" ? body.token.trim() : ""
+  if (!token) return c.json({ error: "github token required" }, 400)
+  const wcfg = await loadConfig()
+  const repoName = (typeof body.repoName === "string" && body.repoName.trim()) || wcfg.gitHost?.defaultRepo || "loopat-personal"
+  const baseUrl = (typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined) ?? wcfg.gitHost?.baseUrl
+  const cryptKey = typeof body.cryptKey === "string" && body.cryptKey.trim() ? body.cryptKey.trim() : undefined
+  const provider = (typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : undefined) ?? wcfg.gitHost?.provider ?? "github"
+  const r = await setupPersonalViaProvider({ userId, provider, token, baseUrl, repoName, cryptKey })
+  if (!r.ok) {
+    if (r.needsCryptKey) return c.json({ error: r.error, needsCryptKey: true }, 409)
+    return c.json({ error: r.error }, 400)
+  }
+  await setPersonalRepo(userId, r.repoUrl)
+  return c.json({ ok: true, repo: r.repo, created: r.created, autoInitialized: !!r.autoInitialized, cryptKey: r.cryptKey ?? null })
+})
+
+// POST /api/personal/repos — list the user's repos for the onboarding picker.
+// "personal"-named repos come first. Empty when the provider can't list.
+app.post("/api/personal/repos", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  const token = typeof body.token === "string" ? body.token.trim() : ""
+  if (!token) return c.json({ ok: false, repos: [], error: "token required" })
+  const wcfg = await loadConfig()
+  const provider = (typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : undefined) ?? wcfg.gitHost?.provider ?? "github"
+  const baseUrl = (typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined) ?? wcfg.gitHost?.baseUrl
+  try {
+    // Validate the token first so a bad token surfaces as an error in the token
+    // step, instead of an empty (misleading "no repos") picker.
+    const auth = await authenticateViaProvider({ provider, token, baseUrl })
+    if (!auth.ok) return c.json({ ok: false, repos: [], error: auth.error })
+    const repos = await listPersonalReposViaProvider({ provider, token, baseUrl })
+    return c.json({ ok: true, repos, login: auth.login })
+  } catch (e: any) {
+    return c.json({ ok: false, repos: [], error: e?.message ?? String(e) })
+  }
+})
+
 // Destroy personal/<user>/ AND the saved git-crypt key. Two-step from the
 // client's POV: first call (no `force`) verifies the password, inspects the
 // repo, attempts a sync if dirty, and either deletes (clean / sync ok) or
@@ -1599,19 +1626,23 @@ app.post("/api/personal/pull", requireAuth, async (c) => {
   const r = await pullPersonalFromRemote(userId, { force: !!body.force })
   if (!r.ok) {
     const status: Record<string, unknown> = { error: r.error }
-    if (r.conflicts) status.conflicts = r.conflicts
+    if (r.conflict) { status.conflict = true; status.files = r.files }
     if (r.needsStash) status.needsStash = true
-    return c.json(status, r.conflicts ? 409 : 400)
+    return c.json(status, r.conflict ? 409 : 400)
   }
   return c.json({ ok: true, message: r.message })
 })
 
-// Push to remote. Stages, commits, and pushes.
+// Push to remote. Commits, rebases onto origin (held back on real conflict),
+// then ff-pushes.
 app.post("/api/personal/push", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const r = await pushPersonalToRemote(userId)
   if (!r.ok) {
-    return c.json({ error: r.error, needsPull: r.needsPull }, r.needsPull ? 409 : 400)
+    const status: Record<string, unknown> = { error: r.error }
+    if (r.conflict) { status.conflict = true; status.files = r.files }
+    if (r.needsPull) status.needsPull = true
+    return c.json(status, (r.conflict || r.needsPull) ? 409 : 400)
   }
   return c.json({ ok: true, message: r.message })
 })
@@ -1682,45 +1713,50 @@ app.post("/api/personal/managed-repair", requireAuth, async (c) => {
 // All ff-only. Any authenticated user may sync. Push to repos/<name> is
 // not supported — code flows through PRs upstream, never from primary.
 
-function syncDirFor(resource: string, name?: string): string | null {
-  if (resource === "knowledge") return workspaceKnowledgeDir()
-  if (resource === "notes") return workspaceNotesDir()
+function syncDirFor(user: string, resource: string, name?: string): string | null {
+  if (resource === "knowledge") return personalKnowledgeDir(user)
+  if (resource === "notes") return personalNotesDir(user)
   if (resource === "repos" && name) {
-    const dir = workspaceRepoDir(name)
+    const dir = personalRepoDir(user, name)
     return existsSync(dir) ? dir : null
   }
   return null
 }
 
-app.get("/api/sync/knowledge/status", requireAuth, async (c) => c.json(await inspectRepoSync(workspaceKnowledgeDir())))
+app.get("/api/sync/knowledge/status", requireAuth, async (c) => { const u = c.get("userId") as string; return c.json(await inspectRepoSync(personalKnowledgeDir(u), u)) })
 app.post("/api/sync/knowledge/pull", requireAuth, async (c) => {
-  const r = await pullRepoFromRemote(workspaceKnowledgeDir())
+  const u = c.get("userId") as string
+  const r = await pullRepoFromRemote(personalKnowledgeDir(u), u)
   return r.ok ? c.json(r) : c.json({ error: r.error }, 400)
 })
 app.post("/api/sync/knowledge/push", requireAuth, async (c) => {
-  const r = await pushRepoToRemote(workspaceKnowledgeDir())
+  const u = c.get("userId") as string
+  const r = await pushRepoToRemote(personalKnowledgeDir(u), u)
   return r.ok ? c.json(r) : c.json({ error: r.error }, 400)
 })
 
-app.get("/api/sync/notes/status", requireAuth, async (c) => c.json(await inspectRepoSync(workspaceNotesDir())))
+app.get("/api/sync/notes/status", requireAuth, async (c) => { const u = c.get("userId") as string; return c.json(await inspectRepoSync(personalNotesDir(u), u)) })
 app.post("/api/sync/notes/pull", requireAuth, async (c) => {
-  const r = await pullRepoFromRemote(workspaceNotesDir())
+  const u = c.get("userId") as string
+  const r = await pullRepoFromRemote(personalNotesDir(u), u)
   return r.ok ? c.json(r) : c.json({ error: r.error }, 400)
 })
 app.post("/api/sync/notes/push", requireAuth, async (c) => {
-  const r = await pushRepoToRemote(workspaceNotesDir())
+  const u = c.get("userId") as string
+  const r = await pushRepoToRemote(personalNotesDir(u), u)
   return r.ok ? c.json(r) : c.json({ error: r.error }, 400)
 })
 
 app.get("/api/sync/repos", requireAuth, async (c) => {
-  // List repos available for sync (just names of subdirs of workspaceReposDir).
+  // List the user's per-user repos available for sync (subdirs of their repos dir).
+  const u = c.get("userId") as string
   try {
     const { readdir } = await import("node:fs/promises")
-    const entries = await readdir(workspaceReposDir())
+    const entries = await readdir(personalReposDir(u))
     const repos: string[] = []
     for (const e of entries) {
       if (e.startsWith(".")) continue
-      if (existsSync(workspaceRepoDir(e) + "/.git")) repos.push(e)
+      if (existsSync(personalRepoDir(u, e) + "/.git")) repos.push(e)
     }
     return c.json({ repos })
   } catch {
@@ -1728,14 +1764,16 @@ app.get("/api/sync/repos", requireAuth, async (c) => {
   }
 })
 app.get("/api/sync/repos/:name/status", requireAuth, async (c) => {
-  const dir = syncDirFor("repos", c.req.param("name"))
+  const u = c.get("userId") as string
+  const dir = syncDirFor(u, "repos", c.req.param("name"))
   if (!dir) return c.json({ error: "repo not found" }, 404)
-  return c.json(await inspectRepoSync(dir))
+  return c.json(await inspectRepoSync(dir, u))
 })
 app.post("/api/sync/repos/:name/pull", requireAuth, async (c) => {
-  const dir = syncDirFor("repos", c.req.param("name"))
+  const u = c.get("userId") as string
+  const dir = syncDirFor(u, "repos", c.req.param("name"))
   if (!dir) return c.json({ error: "repo not found" }, 404)
-  const r = await pullRepoFromRemote(dir)
+  const r = await pullRepoFromRemote(dir, u)
   return r.ok ? c.json(r) : c.json({ error: r.error }, 400)
 })
 
@@ -2446,11 +2484,18 @@ app.post("/api/loops/:id/git-discard", requireAuth, async (c) => {
 // Workspace vault APIs (Context tab)
 const VAULTS = new Set(["knowledge", "notes", "personal", "repos"])
 
+// notes is edited through a per-user UI-loop worktree (a no-AI UI loop); make
+// sure it exists (opened from origin/main) before any read/write resolves it.
+async function ensureVaultReady(vault: string, user: string): Promise<void> {
+  if (vault === "notes") await ensureUiNotesWorktree(user)
+}
+
 app.get("/api/workspace/files", requireAuth, async (c) => {
   const vault = c.req.query("vault") ?? ""
   if (!VAULTS.has(vault)) return c.json({ error: "invalid vault" }, 400)
   const userId = c.get("userId") as string
   const path = c.req.query("path") ?? ""
+  await ensureVaultReady(vault, userId)
   if (c.req.query("flat") === "1") {
     return c.json({ entries: await vaultFlatList(vault as VaultId, userId) })
   }
@@ -2463,6 +2508,7 @@ app.get("/api/workspace/file", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const path = c.req.query("path") ?? ""
   if (!path) return c.json({ error: "path required" }, 400)
+  await ensureVaultReady(vault, userId)
   const r = await vaultRead(vault as VaultId, path, userId)
   if (!r) return c.json({ error: "not a file" }, 404)
   return c.json(r)
@@ -2476,6 +2522,7 @@ app.put("/api/workspace/file", requireAuth, async (c) => {
   if (!path) return c.json({ error: "path required" }, 400)
   const body = await c.req.json().catch(() => ({}))
   if (typeof body.content !== "string") return c.json({ error: "content required" }, 400)
+  await ensureVaultReady(vault, userId)
   const r = await vaultWrite(vault as VaultId, path, body.content, userId)
   if (!r.ok) return c.json({ error: r.error }, 500)
   return c.json(r)
@@ -2487,8 +2534,39 @@ app.post("/api/workspace/file", requireAuth, async (c) => {
   if (!VAULTS.has(vault)) return c.json({ error: "invalid vault" }, 400)
   const body = await c.req.json().catch(() => ({}))
   if (typeof body.path !== "string" || !body.path) return c.json({ error: "path required" }, 400)
+  await ensureVaultReady(vault, userId)
   const r = await vaultCreateFile(vault as VaultId, body.path, userId)
   if (!r.ok) return c.json({ error: r.error }, r.error === "exists" ? 409 : 500)
+  return c.json({ ok: true })
+})
+
+// Save = land this user's notes edits on origin/main (the no-AI UI loop).
+// Explicit: the user clicks save. ff-only + rebase; a real conflict is held back.
+app.post("/api/notes/save", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const r = await syncUiNotes(userId)
+  if (!r.ok) {
+    const status: Record<string, unknown> = { error: r.error }
+    if (r.conflict) { status.conflict = true; status.files = r.files }
+    if (r.needsPull) status.needsPull = true
+    return c.json(status, (r.conflict || r.needsPull) ? 409 : 400)
+  }
+  return c.json({ ok: true, message: r.message })
+})
+
+// How many commits the user's notes are behind origin (drives the "remote
+// updated" hint). Polled lightly by the client; no push.
+app.get("/api/notes/behind", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  return c.json({ behind: await notesBehind(userId) })
+})
+
+// Refresh = ff-pull origin/main into the user's notes worktree. Diverged (local
+// unsaved edits) is not an error — the client just keeps its draft.
+app.post("/api/notes/refresh", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const r = await ffUpdateUiNotes(userId)
+  if (!r.ok) return c.json({ ok: false, diverged: r.diverged ?? false, error: r.error }, r.diverged ? 200 : 400)
   return c.json({ ok: true })
 })
 
@@ -2523,48 +2601,46 @@ app.get("/api/workspace/backlinks", requireAuth, async (c) => {
   return c.json({ backlinks: await vaultBacklinks(vault as VaultId, path, userId) })
 })
 
-app.get("/api/workspace/repos", requireAuth, async (c) => {
-  return c.json({ repos: await listRepos() })
+// Context repos roster — DECLARATIVE, lives in the per-user knowledge repo's
+// .loopat/config.json (notes remote + repos[]). Physical clones are still
+// on-demand at loop creation (ensureRepoCloned). GET returns the roster; PUT
+// rewrites it and promotes (commit + push) back to the knowledge repo.
+app.get("/api/context/repos", requireAuth, async (c) => {
+  const u = c.get("userId") as string
+  const kcfg = await loadKnowledgeConfig(u)
+  return c.json({ notes: kcfg.notes ?? null, repos: kcfg.repos ?? [] })
 })
 
-// Register a new repo. Body: { name, source } where source is a git URL
-// (cloned) or a local path (symlinked).
-app.post("/api/workspace/repos", requireAuth, async (c) => {
+app.put("/api/context/repos", requireAuth, async (c) => {
+  const u = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
-  const source = typeof body.source === "string" ? body.source : ""
-  const name = typeof body.name === "string" ? body.name : ""
-  const r = await addRepo({ name, source })
-  if (!r.ok) return c.json({ error: r.error }, 400)
-  return c.json({ ok: true, name: r.name, kind: r.kind })
-})
-
-// /api/sandboxes/* routes removed — sandbox concept replaced by profiles
-// (post-2026-05). Profile management uses /api/profiles + per-profile
-// .claude/settings.json edited via CC's own commands (cd .loopat/profiles/<n>
-// && claude plugin install --scope=project ...).
-
-app.get("/api/workspace/repo/:name", requireAuth, async (c) => {
-  const name = c.req.param("name") ?? ""
-  const detail = await readRepoDetail(name)
-  if (!detail) return c.json({ error: "not found" }, 404)
-  // recent loops on this repo
-  const loops = await listLoops()
-  const recent = loops.filter((l) => (l as any).repo === name).slice(0, 8)
-  return c.json({ ...detail, recentLoops: recent })
-})
-
-// `git pull --ff-only` in the repo. Fast-forward only — diverged branches
-// surface as an error so the user resolves them in their own checkout.
-app.post("/api/workspace/repo/:name/pull", requireAuth, async (c) => {
-  const name = c.req.param("name") ?? ""
-  const r = await pullRepo(name)
-  if (!r.ok) return c.json({ error: r.error }, 400)
-  return c.json({ ok: true, output: r.output })
+  const repos = Array.isArray(body.repos)
+    ? body.repos.filter((r: any) => r?.name && r?.git).map((r: any) => ({ name: String(r.name).trim(), git: String(r.git).trim() }))
+    : []
+  const notes = body?.notes?.git ? { git: String(body.notes.git).trim() } : undefined
+  // Need the per-user knowledge repo present to write + promote. Best-effort
+  // clone it first (from personal.knowledge).
+  await ensureUserContext(u).catch(() => {})
+  if (!existsSync(join(personalKnowledgeDir(u), ".git"))) {
+    return c.json({ error: "knowledge repo not available — set personal.knowledge and make sure your key can clone it" }, 400)
+  }
+  await saveKnowledgeConfig(u, { notes, repos })
+  const r = await promoteKnowledgeConfig(u)
+  if (!r.ok) return c.json({ error: r.error, savedLocally: true }, 400)
+  return c.json({ ok: true, notes: notes ?? null, repos })
 })
 
 // ── topics ──
 
 // ── kanban: focus boards (one directory per board, one .md file per column) ──
+// Kanban edits go through the editing user's notes worktree (a per-user UI
+// loop): carry the user via AsyncLocalStorage + ensure the worktree exists.
+// Changes reach origin through the explicit notes save (/api/notes/save).
+app.use("/api/kanban/*", requireAuth, async (c, next) => {
+  const userId = c.get("userId") as string
+  await ensureUiNotesWorktree(userId)
+  return kanbanUserCtx.run(userId, () => next())
+})
 
 // Board management
 app.get("/api/kanban/boards", requireAuth, async (c) => {
@@ -3393,20 +3469,34 @@ app.get("*", async (c, next) => {
   // Try to serve the exact file
   const file = Bun.file(join(webDist, path === "/" ? "index.html" : path))
   if (await file.exists()) {
+    // Hashed build assets are content-addressed → cache hard. HTML must always
+    // revalidate so a version swap (new chunk names) is picked up immediately.
+    const isAsset = path.startsWith("/assets/")
     return new Response(file, {
-      headers: { "content-type": file.type },
+      headers: {
+        "content-type": file.type,
+        "cache-control": isAsset ? "public, max-age=31536000, immutable" : "no-cache",
+      },
     })
   }
-  // SPA fallback
+  // A missing build asset (a stale chunk after a deploy, e.g. when a browser
+  // still holds an old index.html) must 404 — NOT fall through to index.html,
+  // or the browser loads HTML as a JS module and throws "Failed to fetch
+  // dynamically imported module". Only extensionless paths are real SPA routes.
+  if (path.startsWith("/assets/") || /\.[a-zA-Z0-9]+$/.test(path)) {
+    return c.notFound()
+  }
+  // SPA fallback (real client-side routes) — always revalidate.
   return new Response(Bun.file(indexHtml), {
-    headers: { "content-type": "text/html" },
+    headers: { "content-type": "text/html", "cache-control": "no-cache" },
   })
 })
 
-const port = Number(process.env.PORT ?? 7787)
+const port = Number(process.env.PORT ?? 10001)
 const hostname = process.env.HOST ?? "127.0.0.1"
+
+// Fast, serve-critical init only — keep this short so the port opens quickly.
 await ensureWorkspaceDirs()
-const backfilled = await backfillAllMounts()
 const cfg = await loadConfig()
 // Initialise chat DB. bootstrap user = first admin (if one exists) — only used
 // to seed the default #general channel on a fresh DB.
@@ -3417,8 +3507,58 @@ try {
   chatSeed = firstAdmin?.id ?? users[0]?.id ?? ""
 } catch {}
 initChat(chatSeed)
+
+// Open the port NOW, before the slow boot work below (mount backfill, podman
+// probe, container prewarm). Otherwise the vite dev proxy hits ECONNREFUSED
+// during the seconds those awaits run. The rest boots while we're listening.
+const server = Bun.serve({
+  port,
+  hostname,
+  fetch: app.fetch,
+  websocket,
+})
+console.log(`[loopat] server listening on http://${hostname}:${port}`)
+// The serve container (share / external-port proxy) needs the serve-rs Rust
+// binary, which the npm package doesn't ship — so it's unavailable under npx.
+// Only claim it's starting when the binary is actually present; otherwise say
+// so plainly instead of printing a port nothing is listening on.
+{
+  const serveBinary = pathJoin(LOOPAT_INSTALL_DIR, "server", "src", "serve-rs", "target", "release", "loopat-serve")
+  if (existsSync(serveBinary)) {
+    console.log(`[loopat] workspace serve starting via podman container (port ${process.env.LOOPAT_SERVE_PORT ?? "7788"})`)
+  } else {
+    console.log(`[loopat] workspace serve unavailable — serve binary not built (share / external-port off; the workspace runs fine without it)`)
+  }
+}
+
 await printBootstrapBanner(cfg)
+const backfilled = await backfillAllMounts()
 if (backfilled > 0) console.log(`[loopat] backfilled context mounts on ${backfilled} loop(s)`)
+
+// host-cli proxy: a unix socket the loop sandboxes mount + forward to, so
+// host-only clis (macOS / machine-bound) run on the host on behalf of a loop.
+try {
+  const sock = hostExecSocketPath()
+  serveHostExec(sock, { loopExists })
+  console.log(`[loopat] host-exec socket: ${sock}`)
+} catch (e: any) {
+  console.warn(`[loopat] host-exec socket failed: ${e?.message ?? e}`)
+}
+
+// Pull every imported personal repo from its remote on boot (best-effort).
+// personal is a per-user repo synced directly (not via loops), so a host that
+// was offline catches up here; settings edits then write-through on save.
+void (async () => {
+  try {
+    for (const u of await listUsers()) {
+      if (await isPersonalFresh(u.id)) continue // not imported yet — nothing to pull
+      const r = await pullPersonalFromRemote(u.id).catch(() => null)
+      if (r && !r.ok) console.warn(`[loopat] boot pull personal (${u.id}): ${r.error}`)
+    }
+  } catch (e: any) {
+    console.warn(`[loopat] boot personal pull-all failed: ${e?.message ?? e}`)
+  }
+})()
 
 // Probe podman availability up front so misconfigured hosts fail loudly on
 // boot rather than mid-session.
@@ -3452,17 +3592,6 @@ process.on("SIGTERM", () => { void stopAllOnExit().finally(() => process.exit(0)
 
 // Plugin caching is delegated to CC itself — admin uses `claude plugin
 // install` inside each sandbox's .claude/ dir. No loopat-side prewarm.
-
-console.log(`[loopat] server listening on http://${hostname}:${port}`)
-console.log(`[loopat] workspace serve starting via podman container (port ${process.env.LOOPAT_SERVE_PORT ?? "7788"})`)
-
-const server = Bun.serve({
-  port,
-  hostname,
-  fetch: app.fetch,
-  websocket,
-  idleTimeout: 30,
-})
 
 // Re-enqueue managed-repo provisioning jobs that were mid-flight when the
 // previous process exited. Fire-and-forget — failure is logged inside.

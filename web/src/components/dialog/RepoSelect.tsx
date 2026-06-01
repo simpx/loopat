@@ -2,7 +2,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Check, ChevronsUpDown, Search } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
-import type { RepoEntry } from "../../api"
+type RepoEntry = { name: string; remote?: string; path?: string }
 
 const NONE_LABEL = "(none — empty workdir)"
 

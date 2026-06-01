@@ -21,7 +21,15 @@ import {
   workspaceNotesDir,
   workspaceReposDir,
   workspaceRepoDir,
+  workspaceOriginsDir,
+  workspaceOriginPath,
   personalDir,
+  personalKnowledgeDir,
+  personalNotesDir,
+  personalReposDir,
+  personalRepoDir,
+  personalVaultDir,
+  uiNotesDir,
   personalMemoryDir,
   workspaceMemoryDir,
   hostDeployKeyPath,
@@ -32,10 +40,12 @@ import {
 } from "./paths"
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
-import { loadConfig } from "./config"
+import { loadConfig, loadPersonalConfig, loadKnowledgeConfig } from "./config"
 import { findUser } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
+import { getProvider } from "./git-host"
+import { loadExtensionProviders } from "./providers" // also registers built-in providers
 
 const execFileP = promisify(execFile)
 
@@ -119,6 +129,13 @@ export type LoopMeta = {
   pendingDriverNote?: { from: string; to: string; at: string }
   repo?: string
   branch?: string
+  /**
+   * Context-setup problems captured at loop creation (e.g. the per-user
+   * knowledge/notes clone failed — bad/again-missing key, no access). Surfaced
+   * as a banner in the loop UI so the user isn't left with a silently-empty
+   * context. Empty/absent = context set up cleanly.
+   */
+  contextWarnings?: string[]
   config?: {
     default_model?: string
     default_model_source?: "personal" | "workspace"
@@ -303,40 +320,165 @@ async function isEmptyOrMissing(dir: string): Promise<boolean> {
 }
 
 /**
- * If the dir is empty / missing AND a clone URL is set, clone it. On any
- * failure (network, auth, etc.) fall through to mkdir so the workspace can
- * still come up. Returns whether the dir came from a remote clone — caller
- * uses that to decide whether to git init locally.
+ * Materialize a context repo (knowledge / notes) with an `origin` to pull/push.
+ * Remote backend: clone the configured git url. Local backend (no url): loopat
+ * hosts the remote itself — a bare repo at origins/<name>.git becomes `origin`
+ * (docs/context-flow.md "solo"). Either way the working dir ends up a git repo
+ * with `origin` set, so the symmetric pull/push model just works.
  */
-async function cloneOrMkdir(dir: string, url: string | undefined): Promise<{ cloned: boolean }> {
+async function ensureContextRepo(dir: string, name: string, url?: string): Promise<void> {
   if (url && (await isEmptyOrMissing(dir))) {
     try {
-      // remove the empty placeholder if it exists, git clone wants to create
       try { await rm(dir, { recursive: true, force: true }) } catch {}
       await mkdir(join(dir, ".."), { recursive: true })
       await execFileP("git", ["clone", "--", url, dir])
       console.log(`[loopat] cloned ${url} → ${dir}`)
-      return { cloned: true }
+      return
     } catch (e: any) {
-      console.warn(`[loopat] clone failed (${url}): ${e?.stderr ?? e?.message ?? e} — falling back to empty dir`)
+      console.warn(`[loopat] clone failed (${url}): ${e?.stderr ?? e?.message ?? e} — falling back to local origin`)
     }
   }
-  await mkdir(dir, { recursive: true })
-  return { cloned: false }
+  // Local backend: loopat-hosted bare origin.
+  const bare = workspaceOriginPath(name)
+  if (!existsSyncBase(join(bare, "HEAD"))) {
+    await mkdir(workspaceOriginsDir(), { recursive: true })
+    try {
+      await execFileP("git", ["init", "--bare", "-b", "main", bare])
+    } catch (e: any) {
+      console.warn(`[loopat] bare init failed (${bare}): ${e?.message ?? e}`)
+    }
+  }
+  if (await isEmptyOrMissing(dir)) {
+    try { await rm(dir, { recursive: true, force: true }) } catch {}
+    await mkdir(join(dir, ".."), { recursive: true })
+    try {
+      await execFileP("git", ["clone", "--", bare, dir])
+    } catch {
+      await mkdir(dir, { recursive: true })
+      await execFileP("git", ["-C", dir, "init", "-q", "-b", "main"]).catch(() => {})
+      await execFileP("git", ["-C", dir, "remote", "add", "origin", bare]).catch(() => {})
+    }
+  } else if (existsSyncBase(join(dir, ".git"))) {
+    const hasOrigin = await execFileP("git", ["-C", dir, "remote", "get-url", "origin"]).then(() => true).catch(() => false)
+    if (!hasOrigin) await execFileP("git", ["-C", dir, "remote", "add", "origin", bare]).catch(() => {})
+  } else {
+    // non-empty dir that isn't a git repo yet (e.g. a freshly-scaffolded
+    // personal/) → init in place and point it at the local bare origin.
+    await execFileP("git", ["-C", dir, "init", "-q", "-b", "main"]).catch(() => {})
+    await execFileP("git", ["-C", dir, "remote", "add", "origin", bare]).catch(() => {})
+  }
 }
 
-async function ensureRepos(specs: RepoSpec[]) {
-  for (const r of specs) {
-    if (!r?.name || !r?.git) continue
-    const dir = workspaceRepoDir(r.name)
-    if (existsSyncBase(dir)) continue
-    try {
-      await mkdir(workspaceReposDir(), { recursive: true })
-      await execFileP("git", ["clone", "--", r.git, dir])
-      console.log(`[loopat] cloned ${r.git} → ${dir}`)
-    } catch (e: any) {
-      console.warn(`[loopat] repo clone failed (${r.git}): ${e?.stderr ?? e?.message ?? e}`)
+/**
+ * The personal repo is self-describing: its `.loopat/config.json` declares the
+ * authoritative kn/notes remotes, and a loop connects to them with the user's
+ * OWN key from the selected vault (`vaults/<vault>/mounts/home/.ssh/id`), not
+ * the host's ssh. Called at loop creation, which has the user + vault in hand.
+ *
+ * The startup clone (driven by host config.json) stays as a display mirror;
+ * here the personal-declared url wins and becomes the context repo's origin.
+ *
+ * It sets the origin, fetches with the vault key (host-side), AND persists a
+ * `core.sshCommand` pointing at the vault key's SANDBOX path so the AI's
+ * promote (git push from inside the sandbox) authenticates as the user with no
+ * interactive host-key prompt. Host-side git overrides that config via
+ * GIT_SSH_COMMAND (env beats config), so the sandbox path is never used here.
+ */
+export async function ensureUserContext(user: string, vault: string = "default"): Promise<string[]> {
+  const errors: string[] = []
+  const cfg = await loadPersonalConfig(user, vault)
+  const sshEnv = { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(user, vault) }
+  // Sandbox-side promote: core.sshCommand points at the vault key's SANDBOX path
+  // (/loopat/home/<user>/.ssh/id, where the vault home-mount lands) with
+  // accept-new, so the AI's `git push` inside the sandbox authenticates as the
+  // user without an interactive host-key prompt. Host-side ops override this
+  // with GIT_SSH_COMMAND (env beats config), so the sandbox path is never used
+  // server-side.
+  const sandboxKey = `/loopat/home/${user}/.ssh/id`
+  // Clone-or-sync a PER-USER context main repo from `url` with the vault key.
+  // STRICT, per the context model: personal wins even when empty — an empty url
+  // means the dir is REMOVED so the loop sees nothing (no fallback to any
+  // workspace default). Returns whether the repo exists afterwards.
+  const ensurePerUserRepo = async (dir: string, url: string | undefined, label: string): Promise<boolean> => {
+    if (!url) {
+      try { await rm(dir, { recursive: true, force: true }) } catch {}
+      return false
     }
+    if (existsSyncBase(join(dir, ".git"))) {
+      const has = await execFileP("git", ["-C", dir, "remote", "get-url", "origin"]).then(() => true).catch(() => false)
+      await execFileP("git", ["-C", dir, "remote", has ? "set-url" : "add", "origin", url]).catch(() => {})
+    } else {
+      try { await rm(dir, { recursive: true, force: true }) } catch {}
+      await mkdir(join(dir, ".."), { recursive: true })
+      try {
+        await execFileP("git", ["clone", "--", url, dir], { env: sshEnv, timeout: 60_000 })
+        console.log(`[loopat] cloned per-user context ${url} → ${dir}`)
+      } catch (e: any) {
+        // Concise reason for the UI warning: prefer the meaningful failure line
+        // (e.g. "Permission denied (publickey)") over git's trailing boilerplate
+        // ("…and the repository exists."), which reads as a false all-clear.
+        const lines = (e?.stderr ?? e?.message ?? String(e)).toString().split("\n").map((s: string) => s.trim()).filter(Boolean)
+        const reason = lines.find((l: string) => /permission denied|fatal:|not found|could not read|access denied|authentication failed|host key/i.test(l)) ?? lines.pop() ?? "clone failed"
+        console.warn(`[loopat] per-user context clone failed (${url}): ${e?.stderr ?? e?.message ?? e}`)
+        errors.push(`${label}: couldn't clone ${url} — ${reason}`)
+        return false
+      }
+    }
+    await execFileP("git", ["-C", dir, "config", "core.sshCommand",
+      `ssh -i ${sandboxKey} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null`]).catch(() => {})
+    await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"], { env: sshEnv, timeout: 30_000 }).catch(() => {})
+    return true
+  }
+  // knowledge is the entry pointer (personal-declared url); clone it first, then
+  // read ITS .loopat/config.json for the notes remote + repo roster — notes and
+  // repos now live inside the per-user knowledge repo, not in personal config.
+  const hasKnowledge = await ensurePerUserRepo(personalKnowledgeDir(user), cfg.knowledge?.git, "knowledge")
+  const kcfg = hasKnowledge ? await loadKnowledgeConfig(user) : { notes: undefined, repos: [] as RepoSpec[] }
+  await ensurePerUserRepo(personalNotesDir(user), kcfg.notes?.git, "notes")
+  await writeReposManifest(personalReposDir(user), kcfg.repos ?? [])
+  return errors
+}
+
+/**
+ * Repos are clone-on-demand — they can be large, so we don't pre-clone the
+ * whole set. Instead write a manifest (REPOS.md) listing the full roster, and
+ * clone a repo only when it's actually needed. Per docs/context-flow.md the AI
+ * can also clone any listed repo by hand into context/repos/<name>.
+ */
+async function writeReposManifest(reposDir: string, specs: RepoSpec[]) {
+  await mkdir(reposDir, { recursive: true })
+  const body = [
+    "# repos — clone on demand",
+    "",
+    "Full roster below. Only already-cloned repos exist as subdirectories;",
+    "clone any other on demand: `git clone <git> /loopat/context/repos/<name>`.",
+    "",
+    ...specs.filter((r) => r?.name && r?.git).map((r) => `- **${r.name}** — \`${r.git}\``),
+    "",
+  ].join("\n")
+  await writeFile(join(reposDir, "REPOS.md"), body)
+}
+
+/**
+ * Clone a single registered repo if it isn't present yet. Returns whether the
+ * repo dir exists afterwards. Used by loop creation and any on-demand path.
+ */
+async function ensureRepoCloned(user: string, name: string, sshCommand?: string): Promise<boolean> {
+  const dir = personalRepoDir(user, name)
+  if (existsSyncBase(dir)) return true
+  // The roster lives in the user's OWN knowledge repo (per-user, no fallback).
+  const kcfg = await loadKnowledgeConfig(user)
+  const spec = kcfg.repos?.find((r) => r.name === name)
+  if (!spec?.git) return false
+  try {
+    await mkdir(personalReposDir(user), { recursive: true })
+    const env = sshCommand ? { ...process.env, GIT_SSH_COMMAND: sshCommand } : process.env
+    await execFileP("git", ["clone", "--", spec.git, dir], { env })
+    console.log(`[loopat] cloned on demand ${spec.git} → ${dir}`)
+    return true
+  } catch (e: any) {
+    console.warn(`[loopat] repo clone failed (${spec.git}): ${e?.stderr ?? e?.message ?? e}`)
+    return false
   }
 }
 
@@ -345,11 +487,14 @@ export async function ensureWorkspaceDirs() {
   await mkdir(loopsDir(), { recursive: true })
   await mkdir(workspaceReposDir(), { recursive: true })
 
-  // knowledge / notes / repos: clone from config'd remote if present
+  // WORKSPACE-DEFAULT clone (bootstrap display + seed source only — loops use the
+  // per-user knowledge/notes, see ensureUserContext). knowledge is the entry
+  // pointer; clone it, then read its .loopat/config.json for notes + repo roster.
   const cfg = await loadConfig()
-  const k = await cloneOrMkdir(workspaceKnowledgeDir(), cfg.knowledge?.git || undefined)
-  const n = await cloneOrMkdir(workspaceNotesDir(), cfg.notes?.git || undefined)
-  if (cfg.repos?.length) await ensureRepos(cfg.repos)
+  await ensureContextRepo(workspaceKnowledgeDir(), "knowledge", cfg.knowledge?.git || undefined)
+  const kcfg = await loadKnowledgeConfig()
+  await ensureContextRepo(workspaceNotesDir(), "notes", kcfg.notes?.git || undefined)
+  await writeReposManifest(workspaceReposDir(), kcfg.repos ?? [])
 
   // workspace memory dir + stub
   const tm = workspaceMemoryDir()
@@ -357,52 +502,9 @@ export async function ensureWorkspaceDirs() {
   const tmIdx = `${tm}/MEMORY.md`
   if (!existsSyncBase(tmIdx)) await writeFile(tmIdx, TEAM_MEMORY_INDEX_STUB)
 
-  // git init notes so vaultWrite auto-commits work locally. Skip if cloned
-  // (already a repo). Knowledge stays plain unless cloned.
-  if (!n.cloned) await gitInitIfMissing(workspaceNotesDir())
-  // suppress unused warning for k.cloned (kept for symmetry / future use)
-  void k
+  // knowledge / notes are already git repos with `origin` (ensureContextRepo).
 
-  // Per-loop worktrees push back here via `git push . HEAD:<trunk>`. Allow
-  // pushing to the currently checked-out branch (ref-only update). The
-  // companion post-receive hook then resets the primary worktree to the
-  // new ref so its working dir doesn't go stale. `updateInstead` would race
-  // on the primary worktree under concurrent pushes — verified empirically.
-  for (const dir of [workspaceNotesDir(), workspaceKnowledgeDir()]) {
-    if (existsSyncBase(join(dir, ".git"))) {
-      try {
-        await execFileP("git", ["-C", dir, "config", "receive.denyCurrentBranch", "ignore"])
-        const hooksDir = join(dir, ".git", "hooks")
-        await mkdir(hooksDir, { recursive: true })
-        const hookPath = join(hooksDir, "post-receive")
-        await writeFile(hookPath, TRUNK_SYNC_HOOK)
-        await chmod(hookPath, 0o755)
-      } catch (e: any) {
-        console.warn(`[loopat] failed to set up trunk-sync on ${dir}: ${e?.message ?? e}`)
-      }
-    }
-  }
 }
-
-// post-receive hook for notes/knowledge primary repos. Pairs with
-// receive.denyCurrentBranch=ignore: that lets loop worktrees push to the
-// trunk ref but doesn't update primary's working dir, so this hook does it
-// via reset --hard. Uses --git-common-dir because $GIT_DIR points at the
-// pushing worktree's private gitdir, where HEAD = loop/<id>, not trunk.
-const TRUNK_SYNC_HOOK = `#!/bin/sh
-set -e
-COMMON=$(git rev-parse --git-common-dir)
-COMMON=$(cd "$COMMON" && pwd -P)
-PRIMARY=$(dirname "$COMMON")
-TRUNK_REF=$(sed -n 's|^ref: ||p' "$COMMON/HEAD")
-[ -n "$TRUNK_REF" ] || exit 0
-
-while read oldrev newrev refname; do
-  if [ "$refname" = "$TRUNK_REF" ]; then
-    git --git-dir="$COMMON" --work-tree="$PRIMARY" reset --hard "$newrev" >/dev/null
-  fi
-done
-`
 
 /**
  * Provision a freshly-registered user's personal/ tree. NEVER clones the
@@ -428,10 +530,161 @@ export async function provisionUserPersonal(userId: string): Promise<{ publicKey
   const pmIdx = `${pm}/MEMORY.md`
   if (!existsSyncBase(pmIdx)) await writeFile(pmIdx, PERSONAL_MEMORY_INDEX_STUB)
 
-  await gitInitIfMissing(dir)
+  // personal gets a loopat-hosted bare origin too (local backend), so its
+  // promote is `push origin` like every other context repo. A later import of
+  // the user's own remote repo (importPersonalFromRepo) replaces this origin.
+  await ensureContextRepo(dir, `personal-${userId}`, undefined)
 
   const { publicKey } = await ensurePersonalKeypair(userId)
   return { publicKey }
+}
+
+/**
+ * Provider-agnostic personal onboarding (docs/identity.md integration contract).
+ * Uses a host-side credential (token, never enters a sandbox) via the selected
+ * GitHostProvider to create the personal repo + register the deploy key, then
+ * reuses importPersonalFromRepo to clone + handle git-crypt (empty repo →
+ * auto-init and return the generated key; existing → needsCryptKey).
+ *
+ * The token only *sets things up*; runtime git uses the deploy key / vault.
+ * `provider` selects the git platform (default "github"); add platforms by
+ * implementing GitHostProvider (see git-host.ts / providers.ts).
+ */
+export async function setupPersonalViaProvider(opts: {
+  userId: string
+  provider?: string
+  token: string
+  baseUrl?: string
+  repoName: string
+  cryptKey?: string
+}): Promise<
+  | { ok: true; repo: string; repoUrl: string; created: boolean; autoInitialized?: boolean; cryptKey?: string }
+  | { ok: false; error: string; needsCryptKey?: boolean }
+> {
+  await loadExtensionProviders() // ensure external (internal-platform) providers are registered
+  const provider = getProvider(opts.provider ?? "github")
+  if (!provider) return { ok: false, error: `unknown git host provider: ${opts.provider}` }
+  const cred = { token: opts.token, baseUrl: opts.baseUrl }
+
+  let login: string
+  let email: string | undefined
+  try {
+    const auth = await provider.authenticate(cred)
+    login = auth.login
+    email = auth.email
+  } catch (e: any) {
+    return { ok: false, error: `${provider.id} auth failed: ${e?.message ?? e}` }
+  }
+
+  let repo: { url: string; created: boolean }
+  try {
+    repo = await provider.ensureRepo(cred, opts.repoName, { private: true })
+  } catch (e: any) {
+    return { ok: false, error: `ensure repo failed: ${e?.message ?? e}` }
+  }
+
+  // Set up git auth per the provider's mode.
+  let cloneUrl = repo.url
+  if (provider.gitAuthMode === "ssh-deploy-key") {
+    // GitHub-style: register a loopat-generated deploy key; git clones via ssh.
+    const { publicKey } = await ensurePersonalKeypair(opts.userId)
+    if (publicKey && provider.registerDeployKey) {
+      try {
+        await provider.registerDeployKey(cred, { owner: login, name: opts.repoName }, `loopat:${opts.userId}`, publicKey, false)
+      } catch (e: any) {
+        return { ok: false, error: `register deploy key failed: ${e?.message ?? e}` }
+      }
+    }
+  } else {
+    // https-token git: https://<login>:<token>@host/path — GitLab/Code use the
+    // username + private_token as basic auth (GitHub PAT works the same way).
+    // Normalize http→https. (MVP: the token lands in the worktree's .git/config —
+    // fine for a private, user-owned personal repo; a credential-helper pass can
+    // harden it later.)
+    cloneUrl = repo.url.replace(
+      /^https?:\/\//,
+      `https://${encodeURIComponent(login)}:${encodeURIComponent(opts.token)}@`,
+    )
+  }
+
+  // Clone + git-crypt via the existing import path (commit author from the
+  // platform identity — some hosts reject non-corporate emails).
+  // Internal-setup hook (optional): the provider may seed default files into
+  // the fresh repo (provider configs, ssh keys, …). Only fires on auto-init.
+  const seed = provider.seedDefaults
+    ? (repoDir: string) =>
+        provider.seedDefaults!({
+          repoDir,
+          vaultDir: join(repoDir, ".loopat", "vaults", "default"),
+          userId: opts.userId,
+          login,
+        })
+    : undefined
+  const imp = await importPersonalFromRepo(opts.userId, cloneUrl, opts.cryptKey, { name: login, email }, seed)
+  if (!imp.ok) return { ok: false, error: imp.error, needsCryptKey: imp.needsCryptKey }
+  return {
+    ok: true,
+    repo: `${login}/${opts.repoName}`,
+    repoUrl: repo.url,
+    created: repo.created,
+    autoInitialized: imp.autoInitialized,
+    cryptKey: imp.cryptKey,
+  }
+}
+
+/** Back-compat thin wrapper — GitHub is just the default provider. */
+export async function setupPersonalViaGithub(opts: {
+  userId: string
+  token: string
+  repoName: string
+  baseUrl?: string
+  cryptKey?: string
+}) {
+  return setupPersonalViaProvider({ ...opts, provider: "github" })
+}
+
+/** List the user's repos via a provider (onboarding picker), "personal"-named
+ *  first. Empty when the provider can't list or the call fails. */
+export async function listPersonalReposViaProvider(opts: {
+  provider?: string
+  token: string
+  baseUrl?: string
+}): Promise<{ name: string; path: string }[]> {
+  await loadExtensionProviders()
+  const provider = getProvider(opts.provider ?? "github")
+  if (!provider?.listRepos) return []
+  let repos: { name: string; path: string }[]
+  try {
+    repos = await provider.listRepos({ token: opts.token, baseUrl: opts.baseUrl })
+  } catch {
+    return []
+  }
+  return repos.sort((a, b) => (b.name.includes("personal") ? 1 : 0) - (a.name.includes("personal") ? 1 : 0))
+}
+
+/** Validate a token by authenticating it against the provider. The onboarding
+ *  picker calls this to fail fast on a bad token instead of silently showing
+ *  an empty repo list. */
+export async function authenticateViaProvider(opts: {
+  provider?: string
+  token: string
+  baseUrl?: string
+}): Promise<{ ok: true; login: string } | { ok: false; error: string }> {
+  await loadExtensionProviders()
+  const provider = getProvider(opts.provider ?? "github")
+  if (!provider) return { ok: false, error: `unknown git host provider: ${opts.provider}` }
+  try {
+    const auth = await provider.authenticate({ token: opts.token, baseUrl: opts.baseUrl })
+    return { ok: true, login: auth.login }
+  } catch (e: any) {
+    return { ok: false, error: `${provider.id} auth failed: ${e?.message ?? e}` }
+  }
+}
+
+/** The provider's optional token-help hint (URL/text), for the onboarding UI. */
+export async function providerTokenHelp(providerId?: string): Promise<string | null> {
+  await loadExtensionProviders()
+  return getProvider(providerId ?? "github")?.tokenHelp ?? null
 }
 
 /**
@@ -482,6 +735,8 @@ export async function importPersonalFromRepo(
   userId: string,
   repoUrl: string,
   cryptKey?: string,
+  author?: { name?: string; email?: string },
+  seed?: (repoDir: string) => Promise<void>,
 ): Promise<
   | { ok: true; autoInitialized?: boolean; cryptKey?: string }
   | {
@@ -501,20 +756,22 @@ export async function importPersonalFromRepo(
     return { ok: false, error: "personal/ is not empty — refusing to overwrite" }
   }
 
+  // https-token urls carry their own auth (https://user:token@…) and need no
+  // ssh deploy key; ssh urls require the loopat-managed deploy key.
+  const isHttps = /^https?:\/\//.test(repoUrl)
   const priv = hostDeployKeyPath(userId)
-  if (!existsSyncBase(priv)) {
+  if (!isHttps && !existsSyncBase(priv)) {
     return { ok: false, error: "deploy keypair missing — re-register" }
   }
 
-  // Clone into a tmp dir using the user's deploy key. StrictHostKeyChecking=
-  // accept-new because we have no pre-populated known_hosts for github/gitlab
-  // on first run; UserKnownHostsFile=/dev/null avoids polluting any host file.
+  // Clone into a tmp dir. ssh uses the deploy key (StrictHostKeyChecking=
+  // accept-new, no pre-populated known_hosts on first run); https auths via url.
   const tmp = await mkdtemp(join(tmpdir(), `loopat-import-${userId}-`))
-  const gitSsh = sshCommandForUser(userId)
+  // Bootstrap: first clone of the personal repo uses the host deploy-key (no
+  // vault key exists yet). Every later op uses the user's vault key.
+  const cloneEnv = isHttps ? { ...process.env } : { ...process.env, GIT_SSH_COMMAND: personalSshCommand(userId) }
   try {
-    await execFileP("git", ["clone", "--", repoUrl, tmp], {
-      env: { ...process.env, GIT_SSH_COMMAND: gitSsh },
-    })
+    await execFileP("git", ["clone", "--", repoUrl, tmp], { env: cloneEnv })
   } catch (e: any) {
     await rm(tmp, { recursive: true, force: true }).catch(() => {})
     const msg = (e?.stderr || e?.message || String(e)).toString().trim().split("\n").slice(-3).join(" ")
@@ -576,7 +833,7 @@ export async function importPersonalFromRepo(
     }
   }
 
-  const init = await autoInitGitCrypt(tmp, userId)
+  const init = await autoInitGitCrypt(tmp, userId, author, seed)
   if (!init.ok) {
     await rm(tmp, { recursive: true, force: true }).catch(() => {})
     return { ok: false, error: init.error }
@@ -587,9 +844,31 @@ export async function importPersonalFromRepo(
   return { ok: true, autoInitialized: true, cryptKey: init.cryptKey }
 }
 
-function sshCommandForUser(userId: string): string {
-  const priv = hostDeployKeyPath(userId)
-  return `ssh -i ${priv} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null`
+/**
+ * TEAM key: the ssh command a git op uses to reach SHARED context — knowledge /
+ * notes / repos — as the user, with their OWN key from the selected vault
+ * (`vaults/<vault>/mounts/home/.ssh/id`). If the key isn't there the op simply
+ * fails: we deliberately do NOT fall back to the host deploy-key, so a loop
+ * never borrows access it wasn't granted. Authorization tracks the personal
+ * repo (which declares the team it connects to), not the host
+ * (see behavior/02-personal-permissions.md).
+ */
+function sshCommandForUser(userId: string, vault: string = "default"): string {
+  const vaultKey = join(personalVaultDir(userId, vault), "mounts", "home", ".ssh", "id")
+  return `ssh -i ${vaultKey} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null`
+}
+
+/**
+ * PERSONAL key: reaching the user's OWN personal repo (clone / pull / push) uses
+ * the host-managed per-user deploy-key — permanently, not just at bootstrap.
+ * personal access is a separate concern from the vault key (which reaches the
+ * team): the deploy-key + git-crypt key are the two external credentials that
+ * unlock a personal repo, both held in host-secrets/<user>; the vault key lives
+ * INSIDE the (now-unlocked) personal repo and only reaches the team. This avoids
+ * the recursion of "use a key stored in the repo to reach the repo itself".
+ */
+function personalSshCommand(userId: string): string {
+  return `ssh -i ${hostDeployKeyPath(userId)} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null`
 }
 
 async function swapPersonalDir(
@@ -598,6 +877,7 @@ async function swapPersonalDir(
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   const dir = personalDir(userId)
   try {
+    await mkdir(join(dir, ".."), { recursive: true })
     await rm(dir, { recursive: true, force: true })
     await rename(tmp, dir)
     const pm = personalMemoryDir(userId)
@@ -623,6 +903,8 @@ async function swapPersonalDir(
 async function autoInitGitCrypt(
   repoDir: string,
   userId: string,
+  author?: { name?: string; email?: string },
+  seed?: (repoDir: string) => Promise<void>,
 ): Promise<{ ok: true; cryptKey: string } | { ok: false; error: string }> {
   // git-crypt must be on the host; check early with a useful error
   try {
@@ -637,7 +919,8 @@ async function autoInitGitCrypt(
   // Local commit identity — picks valid antcode email for antcode workspaces
   // so the pre-receive hook doesn't reject the auto-init push.
   try {
-    await setCommitIdentity(repoDir, userId)
+    await execFileP("git", ["-C", repoDir, "config", "user.email", author?.email ?? "loopat@local"])
+    await execFileP("git", ["-C", repoDir, "config", "user.name", author?.name ?? "loopat"])
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
   }
@@ -675,6 +958,18 @@ async function autoInitGitCrypt(
   await mkdir(join(repoDir, "memory"), { recursive: true })
   if (!existsSyncBase(join(repoDir, "memory/MEMORY.md"))) {
     await writeFile(join(repoDir, "memory/MEMORY.md"), PERSONAL_MEMORY_INDEX_STUB)
+  }
+
+  // Internal-setup hook: let the provider seed default files (provider configs,
+  // ssh keys, …) into the working tree now. git-crypt is initialized, so
+  // anything written under .loopat/vaults/** is encrypted, and the scaffold
+  // commit below picks it up via `git add .loopat`. Non-fatal.
+  if (seed) {
+    try {
+      await seed(repoDir)
+    } catch (e: any) {
+      console.warn(`[loopat] seedDefaults hook failed: ${e?.message ?? e}`)
+    }
   }
 
   // Export the key BEFORE pushing so a push failure rolls back to a state
@@ -737,7 +1032,7 @@ async function autoInitGitCrypt(
 
   try {
     await execFileP("git", ["-C", repoDir, "push", "origin", `HEAD:${branch}`], {
-      env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+      env: { ...process.env, GIT_SSH_COMMAND: personalSshCommand(userId) },
     })
   } catch (e: any) {
     await rollbackSavedKey(userId)
@@ -820,7 +1115,7 @@ export async function inspectPersonalDirty(userId: string): Promise<PersonalDirt
   if (hasRemote) {
     try {
       await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"], {
-        env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+        env: { ...process.env, GIT_SSH_COMMAND: personalSshCommand(userId) },
         timeout: 15_000,
       })
     } catch {}
@@ -923,7 +1218,7 @@ export async function syncPersonalToRemote(
 
   try {
     await execFileP("git", ["-C", dir, "push", "origin", `HEAD:${branch}`], {
-      env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+      env: { ...process.env, GIT_SSH_COMMAND: personalSshCommand(userId) },
     })
   } catch (e: any) {
     const stderr = (e?.stderr ?? "").toString().trim()
@@ -933,12 +1228,87 @@ export async function syncPersonalToRemote(
 }
 
 /**
- * Pull from remote. Best-effort: fetches and merges. If there are conflicts,
- * returns conflict details so the UI can let the user choose.
+ * ff-only sync core — the loop-outside (no-AI) rule from docs/context-flow.md:
+ * rebase a checkout's local commits onto origin/<branch>. A clean rebase means
+ * local is now origin + local commits, linear, ready to ff-push. A real
+ * same-spot conflict is *held back*: we abort (local commits preserved —
+ * nothing is lost) and report the files so the caller can surface the choice
+ * (discard local / take remote / resolve in a loop). Never a blind merge.
+ */
+async function rebaseOntoOrigin(
+  dir: string,
+  branch: string,
+  sshCommand?: string,
+): Promise<{ ok: true } | { ok: false; error: string } | { ok: false; conflict: true; files: string[] }> {
+  const fetchEnv: Record<string, string> = { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+  if (sshCommand) fetchEnv.GIT_SSH_COMMAND = sshCommand
+  try {
+    await execFileP("git", ["-C", dir, "fetch", "origin"], { env: fetchEnv, timeout: 30_000 })
+  } catch (e: any) {
+    return { ok: false, error: `fetch failed: ${e?.stderr ?? e?.message ?? e}` }
+  }
+  // No upstream branch yet (empty remote) → nothing to rebase onto.
+  try {
+    await execFileP("git", ["-C", dir, "rev-parse", "--verify", "--quiet", `origin/${branch}`])
+  } catch {
+    return { ok: true }
+  }
+  try { await execFileP("git", ["-C", dir, "rebase", "--abort"]) } catch {}
+  try {
+    await execFileP("git", ["-C", dir, "rebase", `origin/${branch}`], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    })
+    return { ok: true }
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString()
+    let files: string[] = []
+    try {
+      const { stdout } = await execFileP("git", ["-C", dir, "diff", "--name-only", "--diff-filter=U"])
+      files = stdout.split("\n").filter((l) => l.trim())
+    } catch {}
+    try { await execFileP("git", ["-C", dir, "rebase", "--abort"]) } catch {}
+    if (files.length > 0 || /CONFLICT/.test(stderr)) return { ok: false, conflict: true, files }
+    return { ok: false, error: `rebase failed: ${stderr || e?.message || e}` }
+  }
+}
+
+/**
+ * Stage + commit local changes. Preserves the repo's existing author (set at
+ * import from the platform identity — some hosts reject non-corporate emails);
+ * only falls back to a local identity if none is configured.
+ */
+async function commitLocalChanges(
+  dir: string,
+  message: string,
+): Promise<{ ok: true; committed: boolean } | { ok: false; error: string }> {
+  try {
+    try { await execFileP("git", ["-C", dir, "config", "user.email"]) }
+    catch { await execFileP("git", ["-C", dir, "config", "user.email", "loopat@local"]) }
+    try { await execFileP("git", ["-C", dir, "config", "user.name"]) }
+    catch { await execFileP("git", ["-C", dir, "config", "user.name", "loopat"]) }
+    await execFileP("git", ["-C", dir, "add", "-A"])
+  } catch (e: any) {
+    return { ok: false, error: `git add failed: ${e?.stderr ?? e?.message ?? e}` }
+  }
+  let staged = false
+  try { await execFileP("git", ["-C", dir, "diff", "--cached", "--quiet"]) } catch { staged = true }
+  if (!staged) return { ok: true, committed: false }
+  try {
+    await execFileP("git", ["-C", dir, "commit", "-m", message])
+  } catch (e: any) {
+    return { ok: false, error: `commit failed: ${e?.stderr ?? e?.message ?? e}` }
+  }
+  return { ok: true, committed: true }
+}
+
+/**
+ * Pull = align this checkout to origin (the SoT). Commits local edits, rebases
+ * them onto origin/<branch> (held back on real conflict). With `force`, discards
+ * local entirely and takes the remote — the "take remote" escape hatch.
  */
 export type PersonalPullResult =
   | { ok: true; message: string }
-  | { ok: false; error: string; conflicts?: string[]; needsStash?: boolean }
+  | { ok: false; error: string; conflict?: boolean; files?: string[]; needsStash?: boolean }
 
 export async function pullPersonalFromRemote(
   userId: string,
@@ -949,120 +1319,54 @@ export async function pullPersonalFromRemote(
   if (!existsSyncBase(join(dir, ".git"))) {
     return { ok: false, error: "personal/ is not a git repo" }
   }
-
   let hasOrigin = false
-  try {
-    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
-    hasOrigin = true
-  } catch {}
-  if (!hasOrigin) {
-    return { ok: false, error: "no remote configured" }
-  }
+  try { await execFileP("git", ["-C", dir, "remote", "get-url", "origin"]); hasOrigin = true } catch {}
+  if (!hasOrigin) return { ok: false, error: "no remote configured" }
 
-  // Determine current branch
   let branch = "main"
   try {
     const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
-    const v = stdout.trim()
-    if (v) branch = v
-  } catch {}
-
-  // Check for uncommitted changes
-  let uncommitted = 0
-  try {
-    const { stdout } = await execFileP("git", ["-C", dir, "status", "--porcelain"])
-    uncommitted = stdout.split("\n").filter((l) => l.trim().length > 0).length
+    if (stdout.trim()) branch = stdout.trim()
   } catch {}
 
   if (force) {
-    // Force pull: discard ALL local state and reset to origin/<branch>.
-    // Runs regardless of uncommitted count — works around broken git state
-    // (stuck merge, corrupted index, hook failures) that normal pull can't fix.
+    // "Take the remote": discard ALL local state, re-align to origin. Doubles as
+    // the escape hatch for a wedged repo (stuck rebase/merge, dirty index).
+    const silent = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
     try {
-      const silentEnv = { ...process.env, GIT_TERMINAL_PROMPT: "0", GCM_INTERACTIVE: "never" }
-      // Abort any in-progress merge (ignore errors — there may not be one)
-      try { await execFileP("git", ["-C", dir, "merge", "--abort"], { env: silentEnv }) } catch {}
-      await execFileP("git", ["-C", dir, "reset", "--hard", "HEAD"], { env: silentEnv })
-      await execFileP("git", ["-C", dir, "clean", "-fd"], { env: silentEnv })
+      try { await execFileP("git", ["-C", dir, "rebase", "--abort"], { env: silent }) } catch {}
+      try { await execFileP("git", ["-C", dir, "merge", "--abort"], { env: silent }) } catch {}
       await execFileP("git", ["-C", dir, "fetch", "origin"], {
-        env: { ...silentEnv, GIT_SSH_COMMAND: sshCommandForUser(userId) },
-        timeout: 30_000,
+        env: { ...silent, GIT_SSH_COMMAND: personalSshCommand(userId) }, timeout: 30_000,
       })
-      await execFileP("git", ["-C", dir, "reset", "--hard", `origin/${branch}`], { env: silentEnv })
-      await execFileP("git", ["-C", dir, "clean", "-fd"], { env: silentEnv })
-      return { ok: true, message: "force pulled — reset to origin/" + branch }
+      await execFileP("git", ["-C", dir, "reset", "--hard", `origin/${branch}`], { env: silent })
+      await execFileP("git", ["-C", dir, "clean", "-fd"], { env: silent })
+      return { ok: true, message: `reset to origin/${branch}` }
     } catch (e: any) {
-      return { ok: false, error: `force pull failed: ${e?.stderr ?? e?.message ?? e}`, needsStash: true }
+      return { ok: false, error: `force pull failed: ${e?.stderr ?? e?.message ?? e}` }
     }
   }
 
-  if (uncommitted > 0) {
-    // Stash changes before pull
-    try {
-      await execFileP("git", ["-C", dir, "stash", "push", "-m", "loopat: auto-stash before pull"])
-    } catch (e: any) {
-      return { ok: false, error: `stash failed: ${e?.stderr ?? e?.message ?? e}`, needsStash: true }
-    }
+  // Normal pull: commit local edits so the tree is clean, then rebase onto origin.
+  const c = await commitLocalChanges(dir, "loopat: local personal edits")
+  if (!c.ok) return { ok: false, error: c.error }
+  const reb = await rebaseOntoOrigin(dir, branch, personalSshCommand(userId))
+  if (!reb.ok) {
+    if ("conflict" in reb) return { ok: false, error: "conflict with remote", conflict: true, files: reb.files }
+    return { ok: false, error: reb.error }
   }
-
-  // Fetch
-  try {
-    await execFileP("git", ["-C", dir, "fetch", "origin"], {
-      env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) },
-      timeout: 30_000,
-    })
-  } catch (e: any) {
-    return { ok: false, error: `fetch failed: ${e?.stderr ?? e?.message ?? e}` }
-  }
-
-  // Merge — abort any stuck merge state first (e.g. leftover from a previous
-  // failure, or a git-crypt hook that bailed mid-way).
-  try { await execFileP("git", ["-C", dir, "merge", "--abort"]) } catch {}
-
-  try {
-    await execFileP("git", ["-C", dir, "merge", `origin/${branch}`], {
-      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
-    })
-  } catch (e: any) {
-    const stderr = (e?.stderr ?? "").toString()
-    // Always abort after a failed merge to leave the repo clean
-    try { await execFileP("git", ["-C", dir, "merge", "--abort"]) } catch {}
-    if (stderr.includes("CONFLICT")) {
-      const conflicts: string[] = []
-      const lines = stderr.split("\n")
-      for (const line of lines) {
-        const match = line.match(/CONFLICT\s*\(.*?\):\s*Merge conflict in\s*(.+)/)
-        if (match) conflicts.push(match[1].trim())
-      }
-      try {
-        const { stdout } = await execFileP("git", ["-C", dir, "diff", "--name-only", "--diff-filter=U"])
-        const statusConflicts = stdout.split("\n").filter((l) => l.trim())
-        conflicts.push(...statusConflicts)
-      } catch {}
-      return { ok: false, error: "merge conflicts", conflicts: [...new Set(conflicts)] }
-    }
-    return { ok: false, error: `merge failed: ${stderr || e?.message || e}`, needsStash: true }
-  }
-
-  // Pop stash if we stashed earlier
-  if (uncommitted > 0) {
-    try {
-      await execFileP("git", ["-C", dir, "stash", "pop"])
-    } catch (e: any) {
-      // Stash pop conflict — user will need to resolve manually
-      return { ok: false, error: `pull succeeded but stash pop failed: ${e?.stderr ?? e?.message ?? e}. Your changes are still in stash.`, needsStash: true }
-    }
-  }
-
-  return { ok: true, message: "pulled successfully" }
+  return { ok: true, message: `aligned to origin/${branch}` }
 }
 
 /**
- * Push to remote. Stages, commits, and pushes. Returns conflict/error details.
+ * Push = land this checkout on origin (the SoT). Commits local edits, rebases
+ * onto origin/<branch> (held back on a real conflict — never a blind merge),
+ * then ff-pushes. Outside a loop there's no AI, so a conflict is surfaced
+ * (`conflict` + `files`), not swallowed.
  */
 export type PersonalPushResult =
   | { ok: true; message: string }
-  | { ok: false; error: string; needsPull?: boolean }
+  | { ok: false; error: string; conflict?: boolean; files?: string[]; needsPull?: boolean }
 
 export async function pushPersonalToRemote(
   userId: string,
@@ -1071,67 +1375,136 @@ export async function pushPersonalToRemote(
   if (!existsSyncBase(join(dir, ".git"))) {
     return { ok: false, error: "personal/ is not a git repo" }
   }
+  let hasOrigin = false
+  try { await execFileP("git", ["-C", dir, "remote", "get-url", "origin"]); hasOrigin = true } catch {}
+  if (!hasOrigin) return { ok: false, error: "no remote configured" }
 
-  // Author must be set
-  try {
-    await setCommitIdentity(dir, userId)
-  } catch (e: any) {
-    return { ok: false, error: `git config failed: ${e?.message ?? e}` }
-  }
-
-  // Stage everything
-  try {
-    await execFileP("git", ["-C", dir, "add", "-A"])
-  } catch (e: any) {
-    return { ok: false, error: `git add failed: ${e?.stderr ?? e?.message ?? e}` }
-  }
-
-  // Commit if there's anything staged
-  let hadStaged = false
-  try {
-    await execFileP("git", ["-C", dir, "diff", "--cached", "--quiet"])
-  } catch {
-    hadStaged = true
-  }
-  if (hadStaged) {
-    try {
-      await execFileP("git", ["-C", dir, "commit", "-m", "loopat: sync personal vault"])
-    } catch (e: any) {
-      return { ok: false, error: `commit failed: ${e?.stderr ?? e?.message ?? e}` }
-    }
-  }
-
-  // Determine target branch
   let branch = "main"
   try {
     const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
-    const v = stdout.trim()
-    if (v) branch = v
+    if (stdout.trim()) branch = stdout.trim()
   } catch {}
 
-  // Need an origin
-  let hasOrigin = false
-  try {
-    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
-    hasOrigin = true
-  } catch {}
-  if (!hasOrigin) {
-    return { ok: false, error: "no remote configured" }
+  const c = await commitLocalChanges(dir, "loopat: sync personal vault")
+  if (!c.ok) return { ok: false, error: c.error }
+  const reb = await rebaseOntoOrigin(dir, branch, personalSshCommand(userId))
+  if (!reb.ok) {
+    if ("conflict" in reb) return { ok: false, error: "conflict with remote", conflict: true, files: reb.files }
+    return { ok: false, error: reb.error }
   }
-
   try {
     await execFileP("git", ["-C", dir, "push", "origin", `HEAD:${branch}`], {
-      env: { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(userId) },
+      env: { ...process.env, GIT_SSH_COMMAND: personalSshCommand(userId) },
     })
   } catch (e: any) {
     const stderr = (e?.stderr ?? "").toString().trim()
-    if (stderr.includes("non-fast-forward") || stderr.includes("rejected") || stderr.includes("pull")) {
-      return { ok: false, error: `push rejected: remote has newer commits`, needsPull: true }
-    }
-    return { ok: false, error: `push failed: ${stderr || e?.message || e}` }
+    // We just rebased onto origin, so a rejection means the remote moved again
+    // between rebase and push (rare) — caller can simply retry.
+    return { ok: false, error: `push failed: ${stderr || e?.message || e}`, needsPull: true }
   }
+  return { ok: true, message: c.committed ? "committed and pushed" : "pushed" }
+}
 
-  return { ok: true, message: hadStaged ? "committed and pushed" : "pushed (no new changes)" }
+/**
+ * UI-loop notes worktree: a per-user checkout of notes, opened from origin/main,
+ * for editing team notes outside any AI loop (the no-AI "UI loop"). Disposable —
+ * rebuilt from origin if missing.
+ */
+export async function ensureUiNotesWorktree(user: string): Promise<void> {
+  // Only BUILD the worktree when it's missing. Do NOT re-clone/fetch on every
+  // read — that made every notes file-open run ensureUserContext (2 gitlab
+  // fetches) + a worktree rebuild, which was noticeably laggy. Keeping notes
+  // fresh is the UI's background-sync job (POST /api/notes/refresh), same as
+  // knowledge's background pull — not this per-read setup.
+  if (existsSyncBase(join(uiNotesDir(user), ".git"))) return
+  await ensureUserContext(user).catch(() => {})
+  await ensurePerUserContextWorktree(personalNotesDir(user), uiNotesDir(user), `ui/${user}`)
+}
+
+/**
+ * Save = land this user's notes edits on origin/main (the SoT). Commits, rebases
+ * onto origin/main (held back on a real conflict), ff-pushes HEAD:main. notes
+ * uses the host's default git auth (team origin), not a personal deploy key.
+ */
+export async function syncUiNotes(user: string): Promise<PersonalPushResult> {
+  const dir = uiNotesDir(user)
+  await ensureUiNotesWorktree(user)
+  const branch = await remoteDefaultBranch(dir)
+  const c = await commitLocalChanges(dir, "loopat: edit notes")
+  if (!c.ok) return { ok: false, error: c.error }
+  const userSsh = sshCommandForUser(user)
+  const reb = await rebaseOntoOrigin(dir, branch, userSsh)
+  if (!reb.ok) {
+    if ("conflict" in reb) return { ok: false, error: "conflict with remote", conflict: true, files: reb.files }
+    return { ok: false, error: reb.error }
+  }
+  try {
+    await execFileP("git", ["-C", dir, "push", "origin", `HEAD:${branch}`], {
+      env: { ...process.env, GIT_SSH_COMMAND: userSsh },
+    })
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `push failed: ${stderr || e?.message || e}`, needsPull: true }
+  }
+  return { ok: true, message: c.committed ? "saved & pushed" : "pushed" }
+}
+
+/**
+ * Refresh = the pull half of the notes UI loop: fetch + ff-only merge
+ * origin/main into the user's worktree. Skips silently if the worktree has
+ * diverged (committed-but-unpushed local edits) — those reconcile on save.
+ */
+export async function ffUpdateUiNotes(
+  user: string,
+): Promise<{ ok: true } | { ok: false; diverged?: boolean; error: string }> {
+  const dir = uiNotesDir(user)
+  await ensureUiNotesWorktree(user)
+  const branch = await remoteDefaultBranch(dir)
+  try {
+    await execFileP("git", ["-C", dir, "fetch", "origin"], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: sshCommandForUser(user) }, timeout: 30_000,
+    })
+  } catch (e: any) {
+    return { ok: false, error: `fetch failed: ${e?.stderr ?? e?.message ?? e}` }
+  }
+  // No upstream yet → nothing to pull.
+  try {
+    await execFileP("git", ["-C", dir, "rev-parse", "--verify", "--quiet", `origin/${branch}`])
+  } catch {
+    return { ok: true }
+  }
+  try {
+    await execFileP("git", ["-C", dir, "merge", "--ff-only", `origin/${branch}`], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    })
+    return { ok: true }
+  } catch {
+    // Not ff (local unpushed commits). Leave it; the next save rebases.
+    return { ok: false, diverged: true, error: "diverged — save your edits first" }
+  }
+}
+
+/**
+ * How many commits the user's notes worktree is behind origin/main (after a
+ * fetch). Drives the "remote updated" hint. 0 = up to date.
+ */
+export async function notesBehind(user: string): Promise<number> {
+  const dir = uiNotesDir(user)
+  await ensureUiNotesWorktree(user)
+  const branch = await remoteDefaultBranch(dir)
+  try {
+    await execFileP("git", ["-C", dir, "fetch", "origin"], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: sshCommandForUser(user) }, timeout: 30_000,
+    })
+  } catch {
+    return 0
+  }
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "rev-list", "--count", `HEAD..origin/${branch}`])
+    return parseInt(stdout.trim(), 10) || 0
+  } catch {
+    return 0
+  }
 }
 
 /**
@@ -1287,7 +1660,7 @@ export type RepoSyncResult =
  * failures are tolerated (offline / auth glitch) — status still reflects
  * last-known remote state.
  */
-export async function inspectRepoSync(dir: string): Promise<RepoSyncStatus> {
+export async function inspectRepoSync(dir: string, user?: string): Promise<RepoSyncStatus> {
   if (!existsSyncBase(dir) || !existsSyncBase(join(dir, ".git"))) {
     return { isGitRepo: false, hasRemote: false, branch: "", ahead: 0, behind: 0, uncommitted: 0 }
   }
@@ -1306,7 +1679,8 @@ export async function inspectRepoSync(dir: string): Promise<RepoSyncStatus> {
 
   if (hasRemote) {
     try {
-      await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"], { timeout: 15_000 })
+      const env = user ? { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(user) } : process.env
+      await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"], { env, timeout: 15_000 })
     } catch {}
   }
 
@@ -1336,7 +1710,7 @@ export async function inspectRepoSync(dir: string): Promise<RepoSyncStatus> {
  * changes (we don't auto-stash workspace repos — caller decides) and on
  * any non-ff condition.
  */
-export async function pullRepoFromRemote(dir: string): Promise<RepoSyncResult> {
+export async function pullRepoFromRemote(dir: string, user?: string): Promise<RepoSyncResult> {
   if (!existsSyncBase(join(dir, ".git"))) {
     return { ok: false, error: "not a git repo" }
   }
@@ -1365,10 +1739,20 @@ export async function pullRepoFromRemote(dir: string): Promise<RepoSyncResult> {
   }
 
   try {
-    await execFileP("git", ["-C", dir, "fetch", "origin"], { timeout: 30_000 })
+    const env = user ? { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(user) } : process.env
+    await execFileP("git", ["-C", dir, "fetch", "origin"], { env, timeout: 30_000 })
   } catch (e: any) {
     return { ok: false, error: `fetch failed: ${e?.stderr ?? e?.message ?? e}` }
   }
+
+  // Nothing new on origin → report "already up to date" so callers (e.g. the
+  // background sync on entering a vault) can skip a needless refetch/redraw.
+  let behind = 0
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "rev-list", "--count", `HEAD..origin/${branch}`])
+    behind = parseInt(stdout.trim(), 10) || 0
+  } catch {}
+  if (behind === 0) return { ok: true, message: "already up to date" }
 
   try {
     await execFileP("git", ["-C", dir, "merge", "--ff-only", `origin/${branch}`])
@@ -1377,7 +1761,7 @@ export async function pullRepoFromRemote(dir: string): Promise<RepoSyncResult> {
     return { ok: false, error: `merge --ff-only failed (diverged from origin/${branch}?): ${stderr || e?.message || e}` }
   }
 
-  return { ok: true, message: `pulled origin/${branch}` }
+  return { ok: true, message: `pulled origin/${branch} (${behind} commit${behind > 1 ? "s" : ""})` }
 }
 
 /**
@@ -1385,7 +1769,7 @@ export async function pullRepoFromRemote(dir: string): Promise<RepoSyncResult> {
  * non-ff by default, which is exactly the abort-on-conflict behavior we
  * want. Caller pulls first if rejected.
  */
-export async function pushRepoToRemote(dir: string): Promise<RepoSyncResult> {
+export async function pushRepoToRemote(dir: string, user?: string): Promise<RepoSyncResult> {
   if (!existsSyncBase(join(dir, ".git"))) {
     return { ok: false, error: "not a git repo" }
   }
@@ -1405,13 +1789,59 @@ export async function pushRepoToRemote(dir: string): Promise<RepoSyncResult> {
   if (!branch) return { ok: false, error: "HEAD is detached" }
 
   try {
-    await execFileP("git", ["-C", dir, "push", "origin", `HEAD:${branch}`])
+    const env = user ? { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(user) } : process.env
+    await execFileP("git", ["-C", dir, "push", "origin", `HEAD:${branch}`], { env })
   } catch (e: any) {
     const stderr = (e?.stderr ?? "").toString().trim()
     return { ok: false, error: `push failed: ${stderr || e?.message || e}` }
   }
 
   return { ok: true, message: `pushed to origin/${branch}` }
+}
+
+/**
+ * Promote a just-written knowledge `.loopat/config.json` (repos/notes roster)
+ * back to the knowledge repo's origin: stage + commit + push with the vault key.
+ * The config was written by saveKnowledgeConfig(user, …) into the per-user
+ * knowledge clone. "nothing to commit" is success (idempotent save).
+ */
+export async function promoteKnowledgeConfig(user: string): Promise<RepoSyncResult> {
+  const dir = personalKnowledgeDir(user)
+  if (!existsSyncBase(join(dir, ".git"))) return { ok: false, error: "knowledge repo not cloned" }
+  await execFileP("git", ["-C", dir, "add", ".loopat/config.json"]).catch(() => {})
+  try {
+    await execFileP("git", ["-C", dir, "-c", "user.email=loopat@local", "-c", "user.name=loopat",
+      "commit", "-m", "chore(loopat): update .loopat/config.json (repos/notes roster)"])
+  } catch (e: any) {
+    if (/nothing to commit/i.test((e?.stdout ?? e?.stderr ?? "").toString())) return { ok: true, message: "no change" }
+    return { ok: false, error: `commit failed: ${e?.stderr ?? e?.message ?? e}` }
+  }
+  return await pushRepoToRemote(dir, user)
+}
+
+/**
+ * The user's per-vault SSH public keys — the keys a loop authenticates to TEAM
+ * repos with (knowledge / notes / repos), one per vault. This is what the user
+ * must register on the team git host. Distinct from the deploy key (host-
+ * secrets, personal-repo only). Reads vaults/<v>/mounts/home/.ssh/id.pub, or
+ * derives it from the private key.
+ */
+export async function listVaultPublicKeys(user: string): Promise<{ vault: string; publicKey: string }[]> {
+  const { listVaults } = await import("./vaults")
+  const out: { vault: string; publicKey: string }[] = []
+  for (const vault of listVaults(user)) {
+    const sshDir = join(personalVaultDir(user, vault), "mounts", "home", ".ssh")
+    const pubPath = join(sshDir, "id.pub")
+    const keyPath = join(sshDir, "id")
+    let pub = ""
+    if (existsSyncBase(pubPath)) {
+      pub = (await readFile(pubPath, "utf8")).trim()
+    } else if (existsSyncBase(keyPath)) {
+      try { const { stdout } = await execFileP("ssh-keygen", ["-y", "-f", keyPath]); pub = stdout.trim() } catch {}
+    }
+    if (pub) out.push({ vault, publicKey: pub })
+  }
+  return out
 }
 
 /**
@@ -1574,15 +2004,105 @@ async function ensureContextWorktree(repo: string, path: string, branchName: str
 
   // Stale state (old symlink, empty dir, leftover from manual cleanup) → wipe + create.
   try { await rm(path, { recursive: true, force: true }) } catch {}
-  await execFileP("git", ["-C", repo, "worktree", "add", "-b", branchName, path])
+  try { await execFileP("git", ["-C", repo, "worktree", "prune"]) } catch {}
+  // ① pull (docs/context-flow.md): open the worktree from origin's default
+  // branch so the loop starts from latest consensus, not a stale local HEAD.
+  const start = await remoteStartPoint(repo)
+  // -B (not -b): reset the branch if it lingers from a removed worktree, so a
+  // rebuild always re-opens cleanly from the start point.
+  const tail = ["-B", branchName, path]
+  if (start) tail.push(start)
+
+  // git-crypt + worktree: the git-crypt key lives in the MAIN repo's
+  // `.git/git-crypt`, but a worktree's gitdir is separate and has no key — so a
+  // normal `worktree add` checkout runs the smudge filter, can't find the key,
+  // and fails ("Unable to open key file"). For a git-crypt repo, add WITHOUT
+  // checkout, then `git-crypt unlock` the worktree with the host key: that
+  // installs the key into the worktree's gitdir AND decrypts the working tree.
+  if (existsSyncBase(join(repo, ".git", "git-crypt"))) {
+    // git-crypt + worktree: a worktree's gitdir has no git-crypt key, so the
+    // checkout's smudge filter crashes ("Unable to open key file") — and
+    // git-crypt doesn't support worktrees anyway (it wants a `.git` dir). We
+    // don't NEED the worktree's vaults decrypted: the sandbox's vault mounts
+    // read the MAIN repo's already-unlocked `personal/.loopat/vaults`. So
+    // neutralize the smudge filter (`smudge=cat`, `required=false`) — the
+    // git-crypt'd files (vaults/**) land encrypted-as-is, everything else
+    // (memory, etc.) checks out plainly.
+    await execFileP("git", ["-C", repo, "-c", "filter.git-crypt.smudge=cat", "-c", "filter.git-crypt.required=false", "worktree", "add", ...tail])
+  } else {
+    await execFileP("git", ["-C", repo, "worktree", "add", ...tail])
+  }
+}
+
+/**
+ * ① pull, per docs/context-flow.md: a loop starts from consensus. Best-effort
+ * fetch origin, then return `origin/main` as the worktree start-point so the
+ * loop opens from the latest shared state. Returns null to fall back to local
+ * HEAD (solo / offline / no remote / no origin/main yet).
+ */
+/** The remote's default branch (origin/HEAD) — e.g. main or master. Falls back
+ *  to "main". loopat must NOT assume "main": team repos are often on "master". */
+async function remoteDefaultBranch(dir: string): Promise<string> {
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+    const b = stdout.trim().replace(/^origin\//, "")
+    if (b) return b
+  } catch {}
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "ls-remote", "--symref", "origin", "HEAD"])
+    const m = stdout.match(/ref:\s+refs\/heads\/(\S+)\s+HEAD/)
+    if (m?.[1]) return m[1]
+  } catch {}
+  return "main"
+}
+
+async function remoteStartPoint(repo: string, sshCommand?: string): Promise<string | null> {
+  try {
+    await execFileP("git", ["-C", repo, "remote", "get-url", "origin"])
+  } catch {
+    return null
+  }
+  try {
+    const env = sshCommand ? { ...process.env, GIT_SSH_COMMAND: sshCommand } : process.env
+    await execFileP("git", ["-C", repo, "fetch", "--quiet", "origin"], { env, timeout: 15_000 })
+  } catch {}
+  const branch = await remoteDefaultBranch(repo)
+  try {
+    await execFileP("git", ["-C", repo, "rev-parse", "--verify", "--quiet", `origin/${branch}^{commit}`])
+    return `origin/${branch}`
+  } catch {
+    return null
+  }
+}
+
+/**
+ * Worktree from a PER-USER context main repo. When the main repo is absent (the
+ * user declared no remote for this context — see ensureUserContext's strict
+ * rule), the loop gets an EMPTY dir, never a fallback to a workspace default.
+ */
+async function ensurePerUserContextWorktree(repo: string, path: string, branch: string) {
+  if (!existsSyncBase(join(repo, ".git"))) {
+    try { await rm(path, { recursive: true, force: true }) } catch {}
+    await mkdir(path, { recursive: true })
+    return
+  }
+  await ensureContextWorktree(repo, path, branch)
 }
 
 export async function ensureContextMounts(id: string, createdBy: string) {
   await mkdir(loopContextDir(id), { recursive: true })
-  await ensureContextWorktree(workspaceKnowledgeDir(), loopContextKnowledge(id), `loop/${id}`)
-  await ensureContextWorktree(workspaceNotesDir(), loopContextNotes(id), `loop/${id}`)
-  await ensureSymlink(loopContextPersonal(id), personalDir(createdBy))
-  await ensureSymlink(loopContextRepos(id), workspaceReposDir())
+  // knowledge / notes are per-user (cloned by ensureUserContext from the user's
+  // personal-declared remotes). Each worktree opens from origin/main — a fresh
+  // pull of consensus; the local main repo is just the fetch cache + worktree
+  // host (docs/context-flow.md). Empty when the user declared no remote.
+  await ensurePerUserContextWorktree(personalKnowledgeDir(createdBy), loopContextKnowledge(id), `loop/${id}`)
+  await ensurePerUserContextWorktree(personalNotesDir(createdBy), loopContextNotes(id), `loop/${id}`)
+  // personal is also a per-loop worktree — same shape, wired to the user's
+  // private remote. ensureContextWorktree falls back to a symlink when
+  // personal/ isn't a git repo yet.
+  await ensureContextWorktree(personalDir(createdBy), loopContextPersonal(id), `loop/${id}`)
+  await mkdir(personalReposDir(createdBy), { recursive: true })
+  await ensureSymlink(loopContextRepos(id), personalReposDir(createdBy))
 }
 
 export async function listLoops(): Promise<LoopMeta[]> {
@@ -1657,16 +2177,34 @@ export async function createLoop(opts: {
   await composeLoopClaudeConfig(id, opts.createdBy, opts.profiles)
   await writeLoopSettings(id)
 
+  // Pull the per-user knowledge/notes FIRST: clones the user's knowledge repo
+  // (from personal.knowledge) and reads its .loopat/config.json for the notes
+  // remote + repo roster — which the workdir clone-on-demand below depends on.
+  // Surface any clone failures (bad key / no access) as a loop banner so the
+  // user isn't left with a silently-empty context.
+  const ctxWarnings = await ensureUserContext(opts.createdBy, opts.vault ?? "default").catch(
+    (e: any) => { console.warn(`[loopat] ensureUserContext(${opts.createdBy}): ${e?.message ?? e}`); return [`context init failed: ${e?.message ?? e}`] },
+  )
+  if (ctxWarnings.length) meta.contextWarnings = ctxWarnings
+
   // workdir = git worktree add (if repo selected) OR plain mkdir
   if (opts.repo) {
-    const repoPath = workspaceRepoDir(opts.repo)
-    if (!existsSync(repoPath)) {
-      throw new Error(`repo "${opts.repo}" not found in context/repos/`)
+    // clone + fetch as the user (their vault key), not the host's ssh.
+    const userSsh = sshCommandForUser(opts.createdBy, opts.vault ?? "default")
+    // clone-on-demand: pull the repo down only now that a loop actually needs it
+    if (!(await ensureRepoCloned(opts.createdBy, opts.repo, userSsh))) {
+      throw new Error(`repo "${opts.repo}" not found / clone failed`)
     }
+    const repoPath = personalRepoDir(opts.createdBy, opts.repo)
     const branch = `loop/${(await shortBranchSlug(meta.title))}-${id.slice(0, 6)}`
     try {
-      // best-effort worktree add (creates a new branch off origin/HEAD or current HEAD)
-      await execFileP("git", ["-C", repoPath, "worktree", "add", "-b", branch, loopWorkdir(id)])
+      // ① pull (docs/context-flow.md): base the workdir branch on origin/main
+      // (best-effort fetch) so it starts from latest consensus; fall back to
+      // local HEAD when there's no remote / no origin/main.
+      const start = await remoteStartPoint(repoPath, userSsh)
+      const wtArgs = ["-C", repoPath, "worktree", "add", "-b", branch, loopWorkdir(id)]
+      if (start) wtArgs.push(start)
+      await execFileP("git", wtArgs)
       meta.repo = opts.repo
       meta.branch = branch
     } catch (e: any) {
@@ -1678,6 +2216,7 @@ export async function createLoop(opts: {
     await mkdir(loopWorkdir(id), { recursive: true })
   }
 
+  // (ensureUserContext already ran above, before the workdir clone.)
   await ensureContextMounts(id, effectiveDriver(meta))
   await writeFile(loopMetaPath(id), JSON.stringify(meta, null, 2))
   return meta

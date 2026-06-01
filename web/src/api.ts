@@ -22,6 +22,10 @@ export type LoopMeta = {
   rfdRequestedBy?: string
   repo?: string
   branch?: string
+  /** Context-setup problems captured at loop creation (e.g. the per-user
+   *  knowledge/notes clone failed). Shown as a warning banner in the loop view
+   *  so a silently-empty context doesn't go unnoticed. */
+  contextWarnings?: string[]
   archived?: boolean
   archivedAt?: string
   /** If true, /share/:id is publicly viewable. Toggle via setLoopPublic. */
@@ -165,9 +169,28 @@ export type ManagedRepoInfo = {
 export type PersonalStatus = {
   userId: string
   personalRepo: string | null
+  /** Deploy key (host-secrets) — for the personal repo only. */
   publicKey: string | null
+  /** Per-vault SSH public keys — the keys a loop uses for TEAM repos
+   *  (knowledge / notes / repos). One per vault; this is what to register on
+   *  the team git host. */
+  vaultKeys?: { vault: string; publicKey: string }[]
   imported: boolean
   managedRepo: ManagedRepoInfo | null
+  gitHost?: { provider: string; baseUrl: string | null; defaultRepo?: string; tokenHelp?: string | null }
+}
+
+export async function listPersonalRepos(
+  token: string,
+): Promise<{ ok: boolean; repos: { name: string; path: string }[]; login?: string; error?: string }> {
+  const r = await apiFetch("/api/personal/repos", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ token }),
+  })
+  const j = await r.json().catch(() => ({}) as any)
+  if (!r.ok) return { ok: false, repos: [], error: j?.error ?? "request failed" }
+  return { ok: j.ok !== false, repos: Array.isArray(j.repos) ? j.repos : [], login: j.login, error: j.error }
 }
 
 export async function getPersonalStatus(): Promise<PersonalStatus | null> {
@@ -246,7 +269,8 @@ export async function deletePersonalVault(
 export async function pullPersonalVault(opts?: { force?: boolean }): Promise<{
   ok: boolean
   error?: string
-  conflicts?: string[]
+  conflict?: boolean
+  files?: string[]
   needsStash?: boolean
   message?: string
 }> {
@@ -260,7 +284,8 @@ export async function pullPersonalVault(opts?: { force?: boolean }): Promise<{
     return {
       ok: false,
       error: j.error ?? `pull failed (${r.status})`,
-      conflicts: j.conflicts,
+      conflict: j.conflict,
+      files: j.files,
       needsStash: j.needsStash,
     }
   }
@@ -270,6 +295,8 @@ export async function pullPersonalVault(opts?: { force?: boolean }): Promise<{
 export async function pushPersonalVault(): Promise<{
   ok: boolean
   error?: string
+  conflict?: boolean
+  files?: string[]
   needsPull?: boolean
   message?: string
 }> {
@@ -279,6 +306,8 @@ export async function pushPersonalVault(): Promise<{
     return {
       ok: false,
       error: j.error ?? `push failed (${r.status})`,
+      conflict: j.conflict,
+      files: j.files,
       needsPull: j.needsPull,
     }
   }
@@ -354,6 +383,44 @@ export async function importPersonal(
   }
   return {
     ok: true,
+    autoInitialized: !!j.autoInitialized,
+    cryptKey: typeof j.cryptKey === "string" ? j.cryptKey : null,
+  }
+}
+
+// Onboard personal via a GitHub PAT: loopat creates the repo, registers the
+// deploy key, clones + handles git-crypt. The token is used host-side only.
+export async function setupPersonalGithub(
+  token: string,
+  repoName?: string,
+  cryptKey?: string,
+  baseUrl?: string,
+): Promise<{
+  ok: boolean
+  error?: string
+  needsCryptKey?: boolean
+  repo?: string
+  created?: boolean
+  autoInitialized?: boolean
+  cryptKey?: string | null
+}> {
+  const payload: Record<string, string> = { token }
+  if (repoName) payload.repoName = repoName
+  if (cryptKey) payload.cryptKey = cryptKey
+  if (baseUrl) payload.baseUrl = baseUrl
+  const r = await apiFetch("/api/personal/github", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(payload),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) {
+    return { ok: false, error: j.error ?? `github setup failed (${r.status})`, needsCryptKey: !!j.needsCryptKey }
+  }
+  return {
+    ok: true,
+    repo: typeof j.repo === "string" ? j.repo : undefined,
+    created: !!j.created,
     autoInitialized: !!j.autoInitialized,
     cryptKey: typeof j.cryptKey === "string" ? j.cryptKey : null,
   }
@@ -663,6 +730,37 @@ export async function vaultWrite(vault: VaultId, path: string, content: string):
   return (await r.json()) as { ok: boolean; commit?: string; error?: string }
 }
 
+// Save notes to the shared remote (the no-AI UI loop): commit + rebase onto
+// origin/main + ff-push. A real conflict is held back (local edit kept).
+export async function saveNotes(): Promise<{
+  ok: boolean
+  conflict?: boolean
+  files?: string[]
+  needsPull?: boolean
+  error?: string
+  message?: string
+}> {
+  const r = await apiFetch("/api/notes/save", { method: "POST" })
+  const j = await r.json().catch(() => ({}) as any)
+  if (!r.ok) return { ok: false, conflict: j.conflict, files: j.files, needsPull: j.needsPull, error: j.error ?? `save failed (${r.status})` }
+  return { ok: true, message: j.message }
+}
+
+// How many commits notes is behind origin (drives the "remote updated" hint).
+export async function notesBehind(): Promise<number> {
+  const r = await apiFetch("/api/notes/behind")
+  const j = await r.json().catch(() => ({}) as any)
+  return typeof j.behind === "number" ? j.behind : 0
+}
+
+// Refresh = ff-pull origin into the notes worktree. `diverged` means you have
+// unsaved local edits — the client keeps its draft and just re-reads.
+export async function refreshNotes(): Promise<{ ok: boolean; diverged?: boolean; error?: string }> {
+  const r = await apiFetch("/api/notes/refresh", { method: "POST" })
+  const j = await r.json().catch(() => ({}) as any)
+  return { ok: !!j.ok, diverged: j.diverged, error: j.error }
+}
+
 export async function vaultCreateFile(vault: VaultId, path: string): Promise<{ ok: boolean; error?: string }> {
   const r = await apiFetch(`/api/workspace/file?vault=${vault}`, {
     method: "POST",
@@ -696,12 +794,28 @@ export async function vaultBacklinks(vault: VaultId, path: string): Promise<Back
   return (j.backlinks ?? []) as Backlink[]
 }
 
-export type RepoEntry = { name: string; path: string; remote?: string }
-export async function listRepos(): Promise<RepoEntry[]> {
-  const r = await apiFetch(`/api/workspace/repos`)
-  if (!r.ok) return []
+// Context repos roster — DECLARATIVE, lives in the knowledge repo's
+// .loopat/config.json (notes remote + repos[]). Physical clones stay
+// on-demand at loop creation. Edited via the /context/repos page.
+export type ContextRepoSpec = { name: string; git: string }
+export type ContextRepoRoster = { notes: { git: string } | null; repos: ContextRepoSpec[] }
+
+export async function getContextRepos(): Promise<ContextRepoRoster> {
+  const r = await apiFetch(`/api/context/repos`)
+  if (!r.ok) return { notes: null, repos: [] }
   const j = await r.json()
-  return (j.repos ?? []) as RepoEntry[]
+  return { notes: j.notes ?? null, repos: (j.repos ?? []) as ContextRepoSpec[] }
+}
+
+export async function putContextRepos(roster: ContextRepoRoster): Promise<{ ok: boolean; error?: string; savedLocally?: boolean }> {
+  const r = await apiFetch(`/api/context/repos`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(roster),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `http ${r.status}`, savedLocally: j.savedLocally }
+  return { ok: true }
 }
 
 // Sandbox API client removed — sandbox concept replaced by profiles
@@ -722,26 +836,6 @@ export async function appendChatHistory(loopId: string, text: string): Promise<v
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ text }),
   })
-}
-
-export type RepoDetail = RepoEntry & {
-  branch?: string
-  status: "online" | "offline"
-  readme?: string
-  recentLoops: LoopMeta[]
-}
-
-export async function getRepo(name: string): Promise<RepoDetail | null> {
-  const r = await apiFetch(`/api/workspace/repo/${encodeURIComponent(name)}`)
-  if (!r.ok) return null
-  return (await r.json()) as RepoDetail
-}
-
-export async function pullRepo(name: string): Promise<{ ok: boolean; output?: string; error?: string }> {
-  const r = await apiFetch(`/api/workspace/repo/${encodeURIComponent(name)}/pull`, { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `http ${r.status}` }
-  return { ok: true, output: j.output }
 }
 
 // ── Unified workspace-resource sync (knowledge / notes / repos) ──
@@ -780,17 +874,6 @@ export async function syncPush(r: SyncResource): Promise<{ ok: boolean; message?
   const j = await res.json().catch(() => ({}))
   if (!res.ok) return { ok: false, error: j.error ?? `http ${res.status}` }
   return { ok: true, message: j.message }
-}
-
-export async function addRepo(opts: { name: string; source: string }): Promise<{ ok: boolean; name?: string; kind?: "clone" | "symlink"; error?: string }> {
-  const r = await apiFetch(`/api/workspace/repos`, {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(opts),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `http ${r.status}` }
-  return { ok: true, name: j.name, kind: j.kind }
 }
 
 // ── kanban ──
@@ -1230,6 +1313,8 @@ export type ProviderDisk = {
   baseUrl: string
   /** Plain string; may contain `${VAR}` references resolved against vault envs/ at load. */
   apiKey?: string
+  /** "bearer" sends key as Authorization: Bearer instead of x-api-key. */
+  authScheme?: "bearer"
   maxContextTokens?: number
   enabled?: boolean
 }
@@ -1688,28 +1773,6 @@ export async function spawnLoopFromThread(
   const j = await r.json().catch(() => ({}))
   if (!r.ok) return { error: j.error ?? `spawn failed (${r.status})` }
   return { loopId: j.loopId, seedPrompt: j.seedPrompt, messageCount: j.messageCount }
-}
-
-// ── onboarding ──
-
-export type OnboardingStatus = { state: "fresh" | "started" | "done"; loopId?: string }
-
-export async function getOnboarding(): Promise<OnboardingStatus> {
-  const r = await apiFetch("/api/onboarding")
-  if (!r.ok) return { state: "fresh" }
-  return (await r.json()) as OnboardingStatus
-}
-
-export async function startOnboarding(): Promise<{ loopId?: string; error?: string }> {
-  const r = await apiFetch("/api/onboarding/start", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { error: j.error ?? "start failed" }
-  return { loopId: j.loopId }
-}
-
-export async function markOnboardingDone(): Promise<boolean> {
-  const r = await apiFetch("/api/onboarding/done", { method: "POST" })
-  return r.ok
 }
 
 // ── MCP servers ──

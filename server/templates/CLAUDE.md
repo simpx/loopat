@@ -14,7 +14,7 @@ You see a virtualized filesystem, all rooted under `/loopat/`:
 - `/loopat/context/knowledge/`      — workspace's distilled docs. **Your private git worktree** on branch `loop/<id>`. Read-only by default; rw if the loop opted in. Other loops see your edits only after you publish (see below).
 - `/loopat/context/notes/`          — workspace prose layer (rw). **Your private git worktree** on branch `loop/<id>`. `inbox.md`, `focus.md`, plus `memory/` (team memory). Other loops see your edits only after you publish.
 - `/loopat/context/personal/`       — your driver's private space (rw). Includes `memory/` (personal memory) and `.loopat/config.json` (per-user config).
-- `/loopat/context/repos/<name>/`   — workspace repos (rw). All repos registered in this workspace. The current loop's workdir is typically a worktree of one of them.
+- `/loopat/context/repos/<name>/`   — workspace repos (rw), **clone-on-demand**. Only already-cloned repos exist as subdirs; the full roster (with git urls) is in `repos/REPOS.md`. Need one that isn't there yet? `git clone <git> /loopat/context/repos/<name>`. The current loop's workdir is typically a worktree of one of them.
 - `$HOME` (`/home/$USER`)           — per-loop overlayfs (docker container-layer semantics). Persistent across sandbox restarts; pip/npm installs, shell history, dotfiles survive. The sandbox arrives pre-configured: `~/.ssh/`, `~/.config/gh/`, your `~/.gitconfig`, and any other CLI configs the user set up — already in place. Just use them.
 
 Network is open (host network is shared). Use it for API calls, git fetch, package installs, etc.
@@ -31,24 +31,11 @@ Everything outside `/loopat/` (host's other home dirs, `/etc/private`, etc.) is 
 - `/loopat/context/repos/<name>/` — rw, but **don't commit directly** into a main repo. Commits go through the workdir worktree (which sits on a `loop/<slug>-<id6>` branch). Reading other repos is encouraged for cross-repo work.
 - Cross-doc references use wikilink `[[basename]]` (no `.md`), Obsidian-style. The Context tab UI renders these clickable + builds backlinks.
 
-## publishing context edits
+## publishing context edits (promote)
 
-`notes/` and `knowledge/` are per-loop git worktrees. Your edits stay on branch `loop/<id>` until you publish them. To publish:
+`notes/` and `knowledge/` are per-loop git worktrees — your edits stay on branch `loop/<id>` until you **promote** them into shared `main`. Use the **`/promote`** skill: it merges in the latest, pushes to `main` (or opens a PR for gated context like `knowledge`/repos), and walks you through any conflict — which you, the loop's AI, resolve in place (you're the merge agent; no other agent, no script). This is the ② edge of `docs/context-flow.md`.
 
-    cd /loopat/context/notes        # or knowledge
-    git add -A && git commit -m "..."
-    git merge <trunk>               # pull in concurrent edits from other loops
-    git push . HEAD:<trunk>         # ff-push; rejected if trunk moved out from under you
-
-`<trunk>` is the trunk branch name (typically `main` or `master`) — your runtime context block lists it.
-
-If `git push` is rejected with `non-fast-forward`, the trunk moved while you were merging. Run `git merge <trunk>` again, resolve any new conflicts, push again. The retry loop converges.
-
-**On conflict** during merge: edit the conflicted files (markers are visible), `git add`, `git commit` to finish the merge. You're the merge agent — resolve semantically. Concurrent loops likely added context, not contradicted you. To abandon a merge cleanly: `git merge --abort`.
-
-**When to publish**: when an edit is genuinely meant for the workspace, not on every save. Working notes / scratch can live unpublished as long as the loop lives.
-
-**Runtime never auto-publishes.** If you don't push, your edits stay in the worktree and persist as long as the loop does.
+**When to promote**: when an edit is genuinely meant for the workspace, not on every save. Working notes / scratch can live unpromoted as long as the loop lives. **Runtime never auto-promotes** — if you don't promote, your edits stay in the worktree and persist as long as the loop does.
 
 ## .claude config tiers
 

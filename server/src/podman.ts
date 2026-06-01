@@ -36,9 +36,9 @@
 import { execFile, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
 import { existsSync } from "node:fs"
-import { copyFile, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
-import { join } from "node:path"
+import { join, dirname } from "node:path"
 import { promisify } from "node:util"
 import {
   WORKSPACE,
@@ -46,12 +46,12 @@ import {
   loopClaudeDir,
   loopsDir,
   loopContextChatDir,
-  workspaceKnowledgeDir,
-  workspaceNotesDir,
-  workspaceReposDir,
   loopContextKnowledge,
   loopContextNotes,
   personalDir,
+  personalKnowledgeDir,
+  personalNotesDir,
+  personalReposDir,
   LOOPAT_INSTALL_DIR,
   loopHomeUpper,
   workspaceHomeSkelDir,
@@ -59,6 +59,9 @@ import {
 } from "./paths"
 import { loadConfig } from "./config"
 import { DEFAULT_VAULT, ensureVaultSshPerms, listVaultHomeMounts } from "./vaults"
+import { hostExecDir, writeHostShims } from "./host-exec"
+import { resolveClaudeBinary } from "./claude-binary"
+import { parse as tomlParse, stringify as tomlStringify } from "smol-toml"
 
 const execFileP = promisify(execFile)
 
@@ -74,6 +77,13 @@ export const V_CONTEXT_PERSONAL = "/loopat/context/personal"
 export const V_CONTEXT_PERSONAL_MEMORY = "/loopat/context/personal/memory"
 export const V_CONTEXT_REPOS = "/loopat/context/repos"
 export const V_CONTEXT_CHAT = "/loopat/context/chat"
+
+// host-cli proxy: the dir holding the host-exec unix socket, mounted in so the
+// loop's `loopat-host` forwarder can reach the host. Mount the DIR (not the
+// socket file) so a server restart that recreates the socket inode stays
+// visible inside running containers.
+export const V_HOST_EXEC_DIR = "/loopat/host-exec"
+export const V_HOST_EXEC_SOCK = "/loopat/host-exec/host-exec.sock"
 
 // $HOME inside the container. Deliberately NOT host's homedir — if we bound
 // host's $HOME at its real path, podman would auto-create parent dirs for
@@ -91,7 +101,12 @@ const LABEL_CONFIG_HASH = "loopat.config-hash"
 
 // Image used as the base for every loop container. Built locally from
 // server/templates/sandbox/Containerfile via ensureSandboxImage().
-export const SANDBOX_IMAGE = process.env.LOOPAT_SANDBOX_IMAGE || "loopat-sandbox:latest"
+// Per-workspace image name so multiple LOOPAT_HOMEs on one host don't share
+// (and can't accidentally delete) each other's images. `uninstall` finds them
+// by the loopat.workspace label, not this name — the name only prevents tag
+// collisions. Same-Containerfile builds still share overlay layers, so the
+// per-workspace tags don't multiply disk usage.
+export const SANDBOX_IMAGE = process.env.LOOPAT_SANDBOX_IMAGE || `loopat-sandbox-${WORKSPACE}:latest`
 
 // Container name: prefix with workspace to avoid collisions between loopat
 // instances running on the same host with different LOOPAT_HOME. Loop UUIDs
@@ -200,6 +215,18 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
   // LOOPAT_INSTALL_DIR ro (claude binary + builtin plugins).
   mounts.push({ src: LOOPAT_INSTALL_DIR, dst: LOOPAT_INSTALL_DIR, ro: true })
 
+  // The claude binary may live OUTSIDE LOOPAT_INSTALL_DIR: under npx, loopat is
+  // at _npx/<hash>/node_modules/loopat while claude is a sibling at
+  // _npx/<hash>/node_modules/@anthropic-ai/claude-agent-sdk-<plat>/. The
+  // sandbox exec's it by its host path, so bind that path in (ro) when it isn't
+  // already covered by the install-dir mount — otherwise the AI is code 127.
+  try {
+    const claudeDir = dirname(resolveClaudeBinary())
+    if (existsSync(claudeDir) && !claudeDir.startsWith(LOOPAT_INSTALL_DIR)) {
+      mounts.push({ src: claudeDir, dst: claudeDir, ro: true })
+    }
+  } catch {}
+
   // ~/.claude/plugins/ ro-bind under the sandbox $HOME so the SDK's plugin
   // resolution (which reads from ~/.claude/plugins/) finds the same set the
   // host has. Source path is host's actual ~/.claude/plugins/; dst is the
@@ -223,20 +250,22 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
   }
 
   // Repos: bind at virtual path AND host-absolute path (git worktree internals
-  // store absolute gitdir paths). Both RW.
-  const reposDir = workspaceReposDir()
+  // store absolute gitdir paths). Both RW. PER-USER (the loop's own roster).
+  const reposDir = personalReposDir(createdBy)
   if (existsSync(reposDir)) {
     mounts.push({ src: reposDir, dst: V_CONTEXT_REPOS })
     mounts.push({ src: reposDir, dst: reposDir })
   }
 
-  // notes/knowledge main repos: re-bind at host-absolute path so per-loop
-  // worktree `.git` files resolve.
-  const notesRepo = workspaceNotesDir()
+  // notes/knowledge main repos: re-bind at host-absolute path so the per-loop
+  // worktree `.git` files resolve. PER-USER — the worktrees are derived from
+  // personalKnowledgeDir/personalNotesDir(createdBy), so the main repos bound
+  // here must match (same as personalDir above).
+  const notesRepo = personalNotesDir(createdBy)
   if (existsSync(notesRepo)) {
     mounts.push({ src: notesRepo, dst: notesRepo })
   }
-  const knowledgeRepo = workspaceKnowledgeDir()
+  const knowledgeRepo = personalKnowledgeDir(createdBy)
   if (existsSync(knowledgeRepo)) {
     mounts.push({ src: knowledgeRepo, dst: knowledgeRepo, ro: !knowledgeRw })
   }
@@ -245,6 +274,15 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
   const chatDir = loopContextChatDir(loopId)
   if (existsSync(chatDir)) {
     mounts.push({ src: chatDir, dst: V_CONTEXT_CHAT, ro: true })
+  }
+
+  // host-cli proxy: mount the host-exec socket dir so the loop's `loopat-host`
+  // forwarder can reach the host. Mounting the socket IS the trust decision —
+  // a loop with this mount may run any host cli (see host-exec.ts). The dir is
+  // created by serveHostExec at boot; mount if present (bind-try semantics).
+  const hostExec = hostExecDir()
+  if (existsSync(hostExec)) {
+    mounts.push({ src: hostExec, dst: V_HOST_EXEC_DIR })
   }
 
   // All-loops ro view (admin-gated): expose LOOPAT_HOME/loops/ at /loopat/loops.
@@ -308,6 +346,10 @@ export async function buildContainerEnv(opts: ContainerOptions): Promise<Record<
   const out: Record<string, string> = {}
   // Sandbox $HOME is /loopat/home/<user> (see V_HOME comment).
   out.HOME = V_HOME(opts.createdBy)
+  // host-cli proxy: tell the loop's `loopat-host` forwarder where the mounted
+  // socket is and which loop it speaks for (server uses it for the workdir).
+  out.LOOPAT_HOST_SOCK = V_HOST_EXEC_SOCK
+  out.LOOPAT_LOOP_ID = opts.loopId
   for (const [k, v] of Object.entries(opts.extraEnv ?? {})) {
     out[k] = v
   }
@@ -363,7 +405,7 @@ export async function buildPodmanCreateArgs(opts: ContainerOptions): Promise<str
     "--device", "/dev/fuse",
     // Shared bridge network so the serve container can reach loop
     // containers by name (aardvark-dns). Outbound API calls via NAT.
-    "--network", "loopat",
+    "--network", LOOPAT_NETWORK,
     "--hostname", `loop-${opts.loopId.slice(0, 8)}`,
     // Container cwd at creation; per-exec we override with -w.
     "--workdir", V_LOOP_WORKDIR(opts.loopId),
@@ -524,12 +566,17 @@ export async function probePodman(): Promise<PodmanProbeResult> {
  *  through and invalidate stale child images.
  */
 export async function baseContainerfileHash(): Promise<string> {
-  const containerfile = join(LOOPAT_INSTALL_DIR, "server", "templates", "sandbox", "Containerfile")
+  const dir = join(LOOPAT_INSTALL_DIR, "server", "templates", "sandbox")
+  const containerfile = join(dir, "Containerfile")
   if (!existsSync(containerfile)) {
     throw new Error(`Containerfile not found at ${containerfile}`)
   }
-  const content = await readFile(containerfile, "utf8")
-  return createHash("sha256").update(content).digest("hex").slice(0, 16)
+  const h = createHash("sha256").update(await readFile(containerfile, "utf8"))
+  // Files COPY'd by the Containerfile also affect the image — hash them too so
+  // editing the forwarder rebuilds the base image.
+  const forwarder = join(dir, "loopat-host")
+  if (existsSync(forwarder)) h.update(await readFile(forwarder, "utf8"))
+  return h.digest("hex").slice(0, 16)
 }
 
 let _imageBuildInFlight: Promise<void> | null = null
@@ -543,7 +590,7 @@ export async function ensureSandboxImage(opts?: { onProgress?: (msg: string) => 
 
     // Hash the Containerfile so the base image auto-rebuilds when it changes.
     const hash = await baseContainerfileHash()
-    const hashTag = `loopat-sandbox-${hash}:latest`
+    const hashTag = `loopat-sandbox-${WORKSPACE}-${hash}:latest`
 
     const present = await runPodman(["image", "exists", hashTag], { allowFail: true })
     if (present.code === 0) {
@@ -560,7 +607,7 @@ export async function ensureSandboxImage(opts?: { onProgress?: (msg: string) => 
     const buildDir = join(LOOPAT_INSTALL_DIR, "server", "templates", "sandbox")
     let lastStep = ""
     const r = await runPodman(
-      ["build", "-t", SANDBOX_IMAGE, "-t", hashTag, "-f", containerfile, buildDir],
+      ["build", "-t", SANDBOX_IMAGE, "-t", hashTag, "--label", `${LABEL_WORKSPACE}=${WORKSPACE}`, "-f", containerfile, buildDir],
       {
         onLine: (line) => {
           const m = line.match(/^STEP\s+(\d+)\/(\d+):\s+(.+)/)
@@ -649,7 +696,7 @@ export async function ensureLoopImage(loopId: string, opts?: { onProgress?: (msg
   // after the nested-podman base change shipped).
   const baseHash = await baseContainerfileHash()
   const hash = createHash("sha256").update(`base:${baseHash}\n`).update(content).digest("hex").slice(0, 16)
-  const tag = `loopat-sandbox-${hash}:latest`
+  const tag = `loopat-sandbox-${WORKSPACE}-${hash}:latest`
 
   const existing = _loopImageInFlight.get(tag)
   if (existing) return existing
@@ -665,23 +712,48 @@ export async function ensureLoopImage(loopId: string, opts?: { onProgress?: (msg
     opts?.onProgress?.("Installing tools from mise.toml…")
     const buildDir = await mkdtemp(join(tmpdir(), "loopat-img-"))
     try {
-      await copyFile(miseTomlPath, join(buildDir, "mise.toml"))
+      // A loopat-native `[host]` table declares host-only clis (macOS /
+      // machine-bound) the sandbox can't run natively. We bake a forwarding
+      // shim per cli into the image's mise shims dir (already first on PATH),
+      // and strip the table before mise sees it — mise would reject the
+      // unknown table. The shim just hands off to `loopat-host` (in the base
+      // image) → mounted socket → host execFile. See host-exec.ts.
+      let hostClis: string[] = []
+      let miseConfig = content
+      try {
+        const parsed: any = tomlParse(content)
+        if (parsed && Array.isArray(parsed.host?.clis)) {
+          hostClis = parsed.host.clis.filter((x: unknown): x is string => typeof x === "string" && !!x)
+        }
+        if (parsed && "host" in parsed) {
+          const { host: _host, ...rest } = parsed
+          miseConfig = tomlStringify(rest)
+        }
+      } catch {}
+      await writeFile(join(buildDir, "mise.toml"), miseConfig)
       // Override `mise trust` interactively by marking the config path
       // trusted via env. `mise install -y` installs everything in
       // mise.toml; `mise reshim` ensures /opt/loopat-mise/shims/ has a
       // shim for every tool.
-      const childContainerfile = [
+      const lines = [
         `FROM ${SANDBOX_IMAGE}`,
         `COPY mise.toml /opt/loopat-mise/config/config.toml`,
         `RUN MISE_TRUSTED_CONFIG_PATHS=/opt/loopat-mise/config/config.toml \\`,
         `    mise install -y \\`,
         ` && MISE_TRUSTED_CONFIG_PATHS=/opt/loopat-mise/config/config.toml \\`,
         `    mise reshim`,
-      ].join("\n") + "\n"
+      ]
+      if (hostClis.length) {
+        // Generate the shims into the build context, then COPY them in AFTER
+        // reshim so mise's own reshim can't clobber them.
+        await writeHostShims(join(buildDir, "host-bin"), hostClis)
+        lines.push(`COPY host-bin/ /opt/loopat-mise/shims/`)
+      }
+      const childContainerfile = lines.join("\n") + "\n"
       await writeFile(join(buildDir, "Containerfile"), childContainerfile)
 
       const r = await runPodman(
-        ["build", "-t", tag, "-f", join(buildDir, "Containerfile"), buildDir],
+        ["build", "-t", tag, "--label", `${LABEL_WORKSPACE}=${WORKSPACE}`, "-f", join(buildDir, "Containerfile"), buildDir],
         {
           allowFail: true,
           onLine: (line) => {
@@ -787,7 +859,9 @@ export async function getEphemeralHostPort(
   return Number.isFinite(port) && port > 0 ? port : null
 }
 
-const LOOPAT_NETWORK = "loopat"
+// Per-workspace network (+ loopat.workspace label) so parallel LOOPAT_HOMEs
+// stay isolated and `uninstall` removes only its own.
+const LOOPAT_NETWORK = `loopat-${WORKSPACE}`
 const SERVE_CONTAINER = `loopat-${WORKSPACE}-serve`
 
 let _networkReady = false
@@ -799,7 +873,7 @@ export async function ensureLoopatNetwork(): Promise<void> {
   const r = await runPodman(["network", "exists", LOOPAT_NETWORK], { allowFail: true })
   if (r.code !== 0) {
     console.log(`[podman] creating network ${LOOPAT_NETWORK}`)
-    const create = await runPodman(["network", "create", LOOPAT_NETWORK])
+    const create = await runPodman(["network", "create", "--label", `${LABEL_WORKSPACE}=${WORKSPACE}`, LOOPAT_NETWORK])
     if (create.code !== 0) {
       throw new Error(`Failed to create podman network ${LOOPAT_NETWORK}: ${create.stderr}`)
     }
@@ -899,17 +973,26 @@ let _portProxyReady: Promise<void> | null = null
  */
 function findOccupiedPorts(lo: number, hi: number): Set<number> {
   const ports = new Set<number>()
+  const { execFileSync } = require("node:child_process")
+  const add = (port: number) => { if (port >= lo && port <= hi) ports.add(port) }
+  // Linux: ss reads /proc/net/tcp (every listening socket).
   try {
-    const { execFileSync } = require("node:child_process")
     const out = execFileSync("ss", ["-tlnH"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }) as string
     for (const line of out.split("\n")) {
       const parts = line.trim().split(/\s+/)
       if (parts.length < 4) continue
-      const addr = parts[3] // e.g. "0.0.0.0:8080" or "[::]:8080" or "127.0.0.1:8080"
+      const addr = parts[3] // "0.0.0.0:8080" | "[::]:8080" | "127.0.0.1:8080"
       const colonIdx = addr.lastIndexOf(":")
-      if (colonIdx === -1) continue
-      const port = Number(addr.slice(colonIdx + 1))
-      if (port >= lo && port <= hi) ports.add(port)
+      if (colonIdx !== -1) add(Number(addr.slice(colonIdx + 1)))
+    }
+    return ports
+  } catch {}
+  // macOS (no ss): lsof. NAME column looks like "*:8080" or "127.0.0.1:8080 (LISTEN)".
+  try {
+    const out = execFileSync("lsof", ["-nP", "-iTCP", "-sTCP:LISTEN"], { encoding: "utf8", timeout: 3000, stdio: ["ignore", "pipe", "ignore"] }) as string
+    for (const line of out.split("\n")) {
+      const m = line.match(/:(\d+)\s*\(LISTEN\)/)
+      if (m) add(Number(m[1]))
     }
   } catch {}
   return ports

@@ -8,6 +8,8 @@ import {
   getManagedRepoAvailability,
   getPersonalStatus,
   importPersonal,
+  setupPersonalGithub,
+  listPersonalRepos,
   pullPersonalVault,
   pushPersonalVault,
   resetPersonalVault,
@@ -16,6 +18,35 @@ import {
 } from "@/api"
 import { ArrowUp, ArrowDown, AlertTriangle, Check, X } from "lucide-react"
 import { useClipboard } from "@/lib/useClipboard"
+
+/**
+ * Robust clipboard copy. navigator.clipboard is undefined in non-secure
+ * contexts (e.g. dev:host accessed over http://<ip>:port), which silently
+ * broke the "copy" buttons. Fall back to a hidden textarea + execCommand,
+ * which works there too.
+ */
+async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) {
+      await navigator.clipboard.writeText(text)
+      return true
+    }
+  } catch {}
+  try {
+    const ta = document.createElement("textarea")
+    ta.value = text
+    ta.style.position = "fixed"
+    ta.style.left = "-9999px"
+    document.body.appendChild(ta)
+    ta.focus()
+    ta.select()
+    const ok = document.execCommand("copy")
+    document.body.removeChild(ta)
+    return ok
+  } catch {
+    return false
+  }
+}
 
 /**
  * Personal-repo deploy-key flow, rendered as a settings panel.
@@ -45,11 +76,20 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
   const [notClean, setNotClean] = useState(false)
   const [exposedFiles, setExposedFiles] = useState<string[]>([])
   const [busy, setBusy] = useState(false)
-  const { copied: copiedPub, copy: copyPub } = useClipboard()
+  const [ghToken, setGhToken] = useState("")
+  const [ghRepoName, setGhRepoName] = useState("")
+  const [ghCryptKey, setGhCryptKey] = useState("")
+  const [ghNeedsCryptKey, setGhNeedsCryptKey] = useState(false)
+  const [ghRepos, setGhRepos] = useState<{ name: string; path: string }[]>([])
+  const [ghBusy, setGhBusy] = useState(false)
+  const [ghError, setGhError] = useState<string | null>(null)
+  const [copiedPub, setCopiedPub] = useState(false)
   const [backupKey, setBackupKey] = useState<string | null>(null)
-  const { copied: backupCopied, copy: copyBackup } = useClipboard()
+  const [backupCopied, setBackupCopied] = useState(false)
   const [backupAck, setBackupAck] = useState(false)
   const [managedAvailable, setManagedAvailable] = useState<{ available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean }>({ available: false })
+  const [step, setStep] = useState<"token" | "repo" | "confirm">("token")
+  const [ghLogin, setGhLogin] = useState("")
 
   useEffect(() => {
     let alive = true
@@ -72,10 +112,26 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
       .then((s) => {
         setStatus(s)
         setRepoUrl(s?.personalRepo ?? "")
+        setGhRepoName(s?.gitHost?.defaultRepo ?? "loopat-personal")
       })
       .finally(() => setLoading(false))
   }, [])
 
+  const copyPub = async () => {
+    if (!status?.publicKey) return
+    if (await copyText(status.publicKey)) {
+      setCopiedPub(true)
+      setTimeout(() => setCopiedPub(false), 1500)
+    }
+  }
+
+  const copyBackup = async () => {
+    if (!backupKey) return
+    if (await copyText(backupKey)) {
+      setBackupCopied(true)
+      setTimeout(() => setBackupCopied(false), 1500)
+    }
+  }
 
   const submit = async () => {
     if (busy) return
@@ -107,6 +163,63 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
     }
   }
 
+  // GitHub token path: loopat creates the repo, registers the deploy key, and
+  // clones + git-crypts it — no manual repo creation or deploy-key pasting.
+  const submitGithub = async () => {
+    if (ghBusy) return
+    setGhError(null)
+    setGhBusy(true)
+    try {
+      const r = await setupPersonalGithub(ghToken.trim(), ghRepoName.trim() || undefined, ghCryptKey.trim() || undefined)
+      if (!r.ok) {
+        if (r.needsCryptKey) {
+          setGhNeedsCryptKey(true)
+          setGhError("This repo already has a .loopat vault — paste its git-crypt key to unlock it.")
+        } else {
+          setGhError(r.error ?? "setup failed")
+        }
+        return
+      }
+      if (r.autoInitialized && r.cryptKey) {
+        setBackupKey(r.cryptKey)
+      } else {
+        const fresh = await getPersonalStatus()
+        setStatus(fresh)
+      }
+    } finally {
+      setGhBusy(false)
+    }
+  }
+
+  // Wizard nav: token step → fetch the user's repos → repo-picker step.
+  const goToRepo = async () => {
+    if (ghBusy || !ghToken.trim()) return
+    setGhError(null)
+    setGhBusy(true)
+    try {
+      const res = await listPersonalRepos(ghToken.trim())
+      if (!res.ok) {
+        // bad token → stay on the token step and show the error, instead of
+        // advancing to a misleading empty repo picker
+        setGhError(res.error ?? "invalid token")
+        return
+      }
+      setGhRepos(res.repos)
+      if (res.login) setGhLogin(res.login)
+      setStep("repo")
+    } finally {
+      setGhBusy(false)
+    }
+  }
+
+  const ghProvider = status?.gitHost?.provider ?? "github"
+  const ghProviderLabel = ghProvider === "github" ? "GitHub" : ghProvider
+  const ghRepoExists = ghRepos.some((r) => r.name === ghRepoName.trim())
+  const ghRepoWebUrl =
+    status?.gitHost?.baseUrl && ghLogin && ghRepoName.trim()
+      ? `${status.gitHost.baseUrl.replace(/\/+$/, "")}/${ghLogin}/${ghRepoName.trim()}`
+      : null
+
   if (loading) {
     return <div className="text-sm text-gray-400 py-8 text-center">loading…</div>
   }
@@ -118,12 +231,18 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
   if (backupKey) {
     return (
       <div className="flex flex-col gap-3">
-        <div className="text-sm font-semibold text-gray-900">Back up your git-crypt key</div>
+        <div className="flex flex-col items-center text-center gap-2 py-1">
+          <div className="flex items-center justify-center w-10 h-10 rounded-full bg-emerald-100">
+            <Check size={20} className="text-emerald-600" />
+          </div>
+          <div className="text-sm font-semibold text-gray-900">Your personal repo is ready 🎉</div>
+        </div>
+        <div className="text-sm font-semibold text-gray-900">One last thing — back up your git-crypt key</div>
         <div className="text-xs text-gray-600 leading-relaxed">
-          Loopat just initialized your repo with git-crypt. The symmetric key below
-          decrypts everything under <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/vaults/</code>.
-          It's already stored on this host, but <b>you should save your own copy</b> —
-          if this host dies and you don't have it, all secrets are unrecoverable.
+          The symmetric key below decrypts everything under{" "}
+          <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/vaults/</code>. It's already
+          stored on this host, but <b>save your own copy</b> — if this host dies and you don't have
+          it, your secrets are unrecoverable.
         </div>
         <div className="relative">
           <textarea
@@ -135,7 +254,7 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
           />
           <button
             type="button"
-            onClick={() => backupKey && copyBackup(backupKey)}
+            onClick={() => copyBackup()}
             className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[11px] rounded bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
           >
             {backupCopied ? "copied" : "copy"}
@@ -156,6 +275,10 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
           The deploy/SSH key alone only grants git access; it does not decrypt the
           vault.
         </div>
+        <div className="text-[11px] text-emerald-700 leading-relaxed bg-emerald-50 border border-emerald-200 rounded p-2">
+          <b>Next:</b> if your providers need API keys, add them in{" "}
+          <b>Settings → Providers</b> to start chatting.
+        </div>
         <label className="flex items-center gap-2 text-xs text-gray-700">
           <input
             type="checkbox"
@@ -169,14 +292,12 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
           type="button"
           onClick={async () => {
             if (!backupAck) return
-            setBackupKey(null)
-            // Refresh status so the panel transitions from ManagedReadyPanel
-            // (managed.state=ready && !imported) — the screen we came from —
-            // to ImportedPanel. Without this the local `status` still says
-            // imported=false and the user gets sent back to "Finish setup"
-            // which the server then 400s on as "already initialized".
+            // Refresh our own status first so `imported` flips true and we land
+            // on ImportedPanel — otherwise we'd fall back to the stale wizard
+            // (still on step "confirm") because onDone only refreshes the parent.
             const fresh = await getPersonalStatus()
             setStatus(fresh)
+            setBackupKey(null)
             if (onDone) onDone()
           }}
           disabled={!backupAck}
@@ -241,6 +362,9 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
     )
   }
 
+  const steps = ["token", "repo", "confirm"] as const
+  const stepIdx = steps.indexOf(step)
+
   return (
     <div className="flex flex-col gap-3">
       {managedAvailable.available && managedAvailable.kind && (
@@ -260,6 +384,88 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
           </div>
         </>
       )}
+
+      {/* wizard progress */}
+      <div className="flex items-center gap-2 text-[11px] mb-1">
+        {[
+          { k: "token", label: "Token" },
+          { k: "repo", label: "Repository" },
+          { k: "confirm", label: "Confirm" },
+        ].map((s, i) => (
+          <div key={s.k} className="flex items-center gap-2">
+            <span
+              className={`flex items-center gap-1.5 ${
+                step === s.k ? "text-gray-900 font-medium" : i < stepIdx ? "text-emerald-600" : "text-gray-400"
+              }`}
+            >
+              <span
+                className={`inline-flex items-center justify-center w-4 h-4 rounded-full text-[9px] ${
+                  step === s.k
+                    ? "bg-gray-900 text-white"
+                    : i < stepIdx
+                    ? "bg-emerald-500 text-white"
+                    : "bg-gray-200 text-gray-500"
+                }`}
+              >
+                {i < stepIdx ? "✓" : i + 1}
+              </span>
+              {s.label}
+            </span>
+            {i < 2 && <span className="text-gray-300">→</span>}
+          </div>
+        ))}
+      </div>
+
+      {/* Step 1: token */}
+      {step === "token" && (
+        <div className="flex flex-col gap-3">
+          <div className="text-[11px] text-gray-500 leading-relaxed">
+            Paste your {ghProviderLabel} token. Loopat will list your repos so you can
+            pick one (or create a new one), then set everything up with git-crypt —
+            no manual repo creation or deploy-key pasting.
+          </div>
+          <input
+            type="password"
+            value={ghToken}
+            onChange={(e) => setGhToken(e.target.value)}
+            onKeyDown={(e) => {
+              if (e.key === "Enter") {
+                e.preventDefault()
+                void goToRepo()
+              }
+            }}
+            placeholder={`${ghProviderLabel} personal access / private token`}
+            autoComplete="off"
+            className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
+          />
+          {status.gitHost?.tokenHelp &&
+            (/^https?:\/\//.test(status.gitHost.tokenHelp) ? (
+              <a
+                href={status.gitHost.tokenHelp}
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] text-blue-600 hover:underline w-fit"
+              >
+                Where do I get a token? ↗
+              </a>
+            ) : (
+              <div className="text-[11px] text-gray-400 leading-relaxed">{status.gitHost.tokenHelp}</div>
+            ))}
+          {ghError && (
+            <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded px-2 py-1.5">{ghError}</div>
+          )}
+          <button
+            type="button"
+            onClick={goToRepo}
+            disabled={ghBusy || !ghToken.trim()}
+            className="px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
+          >
+            {ghBusy ? "loading repos…" : "Next"}
+          </button>
+
+          {ghProvider === "github" && (
+          <>
+          <div className="text-[11px] text-gray-400 text-center">— or set up a deploy key manually —</div>
 
       <div className="text-xs text-gray-600 leading-relaxed">
         Three steps:
@@ -309,7 +515,7 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
         />
         <button
           type="button"
-          onClick={() => status?.publicKey && copyPub(status.publicKey)}
+          onClick={() => copyPub()}
           className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[11px] rounded bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
         >
           {copiedPub ? "copied" : "copy"}
@@ -416,6 +622,185 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
             : "Continue"}
         </button>
       </div>
+      </>
+      )}
+        </div>
+      )}
+
+      {/* ── Step 2: pick a repository ── */}
+      {step === "repo" && (
+        <div className="flex flex-col gap-3">
+          <div className="text-[11px] text-gray-500 leading-relaxed">
+            Pick one of your repos, or type a new name to create one. Repos with
+            "personal" in the name are listed first.
+          </div>
+          <div className="flex flex-col gap-1 max-h-52 overflow-auto border border-gray-200 rounded p-1">
+            {ghRepos.length === 0 && (
+              <div className="text-[11px] text-gray-400 px-2 py-4 text-center">
+                no existing repos found — type a name below to create one
+              </div>
+            )}
+            {ghRepos.map((r) => {
+              const sel = ghRepoName.trim() === r.name
+              return (
+                <button
+                  key={r.path}
+                  type="button"
+                  onClick={() => setGhRepoName(r.name)}
+                  className={`flex items-center justify-between gap-2 px-2 py-1.5 rounded text-left text-xs ${
+                    sel ? "bg-gray-900 text-white" : "hover:bg-gray-100 text-gray-700"
+                  }`}
+                >
+                  <span className="flex items-center gap-1.5 min-w-0">
+                    {sel && <Check size={12} className="shrink-0" />}
+                    <span className="truncate font-medium">{r.name}</span>
+                    {r.name.includes("personal") && (
+                      <span
+                        className={`text-[9px] px-1 rounded ${
+                          sel ? "bg-white/20" : "bg-emerald-100 text-emerald-700"
+                        }`}
+                      >
+                        personal
+                      </span>
+                    )}
+                  </span>
+                  <span className={`text-[10px] truncate ${sel ? "text-white/60" : "text-gray-400"}`}>
+                    {r.path}
+                  </span>
+                </button>
+              )
+            })}
+          </div>
+          <label className="flex flex-col gap-1">
+            <span className="text-[11px] text-gray-500">or type a new repo name</span>
+            <div className="flex items-center gap-2">
+              <input
+                type="text"
+                value={ghRepoName}
+                onChange={(e) => setGhRepoName(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" && ghRepoName.trim()) {
+                    e.preventDefault()
+                    setGhError(null)
+                    setStep("confirm")
+                  }
+                }}
+                placeholder="loopat-personal"
+                className="flex-1 px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
+              />
+              <span
+                className={`text-[11px] whitespace-nowrap ${
+                  ghRepoExists ? "text-gray-500" : "text-emerald-600"
+                }`}
+              >
+                {ghRepoName.trim() ? (ghRepoExists ? "use existing" : "will create") : ""}
+              </span>
+            </div>
+          </label>
+          <div className="flex gap-2 mt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setStep("token")
+                setGhError(null)
+              }}
+              className="px-3 h-9 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                setGhError(null)
+                setStep("confirm")
+              }}
+              disabled={!ghRepoName.trim()}
+              className="flex-1 px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
+            >
+              Next
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* ── Step 3: confirm what's about to happen ── */}
+      {step === "confirm" && (
+        <div className="flex flex-col gap-3">
+          <div className="border border-gray-200 rounded p-3 text-xs text-gray-700 leading-relaxed flex flex-col gap-2">
+            {ghRepoExists ? (
+              <>
+                <div className="font-semibold text-gray-900">Use existing repo</div>
+                <div>
+                  Loopat will use your existing repo{" "}
+                  <code className="text-[11px] bg-gray-100 px-1 rounded">{ghRepoName.trim()}</code> and
+                  create a git-crypt-encrypted{" "}
+                  <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code> vault inside it.
+                  The repo should be a clean slate — if it already has a{" "}
+                  <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat</code> vault you'll be
+                  asked for its git-crypt key.
+                </div>
+              </>
+            ) : (
+              <>
+                <div className="font-semibold text-gray-900">Create new repo</div>
+                <div>
+                  Loopat will create a new private {ghProviderLabel} repo named{" "}
+                  <code className="text-[11px] bg-gray-100 px-1 rounded">{ghRepoName.trim()}</code>, then
+                  initialize a git-crypt-encrypted{" "}
+                  <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code> vault and push it.
+                  Your secrets stay encrypted in git.
+                </div>
+              </>
+            )}
+            <div className="text-[11px] text-gray-500">
+              You'll get a one-time git-crypt key to back up right after.
+            </div>
+            {ghRepoWebUrl && (
+              <a
+                href={ghRepoWebUrl}
+                target="_blank"
+                rel="noreferrer"
+                className="text-[11px] text-blue-600 hover:underline break-all w-fit"
+              >
+                {ghRepoWebUrl} ↗
+              </a>
+            )}
+          </div>
+          {ghNeedsCryptKey && (
+            <textarea
+              value={ghCryptKey}
+              onChange={(e) => setGhCryptKey(e.target.value)}
+              rows={3}
+              placeholder="git-crypt key — this repo already has a .loopat vault, paste its key to unlock"
+              className="w-full px-2 py-1.5 text-[11px] font-mono border border-gray-300 rounded outline-none focus:border-gray-500 resize-none"
+            />
+          )}
+          {ghError && (
+            <div className="text-xs text-red-600 bg-red-50 border border-red-200 rounded px-2 py-1.5">{ghError}</div>
+          )}
+          <div className="flex gap-2 mt-1">
+            <button
+              type="button"
+              onClick={() => {
+                setStep("repo")
+                setGhError(null)
+              }}
+              disabled={ghBusy}
+              className="px-3 h-9 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-50"
+            >
+              Back
+            </button>
+            <button
+              type="button"
+              onClick={submitGithub}
+              disabled={ghBusy}
+              className="flex-1 px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
+            >
+              {ghBusy ? "setting up…" : ghRepoExists ? "Use this repo" : "Create & set up"}
+            </button>
+          </div>
+        </div>
+      )}
     </div>
   )
 }
@@ -431,10 +816,10 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
  *     three independent acknowledgements that data will be lost.
  */
 function ImportedPanel({ status }: { status: PersonalStatus }) {
-  type Action = null | "export" | "delete" | "pull" | "push"
+  type Action = null | "export" | "delete" | "pull" | "push" | "showkey"
   const [action, setAction] = useState<Action>(null)
-  const [pullResult, setPullResult] = useState<{ ok: boolean; error?: string; conflicts?: string[]; needsStash?: boolean; message?: string } | null>(null)
-  const [pushResult, setPushResult] = useState<{ ok: boolean; error?: string; needsPull?: boolean; message?: string } | null>(null)
+  const [pullResult, setPullResult] = useState<{ ok: boolean; error?: string; conflict?: boolean; files?: string[]; conflicts?: string[]; needsStash?: boolean; message?: string } | null>(null)
+  const [pushResult, setPushResult] = useState<{ ok: boolean; error?: string; conflict?: boolean; files?: string[]; needsPull?: boolean; message?: string } | null>(null)
 
   const handlePull = async () => {
     setAction("pull")
@@ -463,7 +848,8 @@ function ImportedPanel({ status }: { status: PersonalStatus }) {
       setPushResult({
         ok: false,
         error: `pull (before retry) failed: ${p.error ?? "unknown"}`,
-        conflicts: p.conflicts,
+        conflict: p.conflict,
+        files: p.files,
         needsStash: p.needsStash,
       } as any)
       return
@@ -547,6 +933,8 @@ function ImportedPanel({ status }: { status: PersonalStatus }) {
           onContinueMerge={handleContinueMerge}
           onResetToRemote={handleResetToRemote}
         />
+      ) : action === "showkey" ? (
+        <ShowPublicKeyFlow vaultKeys={status.vaultKeys ?? []} onDone={() => setAction(null)} />
       ) : (
         <div className="flex flex-col gap-2">
           {/* Pull/Push buttons */}
@@ -568,6 +956,15 @@ function ImportedPanel({ status }: { status: PersonalStatus }) {
               Push
             </button>
           </div>
+          {(status.vaultKeys?.length ?? 0) > 0 && (
+            <button
+              type="button"
+              onClick={() => setAction("showkey")}
+              className="w-full text-left px-2.5 py-1.5 text-[11px] text-gray-700 border border-gray-200 rounded hover:bg-gray-50"
+            >
+              Show vault SSH keys (for team repos)
+            </button>
+          )}
           <button
             type="button"
             onClick={() => setAction("export")}
@@ -659,7 +1056,7 @@ function PullPushResultFlow({
   onResetToRemote,
 }: {
   type: "pull" | "push"
-  result: { ok: boolean; error?: string; conflicts?: string[]; needsStash?: boolean; needsPull?: boolean; message?: string } | null
+  result: { ok: boolean; error?: string; conflict?: boolean; files?: string[]; conflicts?: string[]; needsStash?: boolean; needsPull?: boolean; message?: string } | null
   onDone: () => void
   onRetry: () => void
   onPullAndRetry?: () => void
@@ -705,35 +1102,34 @@ function PullPushResultFlow({
     )
   }
 
-  // Error state
-  const hasConflicts = type === "pull" && result.conflicts && result.conflicts.length > 0
+  // Held-back conflict (rebase couldn't auto-merge) — can happen on pull or push.
+  const hasConflict = (result.conflict ?? false) && (result.files?.length ?? 0) > 0
   const needsPull = type === "push" && result.needsPull
 
   return (
     <div className="flex flex-col gap-2 border border-red-200 bg-red-50 rounded p-2.5">
       <div className="flex items-center gap-2 text-sm font-semibold text-red-800">
         <AlertTriangle size={14} />
-        {type === "pull" ? "Pull failed" : "Push failed"}
+        {hasConflict ? "Held back — conflicts with remote" : type === "pull" ? "Pull failed" : "Push failed"}
       </div>
 
-      {hasConflicts && (
+      {hasConflict && (
         <>
           <div className="text-xs text-red-800 leading-relaxed">
-            Merge conflicts detected. Resolve them in your loop's shell at{" "}
-            <code className="bg-white/60 px-1 rounded">~/.loopat/personal/&lt;you&gt;/</code>
-            , then click <strong>Continue merge</strong>. Or use{" "}
-            <strong>Reset to remote</strong> to discard local changes entirely.
+            Your change conflicts with the remote, so it wasn't merged — but your
+            local edit is <b>kept, not lost</b>. Either take the remote (discard
+            this edit) or resolve it by hand / in a loop.
           </div>
           <button
             type="button"
             onClick={() => setShowConflicts(!showConflicts)}
             className="text-left text-[11px] text-red-700 underline"
           >
-            {showConflicts ? "Hide" : "Show"} conflicted files ({result.conflicts!.length})
+            {showConflicts ? "Hide" : "Show"} conflicting files ({result.files!.length})
           </button>
           {showConflicts && (
             <ul className="font-mono text-[10.5px] text-red-900 bg-white/60 rounded p-1.5 max-h-24 overflow-auto">
-              {result.conflicts!.map((f) => (
+              {result.files!.map((f) => (
                 <li key={f}>{f}</li>
               ))}
             </ul>
@@ -741,48 +1137,22 @@ function PullPushResultFlow({
         </>
       )}
 
-      {result.needsStash && result.error?.startsWith("pull succeeded") && (
+      {needsPull && !hasConflict && (
         <div className="text-xs text-red-800 leading-relaxed">
-          Pull succeeded but local changes couldn't be auto-applied.
-          Run <code className="bg-white/60 px-1 rounded">git stash pop</code> manually to resolve.
+          Remote moved again while pushing. Just try again.
         </div>
       )}
 
-      {needsPull && (
-        <div className="text-xs text-red-800 leading-relaxed">
-          Remote has newer commits. <strong>Pull &amp; retry push</strong> merges them in
-          first. Or <strong>Force push</strong> to overwrite the remote with your local
-          changes (destroys remote-only commits).
-        </div>
-      )}
-
-      {!hasConflicts && !needsPull && !(result.needsStash && result.error?.startsWith("pull succeeded")) && (
+      {!hasConflict && !needsPull && (
         <div className="text-xs text-red-800 leading-relaxed">
           {result.error}
         </div>
       )}
 
       <div className="flex flex-col gap-1.5 mt-1">
-        {/* Primary action row */}
         <div className="flex gap-2">
-          {result.needsStash ? (
+          {hasConflict ? (
             <ForcePullButton onRetry={onRetry} />
-          ) : hasConflicts && onContinueMerge ? (
-            <button
-              type="button"
-              onClick={onContinueMerge}
-              className="flex-1 px-3 h-8 text-sm rounded bg-red-700 text-white hover:bg-red-800"
-            >
-              Continue merge
-            </button>
-          ) : needsPull && onPullAndRetry ? (
-            <button
-              type="button"
-              onClick={onPullAndRetry}
-              className="flex-1 px-3 h-8 text-sm rounded bg-red-700 text-white hover:bg-red-800"
-            >
-              Pull &amp; retry push
-            </button>
           ) : (
             <button
               type="button"
@@ -801,9 +1171,8 @@ function PullPushResultFlow({
           </button>
         </div>
 
-        {/* Destructive recovery row — only shown when handlers are wired AND
-            it's a state the user might want to escape from. */}
-        {(needsPull || hasConflicts || result.needsStash) && (onForcePush || onResetToRemote) && (
+        {/* Destructive recovery row */}
+        {(needsPull || hasConflict || result.needsStash) && (onForcePush || onResetToRemote) && (
           <div className="flex gap-2 pt-1.5 border-t border-red-200/60">
             {needsPull && onForcePush && (
               armed === "forcePush" ? (
@@ -855,6 +1224,58 @@ function PullPushResultFlow({
           </div>
         )}
       </div>
+    </div>
+  )
+}
+
+/** Reveal the personal repo's SSH *public* (deploy) key for re-pasting into the
+ *  git host. The public key is non-secret — no password gate, unlike the
+ *  git-crypt private key export. */
+function ShowPublicKeyFlow({ vaultKeys, onDone }: { vaultKeys: { vault: string; publicKey: string }[]; onDone: () => void }) {
+  const [copied, setCopied] = useState<string | null>(null)
+  const copy = async (vault: string, pub: string) => {
+    if (await copyText(pub)) {
+      setCopied(vault)
+      setTimeout(() => setCopied(null), 1500)
+    }
+  }
+  return (
+    <div className="flex flex-col gap-2 border border-gray-200 rounded p-2.5">
+      <div className="text-xs font-semibold text-gray-900">Vault SSH keys — for team repos</div>
+      <div className="text-[11px] text-gray-500 leading-relaxed">
+        Register these on the git host that hosts your <b>team</b> repos (knowledge / notes /
+        repos). A loop authenticates with its vault's key — one per vault. Public keys, safe to
+        share. (The deploy key is separate — it's for your <i>personal</i> repo only.)
+      </div>
+      {vaultKeys.length === 0 && <div className="text-[11px] text-gray-400">No vault keys yet.</div>}
+      {vaultKeys.map((vk) => (
+        <div key={vk.vault} className="flex flex-col gap-1">
+          <div className="text-[11px] text-gray-600 font-medium">vault: {vk.vault}</div>
+          <div className="relative">
+            <textarea
+              readOnly
+              value={vk.publicKey}
+              rows={3}
+              className="w-full text-[11px] font-mono text-gray-800 bg-gray-50 border border-gray-200 rounded p-2 outline-none resize-none break-all"
+              onClick={(e) => (e.target as HTMLTextAreaElement).select()}
+            />
+            <button
+              type="button"
+              onClick={() => copy(vk.vault, vk.publicKey)}
+              className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[11px] rounded bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
+            >
+              {copied === vk.vault ? "copied" : "copy"}
+            </button>
+          </div>
+        </div>
+      ))}
+      <button
+        type="button"
+        onClick={onDone}
+        className="self-end px-3 h-8 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
+      >
+        Close
+      </button>
     </div>
   )
 }

@@ -18,7 +18,7 @@ type RepoChoice = "manual" | "managed"
  *   1. Copy the public key.
  *   2. Add it as a deploy key (with write access) on their (empty) personal
  *      repo on GitHub / GitLab.
- *   3. Click Continue → server clones the repo, runs `git-crypt init`,
+ *   3. Click Continue -> server clones the repo, runs `git-crypt init`,
  *      pushes the encrypted scaffold, and returns the freshly-generated
  *      git-crypt key for the user to back up.
  */
@@ -27,6 +27,12 @@ type ImportStage = {
   personalRepo: string
 }
 
+/**
+ * Login / register. Registration only creates the account — personal repo
+ * setup lives in Settings → Personal Repo (token → pick/create flow), and the
+ * SetupPersonalRepoCard nudges new users there after they land. Keeping auth
+ * lean avoids duplicating the repo-picker UI in two places.
+ */
 export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
   const ws = useWorkspace()
   const [mode, setMode] = useState<Mode>("login")
@@ -102,17 +108,11 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
         setPersonalRepo("")
         return
       }
-      // Managed flow: server enqueued the provisioner. Poll /api/personal/status
-      // and auto-run importPersonal() once state=ready (deploy key + repo are
-      // already wired on the host, so import takes no extra user input).
       if (r.managedQueued) {
         setManagedWait(true)
         return
       }
       if (r.needsImport && r.publicKey && r.personalRepo) {
-        // Stay on the page; switch to import stage. User has been logged in
-        // server-side already (cookie set), but we hold the modal until the
-        // clone completes (or they skip).
         setImportStage({ publicKey: r.publicKey, personalRepo: r.personalRepo })
         return
       }
@@ -132,13 +132,11 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
         setError(r.error ?? "import failed")
         return
       }
-      // Auto-init returned a one-time crypt key — force the user through a
-      // backup acknowledgement before closing. Recovery / no-init paths
-      // don't return a key, so we can close right away.
       if (r.autoInitialized && r.cryptKey) {
         setBackupKey(r.cryptKey)
         return
       }
+      setImportStage(null)
       if (onClose) onClose()
     } finally {
       setBusy(false)
