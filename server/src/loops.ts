@@ -432,7 +432,16 @@ export async function ensureUserContext(user: string, vault: string = "default")
   // knowledge is the entry pointer (personal-declared url); clone it first, then
   // read ITS .loopat/config.json for the notes remote + repo roster — notes and
   // repos now live inside the per-user knowledge repo, not in personal config.
-  const hasKnowledge = await ensurePerUserRepo(personalKnowledgeDir(user), cfg.knowledge?.git, "knowledge")
+  // Since context repo resolution is now multi-hop (personal config -> knowledge.git
+  // -> notes + repos), legacy users upgrading to this version would need to manually
+  // edit personal config to set knowledge.git. For backward compatibility we fall
+  // back to ~/.loopat/config.json (the legacy workspace config).
+  let knowledgeGit = cfg.knowledge?.git
+  if (!knowledgeGit) {
+    const wsCfg = await loadConfig()
+    knowledgeGit = wsCfg.knowledge?.git || undefined
+  }
+  const hasKnowledge = await ensurePerUserRepo(personalKnowledgeDir(user), knowledgeGit, "knowledge")
   const kcfg = hasKnowledge ? await loadKnowledgeConfig(user) : { notes: undefined, repos: [] as RepoSpec[] }
   await ensurePerUserRepo(personalNotesDir(user), kcfg.notes?.git, "notes")
   await writeReposManifest(personalReposDir(user), kcfg.repos ?? [])
