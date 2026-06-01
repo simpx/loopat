@@ -32,7 +32,13 @@ export function NewLoopDialog({
   const inputRef = useRef<HTMLInputElement>(null)
 
   useEffect(() => {
-    getContextRepos().then((r) => setRepos(r.repos))
+    getContextRepos().then((r) => {
+      setRepos(r.repos)
+      const lastRepo = localStorage.getItem("loopat:newLoop:lastRepo")
+      if (lastRepo && r.repos.some((repo) => repo.name === lastRepo)) {
+        setRepo(lastRepo)
+      }
+    })
     Promise.all([listProfiles(), getDefaultProfiles()]).then(([allProfiles, defaults]) => {
       setProfiles(allProfiles)
       setDefaultProfileNames(defaults)
