@@ -1320,7 +1320,7 @@ function ReposPane() {
     (notesGit.trim() !== (roster.notes?.git ?? "") ||
       JSON.stringify(repos) !== JSON.stringify(roster.repos))
 
-  const addRow = () => setRepos((rs) => [...rs, { name: "", git: "" }])
+  const addRow = () => setRepos((rs) => [{ name: "", git: "" }, ...rs])
   const setRow = (i: number, k: "name" | "git", v: string) =>
     setRepos((rs) => rs.map((r, idx) => (idx === i ? { ...r, [k]: v } : r)))
   const delRow = (i: number) => setRepos((rs) => rs.filter((_, idx) => idx !== i))
@@ -1350,64 +1350,19 @@ function ReposPane() {
   if (!roster) return <div className="p-6 text-sm text-gray-400">loading…</div>
 
   return (
-    <article className="flex-1 min-w-0 overflow-auto p-5">
-      <div className="max-w-2xl flex flex-col gap-5">
-        <div>
-          <h2 className="text-sm font-semibold text-gray-900">Repo roster</h2>
-          <p className="text-[12px] text-gray-500 leading-relaxed mt-1">
-            Declared in the knowledge repo's{" "}
-            <code className="bg-gray-100 px-1 rounded text-[11px]">.loopat/config.json</code>. Repos are
-            cloned on demand when a loop selects one. Saving commits + pushes back to the knowledge repo
-            (needs your key to have write access).
-          </p>
-        </div>
-
-        <label className="flex flex-col gap-1">
-          <span className="text-[12px] font-medium text-gray-700">notes remote</span>
-          <input
-            value={notesGit}
-            onChange={(e) => setNotesGit(e.target.value)}
-            placeholder="git@…/notes.git"
-            className="px-2 py-1.5 text-sm font-mono border border-gray-300 rounded outline-none focus:border-gray-500"
-          />
-        </label>
-
-        <div className="flex flex-col gap-2">
-          <span className="text-[12px] font-medium text-gray-700">repos</span>
-          {repos.length === 0 && <div className="text-[12px] text-gray-400">No repos yet.</div>}
-          {repos.map((r, i) => (
-            <div key={i} className="flex items-center gap-2">
-              <input
-                value={r.name}
-                onChange={(e) => setRow(i, "name", e.target.value)}
-                placeholder="name"
-                className="w-40 px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
-              />
-              <input
-                value={r.git}
-                onChange={(e) => setRow(i, "git", e.target.value)}
-                placeholder="git@…/repo.git"
-                className="flex-1 px-2 py-1.5 text-sm font-mono border border-gray-300 rounded outline-none focus:border-gray-500"
-              />
-              <button
-                type="button"
-                onClick={() => delRow(i)}
-                className="px-2 py-1.5 text-gray-400 hover:text-red-600"
-                title="remove"
-              >
-                ✕
-              </button>
-            </div>
-          ))}
+    <div className="h-full flex flex-col min-h-0">
+      <div className="shrink-0 px-5 pt-4 pb-3 border-b border-gray-200 max-w-2xl flex flex-col gap-3">
+        <div className="flex items-center gap-3">
           <button
             type="button"
-            onClick={addRow}
-            className="self-start text-[12px] text-gray-600 hover:text-gray-900 border border-gray-200 rounded px-2 py-1"
+            onClick={save}
+            disabled={!dirty || saving}
+            className="px-3 h-8 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
           >
-            + add repo
+            {saving ? "Saving…" : "Save + promote"}
           </button>
+          {dirty && <span className="text-[11px] text-amber-600">unsaved changes</span>}
         </div>
-
         {msg && (
           <div
             className={`text-[12px] rounded px-2 py-1.5 border ${
@@ -1419,19 +1374,69 @@ function ReposPane() {
             {msg.text}
           </div>
         )}
-
-        <div className="flex items-center gap-3">
-          <button
-            type="button"
-            onClick={save}
-            disabled={!dirty || saving}
-            className="px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
-          >
-            {saving ? "Saving…" : "Save + promote"}
-          </button>
-          {dirty && <span className="text-[11px] text-amber-600">unsaved changes</span>}
-        </div>
       </div>
-    </article>
+
+      <article className="flex-1 min-h-0 overflow-auto p-5">
+        <div className="max-w-2xl flex flex-col gap-5">
+          <div>
+            <h2 className="text-sm font-semibold text-gray-900">Repo roster</h2>
+            <p className="text-[12px] text-gray-500 leading-relaxed mt-1">
+              Declared in the knowledge repo's{" "}
+              <code className="bg-gray-100 px-1 rounded text-[11px]">.loopat/config.json</code>. Repos are
+              cloned on demand when a loop selects one. Saving commits + pushes back to the knowledge repo
+              (needs your key to have write access).
+            </p>
+          </div>
+
+          <label className="flex flex-col gap-1">
+            <span className="text-[12px] font-medium text-gray-700">notes remote</span>
+            <input
+              value={notesGit}
+              onChange={(e) => setNotesGit(e.target.value)}
+              placeholder="git@…/notes.git"
+              className="px-2 py-1.5 text-sm font-mono border border-gray-300 rounded outline-none focus:border-gray-500"
+            />
+          </label>
+
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center justify-between">
+              <span className="text-[12px] font-medium text-gray-700">repos</span>
+              <button
+                type="button"
+                onClick={addRow}
+                className="text-[12px] text-gray-600 hover:text-gray-900 border border-gray-200 rounded px-2 py-1"
+              >
+                + add repo
+              </button>
+            </div>
+            {repos.length === 0 && <div className="text-[12px] text-gray-400">No repos yet.</div>}
+            {repos.map((r, i) => (
+              <div key={i} className="flex items-center gap-2">
+                <input
+                  value={r.name}
+                  onChange={(e) => setRow(i, "name", e.target.value)}
+                  placeholder="name"
+                  className="w-40 px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
+                />
+                <input
+                  value={r.git}
+                  onChange={(e) => setRow(i, "git", e.target.value)}
+                  placeholder="git@…/repo.git"
+                  className="flex-1 px-2 py-1.5 text-sm font-mono border border-gray-300 rounded outline-none focus:border-gray-500"
+                />
+                <button
+                  type="button"
+                  onClick={() => delRow(i)}
+                  className="px-2 py-1.5 text-gray-400 hover:text-red-600"
+                  title="remove"
+                >
+                  ✕
+                </button>
+              </div>
+            ))}
+          </div>
+        </div>
+      </article>
+    </div>
   )
 }
