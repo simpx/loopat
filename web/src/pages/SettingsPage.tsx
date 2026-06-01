@@ -1239,9 +1239,10 @@ function ApiTokensSection() {
         <p className="text-[11px] text-gray-500 leading-relaxed">
           <strong className="text-gray-700">Usage:</strong> pass the token as{" "}
           <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">Authorization: Bearer &lt;token&gt;</code>{" "}
-          when calling{" "}
-          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">POST /api/runtime/v1/turn/stream</code>.
-          The request will run under your identity with your configured providers and API keys.
+          when calling the Loop API. Create a loop with{" "}
+          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">POST /api/v1/loops</code>, then send messages with{" "}
+          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">POST /api/v1/loops/{'{'}id{'}'}/messages</code>.
+          Requests run under your identity with your configured providers and API keys.
         </p>
       </div>
     </div>
