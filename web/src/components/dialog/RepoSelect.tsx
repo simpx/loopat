@@ -6,6 +6,26 @@ type RepoEntry = { name: string; remote?: string; path?: string }
 
 const NONE_LABEL = "(none — empty workdir)"
 
+/** Returns a positive score if all chars of `query` appear in order in `text`, null otherwise. */
+function fuzzyMatch(query: string, text: string): number | null {
+  if (!query || !text) return null
+  const q = query.toLowerCase()
+  const t = text.toLowerCase()
+  let qi = 0
+  let score = 0
+  let lastIdx = -2
+
+  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
+    if (t[ti] === q[qi]) {
+      score += lastIdx === ti - 1 ? 2 : 1
+      if (ti === 0 || /[-\/.:\s@]/.test(t[ti - 1])) score += 3
+      lastIdx = ti
+      qi++
+    }
+  }
+  return qi === q.length ? score : null
+}
+
 export function RepoSelect({
   value,
   onChange,
@@ -26,14 +46,19 @@ export function RepoSelect({
   const selected = repos.find((r) => r.name === value)
 
   const filtered = useMemo(() => {
-    const q = query.trim().toLowerCase()
+    const q = query.trim()
     if (!q) return repos
-    return repos.filter(
-      (r) =>
-        r.name.toLowerCase().includes(q) ||
-        (r.remote ?? "").toLowerCase().includes(q) ||
-        (r.path ?? "").toLowerCase().includes(q),
-    )
+    const scored: { repo: RepoEntry; score: number }[] = []
+    for (const r of repos) {
+      const best = Math.max(
+        fuzzyMatch(q, r.name) ?? -1,
+        fuzzyMatch(q, r.remote ?? "") ?? -1,
+        fuzzyMatch(q, r.path ?? "") ?? -1,
+      )
+      if (best >= 0) scored.push({ repo: r, score: best })
+    }
+    scored.sort((a, b) => b.score - a.score)
+    return scored.map((s) => s.repo)
   }, [repos, query])
 
   // options = [(none)] + filtered repos. Hide (none) when the user is searching.
