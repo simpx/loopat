@@ -2,29 +2,10 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { Check, ChevronsUpDown, Search } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
+import { fuzzyMatch } from "@/lib/fuzzy"
 type RepoEntry = { name: string; remote?: string; path?: string }
 
 const NONE_LABEL = "(none — empty workdir)"
-
-/** Returns a positive score if all chars of `query` appear in order in `text`, null otherwise. */
-function fuzzyMatch(query: string, text: string): number | null {
-  if (!query || !text) return null
-  const q = query.toLowerCase()
-  const t = text.toLowerCase()
-  let qi = 0
-  let score = 0
-  let lastIdx = -2
-
-  for (let ti = 0; ti < t.length && qi < q.length; ti++) {
-    if (t[ti] === q[qi]) {
-      score += lastIdx === ti - 1 ? 2 : 1
-      if (ti === 0 || /[-\/.:\s@]/.test(t[ti - 1])) score += 3
-      lastIdx = ti
-      qi++
-    }
-  }
-  return qi === q.length ? score : null
-}
 
 export function RepoSelect({
   value,
