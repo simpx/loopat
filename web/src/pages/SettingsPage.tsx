@@ -30,7 +30,12 @@ import {
   type ApiTokenEntry,
 } from "../api"
 import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel"
+<<<<<<< HEAD
 import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel, GitProviderPanel } from "../components/dialog/AdminDialog"
+=======
+import { A2ASection } from "../components/settings/A2ASection"
+import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel } from "../components/dialog/AdminDialog"
+>>>>>>> upstream/main
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
 import { PresetsPanel } from "../components/settings/PresetsPanel"
@@ -1415,6 +1420,8 @@ function ApiTokensSection() {
           <strong className="text-gray-700">A2A</strong> 标签页：Agent Card、端点与一键启用都在那里。
         </p>
       </div>
+
+      <A2ASection />
     </div>
   )
 }
