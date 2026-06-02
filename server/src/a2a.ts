@@ -1,15 +1,20 @@
 /**
- * A2A (Agent-to-Agent) adapter — in-process.
+ * A2A (Agent-to-Agent) adapter — in-process, standard-compliant.
  *
- * Exposes loopat as an A2A sub-agent for 研小喵 (meow-agent-server):
- *   - GET  /.well-known/agent.json   → Agent Card
- *   - POST /a2a                      → JSON-RPC (message/send | message/stream)
+ * Implements the A2A protocol (JSON-RPC transport, spec v0.3.0) so loopat can
+ * be driven by any standard A2A client:
+ *   - GET  /.well-known/agent.json   → AgentCard
+ *   - POST /a2a                      → JSON-RPC: message/send | message/stream
  *
- * Design: this adapter does NOT touch loopat's session internals. It drives a
- * turn by calling loopat's own public `/api/v1` over loopback with a service
- * `la_` token, then translates the /api/v1 SSE vocabulary into A2A artifact
- * events. Keeping it on the public API means a bug here can't break web or
- * /api/v1 — see docs/api-v1.md for the upstream contract.
+ * Wire shapes follow the canonical A2A types (kind discriminators, top-level
+ * taskId/contextId/append/lastChunk, TextPart, Task/TaskStatusUpdateEvent/
+ * TaskArtifactUpdateEvent). See specification/a2a.proto and the v0.3.0 JSON
+ * schema at github.com/a2aproject/A2A.
+ *
+ * The adapter does NOT touch loopat's session internals: it drives a turn by
+ * calling loopat's own public /api/v1 over loopback with a service `la_`
+ * token, then translates the /api/v1 SSE vocabulary into A2A events. A bug
+ * here cannot break web or /api/v1 — see docs/api-v1.md.
  */
 import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
@@ -17,6 +22,10 @@ import { randomBytes } from "node:crypto"
 import { existsSync, readFileSync } from "node:fs"
 import { join } from "node:path"
 import { LOOPAT_HOME } from "./paths"
+
+const PROTOCOL_VERSION = "0.3.0"
+
+// ── Config (service token + public url) ───────────────────────────────────
 
 type A2AConfig = { token: string; publicUrl?: string }
 
@@ -38,35 +47,36 @@ function loadConfig(): A2AConfig | null {
 
 const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 7787}`
 
+// A2A contextId → loopat loopId. In-memory for v1 (lost on restart → a new
+// context opens a fresh loop).
 const ctxToLoop = new Map<string, string>()
+
+const newId = (p: string) => `${p}_${randomBytes(8).toString("hex")}`
+
+// ── AgentCard ──────────────────────────────────────────────────────────---
 
 function agentCard(publicUrl: string) {
   return {
+    protocolVersion: PROTOCOL_VERSION,
     name: "Loopat Agent",
     description:
       "Loopat 是自托管的 AI 工作区（基于 Claude Agent SDK）。本 Agent 可在隔离沙箱中执行编码、查资料、改文件、跑命令等开发型任务。适合需要『动手做事』而非单纯问答的场景。",
     url: `${publicUrl}/a2a`,
+    preferredTransport: "JSONRPC",
     version: "1.0.0",
-    capabilities: { streaming: true, pushNotifications: false },
-    defaultInputModes: ["application/json"],
-    defaultOutputModes: ["text/event-stream"],
+    capabilities: { streaming: true, pushNotifications: false, stateTransitionHistory: false },
+    defaultInputModes: ["text/plain"],
+    defaultOutputModes: ["text/plain"],
     skills: [
       {
-        id: "loopat_skill_dev_turn",
+        id: "dev_turn",
         name: "通用开发任务对话",
         description:
-          "在 loopat 沙箱里执行一轮开发型任务：写/改代码、读仓库、跑命令、查资料并给出结果。支持多轮（同一会话内上下文延续）。",
+          "在 loopat 沙箱里执行一轮开发型任务：写/改代码、读仓库、跑命令、查资料并给出结果。支持多轮（同一 contextId 内上下文延续）。",
         tags: ["coding", "agent", "dev", "sandbox"],
-        examples: [
-          "用户：帮我在 repo 里加一个健康检查接口并跑通测试\n回复：已新增 /health 接口，单测通过…",
-        ],
-        inputModes: ["application/json"],
-        outputModes: ["text/event-stream"],
-        inputJsonSchema: {
-          type: "object",
-          properties: { message: { type: "string", description: "用户的自然语言指令" } },
-          required: ["message"],
-        },
+        examples: ["帮我在 repo 里加一个健康检查接口并跑通测试"],
+        inputModes: ["text/plain"],
+        outputModes: ["text/plain"],
       },
     ],
   }
@@ -79,122 +89,97 @@ function resolvePublicUrl(c: Context, cfg: A2AConfig | null): string {
   return `${proto}://${host}`
 }
 
-function artifactEvent(opts: {
-  reqId: unknown
-  artifactId: string
-  taskId: string
-  message: string
-  index: number
-  lastChunk: boolean
-  success: boolean
-  errorMsg?: string
-}) {
-  const metadata: Record<string, unknown> = {
-    success: opts.success,
-    forward: true,
-    type: "DEFAULT",
-    taskId: opts.taskId,
-    index: opts.index,
-    append: true,
-    lastChunk: opts.lastChunk,
-  }
-  if (opts.errorMsg) metadata.errorMsg = opts.errorMsg
+// ── A2A event builders (canonical JSON-RPC shapes) ─────────────────────────
+
+const rpcResult = (reqId: unknown, result: unknown) => ({ jsonrpc: "2.0", id: reqId, result })
+
+function taskEvent(taskId: string, contextId: string, state: string) {
+  return { kind: "task", id: taskId, contextId, status: { state }, artifacts: [], history: [] }
+}
+
+function artifactUpdate(taskId: string, contextId: string, artifactId: string, text: string, append: boolean, lastChunk: boolean) {
   return {
-    jsonrpc: "2.0",
-    id: opts.reqId,
-    result: {
-      artifact: {
-        artifactId: opts.artifactId,
-        name: "summary",
-        metadata,
-        parts: [{ kind: "data", data: { message: opts.message } }],
-      },
-    },
+    kind: "artifact-update",
+    taskId,
+    contextId,
+    artifact: { artifactId, name: "response", parts: [{ kind: "text", text }] },
+    append,
+    lastChunk,
   }
 }
 
-function statusEvent(reqId: unknown, state: "completed" | "failed") {
-  return { jsonrpc: "2.0", id: reqId, result: { status: { state } } }
+function statusUpdate(taskId: string, contextId: string, state: string, errorText?: string) {
+  const status: any = { state }
+  if (errorText) {
+    status.message = { kind: "message", role: "agent", messageId: newId("msg"), parts: [{ kind: "text", text: errorText }] }
+  }
+  return { kind: "status-update", taskId, contextId, status, final: true }
 }
 
-type ParsedMsg = {
-  text: string
-  taskId: string
-  contextId: string | undefined
-  _meta?: any
+// ── Inbound message parsing ────────────────────────────────────────────────
+
+type ParsedMsg = { text: string; contextId: string; _meta?: any }
+
+function extractText(parts: any[]): string {
+  if (!Array.isArray(parts)) return ""
+  const out: string[] = []
+  for (const p of parts) {
+    if (p?.kind === "text" && typeof p.text === "string") out.push(p.text)
+    else if (p?.kind === "data" && p.data) {
+      if (typeof p.data.message === "string") out.push(p.data.message)
+      else if (typeof p.data.text === "string") out.push(p.data.text)
+    }
+  }
+  return out.join("")
 }
 
 function parseMessage(params: any): ParsedMsg {
   const message = params?.message ?? {}
   const meta = message.metadata ?? params?.metadata ?? {}
-  let text = ""
-  const parts = Array.isArray(message.parts) ? message.parts : []
-  const first = parts[0]
-  if (first) {
-    if (first.kind === "data" && first.data) {
-      text = typeof first.data.message === "string" ? first.data.message
-        : typeof first.data.text === "string" ? first.data.text
-        : typeof first.data === "string" ? first.data : JSON.stringify(first.data)
-    } else if (first.kind === "text" && typeof first.text === "string") {
-      text = first.text
-    }
-  }
-  const taskId = (typeof meta.taskId === "string" && meta.taskId)
-    ? meta.taskId
-    : `task_${randomBytes(8).toString("hex")}`
-  return { text, taskId, contextId: message.contextId ?? params?.contextId, _meta: meta }
+  const text = extractText(message.parts)
+  const contextId = (typeof message.contextId === "string" && message.contextId) ? message.contextId : newId("ctx")
+  return { text, contextId, _meta: meta }
 }
 
-async function getOrCreateLoop(parsed: ParsedMsg, cfg: A2AConfig): Promise<string> {
-  const ctx = parsed.contextId
-  if (ctx && ctxToLoop.has(ctx)) return ctxToLoop.get(ctx)!
+// ── Loopback to /api/v1 ────────────────────────────────────────────────────
 
-  const title = parsed.text.slice(0, 60) || "meow"
+async function getOrCreateLoop(parsed: ParsedMsg, cfg: A2AConfig): Promise<string> {
+  if (ctxToLoop.has(parsed.contextId)) return ctxToLoop.get(parsed.contextId)!
+  const title = parsed.text.slice(0, 60) || "a2a"
   const res = await fetch(`${SELF_BASE}/api/v1/loops`, {
     method: "POST",
     headers: { authorization: `Bearer ${cfg.token}`, "content-type": "application/json" },
     body: JSON.stringify({
       title,
-      metadata: {
-        meow_context_id: ctx ?? "",
-        staff_id: String(parsed._meta?.user?.staffId ?? ""),
-        source: "aone-ai",
-      },
+      metadata: { a2a_context_id: parsed.contextId, staff_id: String(parsed._meta?.user?.staffId ?? "") },
     }),
   })
-  if (!res.ok) {
-    const body = await res.text().catch(() => "")
-    throw new Error(`loop create failed: ${res.status} ${body}`)
-  }
+  if (!res.ok) throw new Error(`loop create failed: ${res.status} ${await res.text().catch(() => "")}`)
   const loop = await res.json()
-  const loopId = loop.id as string
-  if (ctx) ctxToLoop.set(ctx, loopId)
-  return loopId
+  ctxToLoop.set(parsed.contextId, loop.id as string)
+  return loop.id as string
 }
 
 type LoopatEvent = { event: string; data: any }
 
-async function* loopbackTurn(loopId: string, content: string, taskId: string, cfg: A2AConfig): AsyncGenerator<LoopatEvent> {
+async function* loopbackTurn(loopId: string, content: string, idemKey: string, cfg: A2AConfig): AsyncGenerator<LoopatEvent> {
   const res = await fetch(`${SELF_BASE}/api/v1/loops/${loopId}/messages`, {
     method: "POST",
     headers: {
       authorization: `Bearer ${cfg.token}`,
       "content-type": "application/json",
       accept: "text/event-stream",
-      "idempotency-key": taskId,
+      "idempotency-key": idemKey,
     },
     body: JSON.stringify({ content, permission_mode: "bypassPermissions" }),
   })
   if (!res.ok || !res.body) {
-    const body = await res.text().catch(() => "")
-    yield { event: "error", data: { code: "send_failed", message: `${res.status} ${body}` } }
+    yield { event: "error", data: { message: `${res.status} ${await res.text().catch(() => "")}` } }
     return
   }
   const reader = res.body.getReader()
   const decoder = new TextDecoder()
-  let buf = ""
-  let curEvent = "message"
-  let curData = ""
+  let buf = "", curEvent = "message", curData = ""
   const flush = (): LoopatEvent | null => {
     if (!curData) { curEvent = "message"; return null }
     let parsed: any = curData
@@ -218,130 +203,97 @@ async function* loopbackTurn(loopId: string, content: string, taskId: string, cf
   const ev = flush(); if (ev) yield ev
 }
 
-function extractAssistantText(d: any): string | null {
+function assistantTextFromSdk(d: any): string | null {
   if (!d || d.type !== "assistant") return null
   const content = d.message?.content
   if (!Array.isArray(content)) return null
-  const txt = content.filter((b: any) => b?.type === "text" && typeof b.text === "string").map((b: any) => b.text).join("")
-  return txt || null
+  const t = content.filter((b: any) => b?.type === "text" && typeof b.text === "string").map((b: any) => b.text).join("")
+  return t || null
 }
-
 function resultError(d: any): string | null {
   if (!d || d.type !== "result") return null
-  if (d.is_error === true) return typeof d.result === "string" && d.result ? d.result : "agent error"
-  return null
+  return d.is_error === true ? (typeof d.result === "string" && d.result ? d.result : "agent error") : null
 }
+
+// ── Handlers ───────────────────────────────────────────────────────────────
 
 async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, cfg: A2AConfig) {
   return streamSSE(c, async (stream) => {
-    const artifactId = `artifact_${randomBytes(8).toString("hex")}`
-    const index = 1
+    const taskId = newId("task")
+    const ctx = parsed.contextId
+    const artifactId = newId("artifact")
+    const send = (result: unknown) => stream.writeSSE({ data: JSON.stringify(rpcResult(reqId, result)) })
+    // 1) initial Task
+    await send(taskEvent(taskId, ctx, "working"))
+    let firstChunk = true, gotDelta = false, fallbackText: string | null = null, errMsg: string | undefined
+    const finish = async () => {
+      if (errMsg) { await send(statusUpdate(taskId, ctx, "failed", errMsg)); return }
+      if (!gotDelta && fallbackText) {
+        await send(artifactUpdate(taskId, ctx, artifactId, fallbackText, false, true))
+      } else {
+        await send(artifactUpdate(taskId, ctx, artifactId, "", !firstChunk, true))
+      }
+      await send(statusUpdate(taskId, ctx, "completed"))
+    }
     try {
       const loopId = await getOrCreateLoop(parsed, cfg)
-      let gotDelta = false
-      let fallbackText: string | null = null
-      let errMsg: string | undefined
-      const finish = async () => {
-        if (errMsg) {
-          await stream.writeSSE({ data: JSON.stringify(artifactEvent({
-            reqId, artifactId, taskId: parsed.taskId, message: errMsg,
-            index, lastChunk: true, success: false, errorMsg: errMsg,
-          })) })
-          await stream.writeSSE({ data: JSON.stringify(statusEvent(reqId, "failed")) })
-          return
-        }
-        // No streamed deltas but a final assistant block exists → surface it.
-        if (!gotDelta && fallbackText) {
-          await stream.writeSSE({ data: JSON.stringify(artifactEvent({
-            reqId, artifactId, taskId: parsed.taskId, message: fallbackText,
-            index, lastChunk: false, success: true,
-          })) })
-        }
-        await stream.writeSSE({ data: JSON.stringify(artifactEvent({
-          reqId, artifactId, taskId: parsed.taskId, message: "",
-          index, lastChunk: true, success: true,
-        })) })
-        await stream.writeSSE({ data: JSON.stringify(statusEvent(reqId, "completed")) })
-      }
-      for await (const ev of loopbackTurn(loopId, parsed.text, parsed.taskId, cfg)) {
+      for await (const ev of loopbackTurn(loopId, parsed.text, taskId, cfg)) {
         if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") {
           gotDelta = true
-          await stream.writeSSE({ data: JSON.stringify(artifactEvent({
-            reqId, artifactId, taskId: parsed.taskId, message: ev.data.text,
-            index, lastChunk: false, success: true,
-          })) })
+          await send(artifactUpdate(taskId, ctx, artifactId, ev.data.text, !firstChunk, false))
+          firstChunk = false
         } else if (ev.event === "sdk_message") {
-          const t = extractAssistantText(ev.data); if (t) fallbackText = t
+          const t = assistantTextFromSdk(ev.data); if (t) fallbackText = t
           const e = resultError(ev.data); if (e) errMsg = e
         } else if (ev.event === "done") {
           await finish(); return
         } else if (ev.event === "error" || ev.event === "interrupted") {
-          errMsg = ev.data?.message ?? ev.event
-          await finish(); return
+          errMsg = ev.data?.message ?? ev.event; await finish(); return
         }
       }
       await finish()
     } catch (e: any) {
-      await stream.writeSSE({
-        data: JSON.stringify(artifactEvent({
-          reqId, artifactId, taskId: parsed.taskId, message: "",
-          index, lastChunk: true, success: false, errorMsg: e?.message ?? String(e),
-        })),
-      })
-      await stream.writeSSE({ data: JSON.stringify(statusEvent(reqId, "failed")) })
+      await send(statusUpdate(taskId, ctx, "failed", e?.message ?? String(e)))
     }
   })
 }
 
 async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, cfg: A2AConfig) {
-  const artifactId = `artifact_${randomBytes(8).toString("hex")}`
+  const taskId = newId("task")
+  const ctx = parsed.contextId
+  const artifactId = newId("artifact")
   try {
     const loopId = await getOrCreateLoop(parsed, cfg)
-    let full = ""
-    let fallbackText: string | null = null
-    let errMsg: string | undefined
-    for await (const ev of loopbackTurn(loopId, parsed.text, parsed.taskId, cfg)) {
+    let full = "", fallbackText: string | null = null, errMsg: string | undefined
+    for await (const ev of loopbackTurn(loopId, parsed.text, taskId, cfg)) {
       if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
       else if (ev.event === "sdk_message") {
-        const t = extractAssistantText(ev.data); if (t) fallbackText = t
+        const t = assistantTextFromSdk(ev.data); if (t) fallbackText = t
         const e = resultError(ev.data); if (e) errMsg = e
-      }
-      else if (ev.event === "error" || ev.event === "interrupted") errMsg = ev.data?.message ?? ev.event
+      } else if (ev.event === "error" || ev.event === "interrupted") errMsg = ev.data?.message ?? ev.event
       else if (ev.event === "done") break
     }
     if (!full && fallbackText) full = fallbackText
-    if (errMsg && !full) full = errMsg
-    const success = !errMsg
-    const metadata: Record<string, unknown> = {
-      success, forward: true, type: "DEFAULT", taskId: parsed.taskId,
+    const failed = !!errMsg
+    const status: any = { state: failed ? "failed" : "completed" }
+    if (failed) status.message = { kind: "message", role: "agent", messageId: newId("msg"), parts: [{ kind: "text", text: errMsg }] }
+    const task: any = {
+      kind: "task", id: taskId, contextId: ctx, status,
+      artifacts: failed ? [] : [{ artifactId, name: "response", parts: [{ kind: "text", text: full }] }],
+      history: [],
     }
-    if (errMsg) metadata.errorMsg = errMsg
-    return c.json({
-      jsonrpc: "2.0",
-      id: reqId,
-      result: {
-        id: parsed.taskId,
-        status: { state: success ? "completed" : "failed" },
-        artifacts: [{
-          artifactId,
-          name: "summary",
-          metadata,
-          parts: [{ kind: "data", data: { message: full } }],
-        }],
-      },
-    })
+    return c.json(rpcResult(reqId, task))
   } catch (e: any) {
     return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32603, message: e?.message ?? String(e) } })
   }
 }
 
+// ── Build sub-app ──────────────────────────────────────────────────────────
+
 export function buildA2A() {
   const a = new Hono()
 
-  const cardHandler = (c: Context) => {
-    const cfg = loadConfig()
-    return c.json(agentCard(resolvePublicUrl(c, cfg)))
-  }
+  const cardHandler = (c: Context) => c.json(agentCard(resolvePublicUrl(c, loadConfig())))
   a.get("/.well-known/agent.json", cardHandler)
   a.get("/.well-known/agent-card.json", cardHandler)
   a.get("/a2a/.well-known/agent.json", cardHandler)
@@ -350,7 +302,7 @@ export function buildA2A() {
     const cfg = loadConfig()
     const rpc = await c.req.json().catch(() => null)
     const reqId = rpc?.id ?? null
-    if (!rpc || typeof rpc.method !== "string") {
+    if (!rpc || rpc.jsonrpc !== "2.0" || typeof rpc.method !== "string") {
       return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32600, message: "invalid request" } }, 400)
     }
     if (!cfg) {
@@ -358,7 +310,7 @@ export function buildA2A() {
     }
     const parsed = parseMessage(rpc.params)
     if (!parsed.text) {
-      return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32602, message: "empty message" } }, 400)
+      return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32602, message: "no text content in message" } }, 400)
     }
     if (rpc.method === "message/stream") return handleStream(c, reqId, parsed, cfg)
     if (rpc.method === "message/send") return handleSend(c, reqId, parsed, cfg)
