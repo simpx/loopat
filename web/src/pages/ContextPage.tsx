@@ -1295,14 +1295,13 @@ function NewFileDialog({
 }
 
 // ============================================================================
-// ReposPane: declarative repo roster — the knowledge repo's .loopat/config.json
-// (notes remote + repos[]). Repos are cloned on demand at loop creation; this
-// page just edits the roster. Save commits + pushes back to the knowledge repo.
+// ReposPane: the repo roster — PERSONAL, in personal/<user>/.loopat/config.json.
+// Repos are cloned on demand at loop creation; this page just edits the roster.
+// Saving writes straight to the user's own config.json.
 // ============================================================================
 
 function ReposPane() {
   const [roster, setRoster] = useState<ContextRepoRoster | null>(null)
-  const [notesGit, setNotesGit] = useState("")
   const [repos, setRepos] = useState<ContextRepoSpec[]>([])
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -1310,15 +1309,12 @@ function ReposPane() {
   const load = useCallback(async () => {
     const r = await getContextRepos()
     setRoster(r)
-    setNotesGit(r.notes?.git ?? "")
     setRepos(r.repos)
   }, [])
   useEffect(() => { load() }, [load])
 
   const dirty =
-    roster !== null &&
-    (notesGit.trim() !== (roster.notes?.git ?? "") ||
-      JSON.stringify(repos) !== JSON.stringify(roster.repos))
+    roster !== null && JSON.stringify(repos) !== JSON.stringify(roster.repos)
 
   const addRow = () => setRepos((rs) => [{ name: "", git: "" }, ...rs])
   const setRow = (i: number, k: "name" | "git", v: string) =>
@@ -1331,28 +1327,63 @@ function ReposPane() {
     const cleaned = repos
       .map((r) => ({ name: r.name.trim(), git: r.git.trim() }))
       .filter((r) => r.name && r.git)
-    const r = await putContextRepos({
-      notes: notesGit.trim() ? { git: notesGit.trim() } : null,
-      repos: cleaned,
-    })
+    const r = await putContextRepos({ repos: cleaned })
     setSaving(false)
     if (r.ok) {
-      setMsg({ ok: true, text: "Saved + promoted to the knowledge repo." })
+      setMsg({ ok: true, text: "Saved." })
       await load()
     } else {
-      setMsg({
-        ok: false,
-        text: (r.savedLocally ? "Saved locally but promote failed: " : "Save failed: ") + (r.error ?? ""),
-      })
+      setMsg({ ok: false, text: "Save failed: " + (r.error ?? "") })
     }
   }
 
   if (!roster) return <div className="p-6 text-sm text-gray-400">loading…</div>
 
   return (
+<<<<<<< HEAD
     <div className="h-full flex flex-col min-h-0">
       <div className="shrink-0 px-5 pt-4 pb-3 border-b border-gray-200 max-w-2xl flex flex-col gap-3">
         <div className="flex items-center gap-3">
+=======
+    <article className="flex-1 min-w-0 overflow-auto p-5">
+      <div className="max-w-2xl flex flex-col gap-5">
+        <div>
+          <h2 className="text-sm font-semibold text-gray-900">Repo roster</h2>
+          <p className="text-[12px] text-gray-500 leading-relaxed mt-1">
+            Personal — saved straight to your own{" "}
+            <code className="bg-gray-100 px-1 rounded text-[11px]">.loopat/config.json</code>. Repos are
+            cloned on demand when a loop selects one.
+          </p>
+        </div>
+
+        <div className="flex flex-col gap-2">
+          <span className="text-[12px] font-medium text-gray-700">repos</span>
+          {repos.length === 0 && <div className="text-[12px] text-gray-400">No repos yet.</div>}
+          {repos.map((r, i) => (
+            <div key={i} className="flex items-center gap-2">
+              <input
+                value={r.name}
+                onChange={(e) => setRow(i, "name", e.target.value)}
+                placeholder="name"
+                className="w-40 px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
+              />
+              <input
+                value={r.git}
+                onChange={(e) => setRow(i, "git", e.target.value)}
+                placeholder="git@…/repo.git"
+                className="flex-1 px-2 py-1.5 text-sm font-mono border border-gray-300 rounded outline-none focus:border-gray-500"
+              />
+              <button
+                type="button"
+                onClick={() => delRow(i)}
+                className="px-2 py-1.5 text-gray-400 hover:text-red-600"
+                title="remove"
+              >
+                ✕
+              </button>
+            </div>
+          ))}
+>>>>>>> upstream/main
           <button
             type="button"
             onClick={save}
@@ -1374,6 +1405,21 @@ function ReposPane() {
             {msg.text}
           </div>
         )}
+<<<<<<< HEAD
+=======
+
+        <div className="flex items-center gap-3">
+          <button
+            type="button"
+            onClick={save}
+            disabled={!dirty || saving}
+            className="px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
+          >
+            {saving ? "Saving…" : "Save"}
+          </button>
+          {dirty && <span className="text-[11px] text-amber-600">unsaved changes</span>}
+        </div>
+>>>>>>> upstream/main
       </div>
 
       <article className="flex-1 min-h-0 overflow-auto p-5">
