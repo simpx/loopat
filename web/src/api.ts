@@ -199,7 +199,6 @@ export async function getPersonalStatus(): Promise<PersonalStatus | null> {
   return (await r.json()) as PersonalStatus
 }
 
-<<<<<<< HEAD
 export async function retryManagedRepo(antcodePat?: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const r = await apiFetch("/api/personal/managed/retry", {
     method: "POST",
@@ -209,7 +208,8 @@ export async function retryManagedRepo(antcodePat?: string): Promise<{ ok: true 
   const j = await r.json().catch(() => ({}))
   if (j?.ok === true) return { ok: true }
   return { ok: false, error: j?.error ?? `retry failed (${r.status})` }
-=======
+}
+
 // Provider-driven onboarding. `gated:false` → no gate. Otherwise the app blocks
 // on the onboarding screen until `done`. The provider fully owns the flow: when
 // not done it returns the next FORM to render; the UI submits the values and
@@ -256,7 +256,6 @@ export async function submitOnboarding(
   const j = await r.json().catch(() => ({}))
   if (!r.ok) return { error: (j as any).error ?? `submit failed (${r.status})` }
   return j as OnboardingStatus
->>>>>>> upstream/main
 }
 
 export async function exportPersonalCryptKey(

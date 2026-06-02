@@ -42,12 +42,8 @@ import {
 } from "./paths"
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
-<<<<<<< HEAD
-import { loadConfig, loadPersonalConfig, loadKnowledgeConfig } from "./config"
-import { findUser } from "./auth"
-=======
 import { loadConfig, loadPersonalConfig, loadKnowledgeConfig, writeVaultEnv } from "./config"
->>>>>>> upstream/main
+import { findUser } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { getProvider, type OnboardingView } from "./git-host"
@@ -56,7 +52,6 @@ import { loadVaultEnvs } from "./vaults"
 
 const execFileP = promisify(execFile)
 
-<<<<<<< HEAD
 /**
  * Commit identity to use for server-side commits into personal/<user>/.
  *
@@ -70,11 +65,6 @@ const execFileP = promisify(execFile)
 async function commitIdentity(userId: string): Promise<{ name: string; email: string }> {
   const cfg = await loadConfig()
   if (cfg.gitProvider?.kind === "antcode") {
-    // Prefer the antcode profile identity captured during provisioning so
-    // committer email matches the user's actual antcode account. Falls back
-    // to the synthesized intranet address for users provisioned before the
-    // capture step landed (managedRepo.gitEmail unset) or who set up via the
-    // manual flow (no managedRepo at all).
     const user = await findUser(userId)
     const email = user?.managedRepo?.gitEmail ?? `${userId}@alibaba-inc.com`
     const name = user?.managedRepo?.gitName ?? userId
@@ -87,7 +77,8 @@ async function setCommitIdentity(repoDir: string, userId: string): Promise<void>
   const id = await commitIdentity(userId)
   await execFileP("git", ["-C", repoDir, "config", "user.email", id.email])
   await execFileP("git", ["-C", repoDir, "config", "user.name", id.name])
-=======
+}
+
 // Serialize async work by key. A loop's create + attach + close all touch the
 // same per-user context dirs and worktrees nearly simultaneously; without this
 // their git clone / worktree-add race and trip "destination already exists" /
@@ -101,7 +92,6 @@ function runExclusive<T>(key: string, fn: () => Promise<T>): Promise<T> {
   const next = prev.then(fn, fn) // run fn regardless of the previous call's outcome
   _keyedLocks.set(key, next.then(() => {}, () => {}))
   return next
->>>>>>> upstream/main
 }
 
 export type LoopMeta = {

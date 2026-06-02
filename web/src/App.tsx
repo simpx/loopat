@@ -23,13 +23,9 @@ import { AdminSystemPage } from "./pages/AdminSystemPage"
 import { AuthPage } from "./pages/AuthPage"
 import { FloatingDm } from "./components/FloatingDm"
 import { SetupPersonalRepoCard, isSetupPersonalRepoDismissed } from "./components/SetupPersonalRepoCard"
-<<<<<<< HEAD
 import { ChangePasswordDialog } from "./components/dialog/ChangePasswordDialog"
-import { getServerWorkspace, getVersion, getBuildInfo, linkKanbanLoop, getPersonalStatus, type PersonalStatus } from "./api"
-=======
 import { getServerWorkspace, getVersion, getBuildInfo, linkKanbanLoop, getPersonalStatus, getOnboarding, type PersonalStatus, type OnboardingStatus } from "./api"
 import { OnboardingForm } from "./components/OnboardingForm"
->>>>>>> upstream/main
 import { useChatUnreadTitle } from "./useChatUnreadTitle"
 import { ThemeProvider, useTheme } from "./theme"
 
@@ -122,10 +118,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
     })
   }, [shareMode])
 
-<<<<<<< HEAD
-  // Cmd/Ctrl+Shift+L opens New Loop dialog. Chrome doesn't bind this combo,
-  // and it doesn't collide with the app's other shortcuts (Cmd/Ctrl+S save,
-  // Cmd/Ctrl+K model picker).
+  // Cmd/Ctrl+Shift+L opens New Loop dialog.
   useEffect(() => {
     if (shareMode || !loggedIn) return
     const onKey = (e: KeyboardEvent) => {
@@ -137,7 +130,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [shareMode, loggedIn, ws])
-=======
+
   // Hard onboarding gate — the active provider fully owns the flow (see
   // GitHostProvider.onboarding). loopat just shows what it returns.
   const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null)
@@ -154,7 +147,6 @@ function Shell({ ws }: { ws: WorkspaceState }) {
     const t = setInterval(() => { getOnboarding().then(setOnboarding) }, 3000)
     return () => clearInterval(t)
   }, [loggedIn, shareMode, onboarding])
->>>>>>> upstream/main
 
   if (shareMode) {
     return (

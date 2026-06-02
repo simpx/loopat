@@ -4,17 +4,11 @@ import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
 import { execFile, execFileSync } from "node:child_process"
 import { promisify } from "node:util"
-<<<<<<< HEAD
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, providerTokenHelp, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, continueMergePersonal, forcePushPersonalToRemote, resetPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, promoteKnowledgeConfig, listVaultPublicKeys } from "./loops"
-import { getEphemeralHostPort } from "./podman"
+import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, providerTokenHelp, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, continueMergePersonal, forcePushPersonalToRemote, resetPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, promoteKnowledgeConfig, listVaultPublicKeys, userOnboarding, submitOnboarding } from "./loops"
+import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage } from "./podman"
 import { getOnboardingStatus, startOnboardingLoop, markOnboardingDone } from "./onboarding"
 import { listLoopAgents } from "./compose"
-import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, type OAuthSupport } from "./mcp-oauth"
-=======
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, promoteKnowledgeConfig, listVaultPublicKeys, userOnboarding, submitOnboarding } from "./loops"
-import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage } from "./podman"
 import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, mcpRequiredEnvs, parseTemplateVars, type OAuthSupport } from "./mcp-oauth"
->>>>>>> upstream/main
 import { DEFAULT_VAULT, loadVaultEnvs } from "./vaults"
 import {
   initChat,
@@ -63,14 +57,10 @@ import {
   personalReposDir,
   loopsDir,
 } from "./paths"
-<<<<<<< HEAD
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadKnowledgeConfig, saveKnowledgeConfig, parseDefault, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadKnowledgeConfig, saveKnowledgeConfig, loadA2AConfig, saveA2AConfig, parseDefault, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
 import { getGitProvider } from "./git-providers"
-import { enqueueProvision, finalizeManagedRepoAfterImport, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
-=======
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadKnowledgeConfig, saveKnowledgeConfig, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry } from "./config"
 import { createApiToken, listApiTokens, revokeApiToken } from "./api-tokens"
->>>>>>> upstream/main
+import { enqueueProvision, finalizeManagedRepoAfterImport, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
 import { printBootstrapBanner, printReadyLine } from "./bootstrap"
 import { resolveProvider } from "./providers"
@@ -145,26 +135,10 @@ app.get("/api/version", (c) => {
 import { buildApiV1 } from "./api-v1"
 app.route("/api/v1", buildApiV1())
 
-<<<<<<< HEAD
-// A2A (Agent-to-Agent) adapter for 研小喵 — Agent Card + JSON-RPC over /a2a.
-// Mounted before the SPA catch-all so /.well-known/agent.json & /a2a resolve.
-import { buildA2A, a2aStatus, a2aEnable, a2aDisable, a2aRotate } from "./a2a"
-app.route("/", buildA2A())
-app.get("/api/a2a/status", requireAuth, (c) => c.json(a2aStatus()))
-app.post("/api/a2a/enable", requireAdmin, async (c) => {
-  const userId = c.get("userId") as string
-  const proto = c.req.header("x-forwarded-proto") ?? "http"
-  const host = c.req.header("host") ?? `127.0.0.1:${process.env.PORT ?? 7787}`
-  return c.json(await a2aEnable(userId, `${proto}://${host}`))
-})
-app.post("/api/a2a/disable", requireAdmin, (c) => c.json(a2aDisable()))
-app.post("/api/a2a/rotate", requireAdmin, (c) => c.json(a2aRotate()))
-=======
 // A2A (Agent-to-Agent) adapter — per-user Agent Card + JSON-RPC under /a2a/<user>.
 // Mounted before the SPA catch-all so those routes resolve.
 import { buildA2A } from "./a2a"
 app.route("/", buildA2A())
->>>>>>> upstream/main
 
 // ── workspace serve config ──
 
@@ -1533,11 +1507,7 @@ app.get("/api/personal/status", requireAuth, async (c) => {
   })
 })
 
-<<<<<<< HEAD
-// Retry a failed managed-repo provision. Caller is the user themselves (they
-// own the lifecycle of their own personal repo). Admin can also kick this
-// from the user-management UI via /api/admin/users/:id/managed/retry, which
-// reuses the same enqueue path.
+// Retry a failed managed-repo provision.
 app.post("/api/personal/managed/retry", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
@@ -1545,7 +1515,8 @@ app.post("/api/personal/managed/retry", requireAuth, async (c) => {
   const r = await requestRetry(userId, antcodePat || undefined)
   if (!r.ok) return c.json({ ok: false, error: r.error }, 409)
   return c.json({ ok: true })
-=======
+})
+
 // Onboarding gate status for the active provider (see userOnboarding). The web
 // app blocks the main UI on this until `done`. `gated:false` → no provider gate.
 app.get("/api/onboarding", requireAuth, async (c) => {
@@ -1562,7 +1533,6 @@ app.post("/api/onboarding/submit", requireAuth, async (c) => {
   const r = await submitOnboarding(userId, values)
   if (!r.ok) return c.json({ error: r.error }, 400)
   return c.json(r.next)
->>>>>>> upstream/main
 })
 
 // Export the user's git-crypt key (base64). Behind a fresh password check
