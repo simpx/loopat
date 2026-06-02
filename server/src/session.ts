@@ -522,6 +522,7 @@ class LoopSession {
       vaultName: meta.config?.vault,
       knowledgeRw: meta.config?.knowledge_rw,
       mountAllLoops: meta.config?.mount_all_loops,
+      repo: meta.repo,
       extraEnv,
       ephemeralPorts: loopEphemeralPorts(meta),
     }, {
