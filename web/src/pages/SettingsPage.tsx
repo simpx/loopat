@@ -1088,7 +1088,23 @@ function A2ASection() {
     `endpoint: ${endpoint}`,
     `methods: message/send, message/stream`,
   ].join("\n")
-  const copyAll = () => { try { navigator.clipboard?.writeText(paste) } catch {} setCopied(true); setTimeout(() => setCopied(false), 1400) }
+  const copyText = async (text: string): Promise<boolean> => {
+    try {
+      if (typeof navigator !== "undefined" && navigator.clipboard && window.isSecureContext) {
+        await navigator.clipboard.writeText(text); return true
+      }
+    } catch { /* fall through to legacy path */ }
+    try {
+      const ta = document.createElement("textarea")
+      ta.value = text; ta.setAttribute("readonly", "")
+      ta.style.position = "fixed"; ta.style.top = "0"; ta.style.left = "0"; ta.style.opacity = "0"
+      document.body.appendChild(ta); ta.focus(); ta.select()
+      const ok = document.execCommand("copy")
+      document.body.removeChild(ta)
+      return ok
+    } catch { return false }
+  }
+  const copyAll = async () => { const ok = await copyText(paste); if (ok) { setCopied(true); setTimeout(() => setCopied(false), 1400) } }
 
   const configured = status?.configured === true
   const Code = ({ children }: { children: ReactNode }) => (
