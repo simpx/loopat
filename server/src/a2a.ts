@@ -19,9 +19,10 @@
 import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
 import { randomBytes } from "node:crypto"
-import { existsSync, readFileSync } from "node:fs"
+import { existsSync, readFileSync, writeFileSync, unlinkSync } from "node:fs"
 import { join } from "node:path"
 import { LOOPAT_HOME } from "./paths"
+import { createApiToken, revokeApiToken } from "./api-tokens"
 
 const PROTOCOL_VERSION = "0.3.0"
 
@@ -289,6 +290,27 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, cfg: A2
 }
 
 // ── Build sub-app ──────────────────────────────────────────────────────────
+
+export async function a2aEnable(userId: string, publicUrl: string): Promise<{ configured: boolean; publicUrl: string | null }> {
+  const existing = loadConfig()
+  if (existing) return { configured: true, publicUrl: existing.publicUrl ?? publicUrl }
+  const t = await createApiToken(userId, "a2a-service")
+  const out = { token: t.token, tokenId: t.tokenId, publicUrl, createdBy: userId }
+  writeFileSync(join(LOOPAT_HOME, "a2a.json"), JSON.stringify(out, null, 2))
+  return { configured: true, publicUrl }
+}
+
+export function a2aDisable(): { configured: boolean; publicUrl: null } {
+  const path = join(LOOPAT_HOME, "a2a.json")
+  try {
+    if (existsSync(path)) {
+      const cur = JSON.parse(readFileSync(path, "utf8"))
+      if (cur?.tokenId && cur?.createdBy) void revokeApiToken(cur.createdBy, cur.tokenId).catch(() => {})
+      unlinkSync(path)
+    }
+  } catch { /* ignore */ }
+  return { configured: false, publicUrl: null }
+}
 
 export function a2aStatus(): { configured: boolean; publicUrl: string | null } {
   const cfg = loadConfig()

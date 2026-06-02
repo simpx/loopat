@@ -1047,30 +1047,54 @@ const SHELL_PRESETS: Array<{ value: string; label: string; description: string }
 function A2ASection() {
   const [card, setCard] = useState<any>(null)
   const [status, setStatus] = useState<{ configured: boolean; publicUrl: string | null } | null>(null)
-  const [copied, setCopied] = useState<string | null>(null)
-  useEffect(() => {
-    fetch("/.well-known/agent.json").then((r) => (r.ok ? r.json() : null)).then(setCard).catch(() => setCard(null))
+  const [busy, setBusy] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [copied, setCopied] = useState(false)
+
+  const refresh = () => {
+    fetch("/.well-known/agent.json").then((r) => (r.ok ? r.json() : null)).then(setCard).catch(() => {})
     fetch("/api/a2a/status").then((r) => (r.ok ? r.json() : null)).then(setStatus).catch(() => setStatus(null))
-  }, [])
+  }
+  useEffect(() => { refresh() }, [])
+
+  const enable = async () => {
+    setBusy(true); setErr(null)
+    try {
+      const r = await fetch("/api/a2a/enable", { method: "POST" })
+      if (!r.ok) throw new Error(r.status === 403 ? "需要管理员权限" : `启用失败 (${r.status})`)
+      const st = await r.json(); setStatus(st)
+      await new Promise((res) => setTimeout(res, 150))
+      refresh()
+    } catch (e: any) { setErr(e?.message ?? String(e)) } finally { setBusy(false) }
+  }
+  const disable = async () => {
+    setBusy(true); setErr(null)
+    try {
+      const r = await fetch("/api/a2a/disable", { method: "POST" })
+      if (!r.ok) throw new Error(r.status === 403 ? "需要管理员权限" : `停用失败 (${r.status})`)
+      setStatus(await r.json())
+    } catch (e: any) { setErr(e?.message ?? String(e)) } finally { setBusy(false) }
+  }
+
   const origin = typeof window !== "undefined" ? window.location.origin : ""
-  const wellKnown = `${origin}/.well-known/agent.json`
-  const cardUrl = card?.url ?? `${origin}/a2a`
-  const copy = (s: string, key: string) => { try { navigator.clipboard?.writeText(s) } catch {} setCopied(key); setTimeout(() => setCopied(null), 1200) }
+  const pub = status?.publicUrl || (card?.url ? String(card.url).replace(/\/a2a$/, "") : origin)
+  const cardUrl = `${pub}/.well-known/agent.json`
+  const endpoint = card?.url || `${pub}/a2a`
+  const paste = [
+    `# loopat — standard A2A agent`,
+    `name: ${card?.name ?? "Loopat Agent"}`,
+    `protocol: A2A v${card?.protocolVersion ?? "0.3.0"} (JSON-RPC)`,
+    `agentCardUrl: ${cardUrl}`,
+    `endpoint: ${endpoint}`,
+    `methods: message/send, message/stream`,
+  ].join("\n")
+  const copyAll = () => { try { navigator.clipboard?.writeText(paste) } catch {} setCopied(true); setTimeout(() => setCopied(false), 1400) }
+
+  const configured = status?.configured === true
   const Code = ({ children }: { children: ReactNode }) => (
     <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">{children}</code>
   )
-  const CopyRow = ({ label, value, k }: { label: string; value: string; k: string }) => (
-    <div className="flex items-center justify-between gap-2 py-1">
-      <div className="min-w-0">
-        <div className="text-[11px] text-gray-500">{label}</div>
-        <div className="font-mono text-[12px] text-gray-900 truncate">{value}</div>
-      </div>
-      <button type="button" onClick={() => copy(value, k)} title="copy"
-        className="shrink-0 w-7 h-7 flex items-center justify-center rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100">
-        {copied === k ? <Check size={13} /> : <Copy size={13} />}
-      </button>
-    </div>
-  )
+
   return (
     <div className="space-y-4">
       <div>
@@ -1080,46 +1104,55 @@ function A2ASection() {
         </p>
       </div>
 
-      <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
-        <div className="flex items-center gap-2">
-          <span className={`inline-flex items-center gap-1 text-[12px] font-medium ${status?.configured ? "text-green-600" : "text-amber-600"}`}>
-            {status?.configured ? <Check size={14} /> : <AlertCircle size={14} />}
-            {status == null ? "检测中…" : status.configured ? "已启用" : "未配置"}
-          </span>
-          {card?.protocolVersion && <span className="text-[11px] text-gray-400">A2A protocol v{card.protocolVersion}</span>}
-          {card?.capabilities?.streaming && <span className="text-[11px] text-gray-400">· streaming</span>}
+      {/* status + one-click toggle */}
+      <div className="rounded-lg border border-gray-200 bg-white px-4 py-3.5">
+        <div className="flex items-center justify-between gap-3">
+          <div className="flex items-center gap-2">
+            <span className={`inline-flex items-center gap-1 text-[13px] font-medium ${configured ? "text-green-600" : "text-gray-500"}`}>
+              {configured ? <Check size={15} /> : <AlertCircle size={15} />}
+              {status == null ? "检测中…" : configured ? "已启用" : "未启用"}
+            </span>
+            {configured && card?.protocolVersion && <span className="text-[11px] text-gray-400">A2A protocol v{card.protocolVersion} · streaming</span>}
+          </div>
+          {status != null && (configured ? (
+            <button type="button" onClick={disable} disabled={busy}
+              className="h-8 px-3 rounded text-[12px] border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
+              {busy ? "处理中…" : "停用"}
+            </button>
+          ) : (
+            <button type="button" onClick={enable} disabled={busy}
+              className="h-9 px-4 rounded text-[13px] bg-gray-900 hover:bg-gray-800 text-white font-medium disabled:opacity-50">
+              {busy ? "启用中…" : "一键启用 A2A"}
+            </button>
+          ))}
         </div>
-        {status != null && !status.configured && (
-          <p className="text-[11px] text-amber-600 mt-1.5 leading-relaxed">
-            尚未配置服务账号 token —— `/a2a` 调用会返回 503。请按下方步骤配置后重启 loopat。
+        {!configured && status != null && (
+          <p className="text-[11px] text-gray-400 mt-2 leading-relaxed">
+            一键启用会自动创建一个「服务账号」token 并写入配置、即时生效（无需重启）。所有 A2A 调用以该身份、用你的 providers/keys 运行；turn 以 <Code>bypassPermissions</Code> 执行。
           </p>
         )}
+        {err && <p className="text-[11px] text-red-600 mt-2">{err}</p>}
       </div>
 
-      <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
-        <h3 className="text-[13px] font-medium text-gray-900 mb-1">地址与端点</h3>
-        <CopyRow label="Agent Card（提供给对端注册的地址）" value={wellKnown} k="wk" />
-        <CopyRow label="调用入口 url（Agent Card 的 url 字段）" value={cardUrl} k="url" />
-        <div className="text-[11px] text-gray-500 leading-relaxed mt-2">
-          <Code>GET /.well-known/agent.json</Code> 返回 Agent Card；<Code>POST /a2a</Code> 是 JSON-RPC 入口，支持{" "}
-          <Code>message/send</Code> 与流式 <Code>message/stream</Code>（SSE）。
+      {/* integration info — one-shot paste */}
+      {configured && (
+        <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
+          <div className="flex items-center justify-between mb-2">
+            <h3 className="text-[13px] font-medium text-gray-900">接入信息（复制粘贴给对端）</h3>
+            <button type="button" onClick={copyAll}
+              className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-[12px] border border-gray-300 text-gray-700 hover:bg-gray-50">
+              {copied ? <Check size={13} /> : <Copy size={13} />}{copied ? "已复制" : "复制全部"}
+            </button>
+          </div>
+          <pre className="bg-gray-900 text-gray-100 rounded-md p-3 text-[11px] leading-relaxed overflow-x-auto whitespace-pre">{paste}</pre>
+          <p className="text-[11px] text-gray-400 mt-2 leading-relaxed">
+            标准 A2A 客户端只需 <Code>agentCardUrl</Code> 即可发现全部能力。多轮对话用同一 <Code>contextId</Code> 延续。
+          </p>
         </div>
-      </div>
+      )}
 
-      <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
-        <h3 className="text-[13px] font-medium text-gray-900 mb-1.5">接入步骤</h3>
-        <ol className="text-[11px] text-gray-600 leading-relaxed list-decimal pl-4 space-y-1">
-          <li>在 <strong className="text-gray-700">API Tokens</strong> 标签页创建一个 token，作为 A2A「服务账号」凭据。</li>
-          <li>把它写入 <Code>$LOOPAT_HOME/a2a.json</Code>：<Code>{"{ \"token\": \"la_...\", \"publicUrl\": \"http://<host>:7787\" }"}</Code>，或设环境变量 <Code>LOOPAT_A2A_TOKEN</Code> / <Code>LOOPAT_A2A_PUBLIC_URL</Code>。</li>
-          <li>重启 loopat 使配置生效。</li>
-          <li>把上方 <strong className="text-gray-700">Agent Card 地址</strong>提供给对端（研小喵管理员或任意 A2A client）注册。</li>
-        </ol>
-        <p className="text-[11px] text-gray-400 leading-relaxed mt-2">
-          所有 A2A 调用都以该服务账号 token 的身份、用其 providers/keys 运行；turn 以 <Code>bypassPermissions</Code> 执行。多轮对话用同一 <Code>contextId</Code> 延续。
-        </p>
-      </div>
-
-      {Array.isArray(card?.skills) && card.skills.length > 0 && (
+      {/* skills */}
+      {configured && Array.isArray(card?.skills) && card.skills.length > 0 && (
         <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
           <h3 className="text-[13px] font-medium text-gray-900 mb-1.5">已声明能力（skills）</h3>
           <ul className="space-y-1.5">
@@ -1347,7 +1380,7 @@ function ApiTokensSection() {
       <div className="rounded-lg border border-gray-100 bg-gray-50 px-4 py-3">
         <p className="text-[11px] text-gray-500 leading-relaxed">
           想把 loopat 作为标准 A2A（Agent-to-Agent）agent 对外提供？见左侧{" "}
-          <strong className="text-gray-700">A2A</strong> 标签页：Agent Card、端点与接入步骤都在那里。
+          <strong className="text-gray-700">A2A</strong> 标签页：Agent Card、端点与一键启用都在那里。
         </p>
       </div>
     </div>
