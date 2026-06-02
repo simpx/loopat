@@ -30,7 +30,6 @@ import {
   type ApiTokenEntry,
 } from "../api"
 import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel"
-import { A2ASection } from "../components/settings/A2ASection"
 import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel, GitProviderPanel } from "../components/dialog/AdminDialog"
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
@@ -65,7 +64,7 @@ function providerEnvVarName(providerName: string): string {
   return `${sanitized || "PROVIDER"}_API_KEY`
 }
 
-type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "a2a" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-git-provider" | "admin-presets" | "admin-usage"
+type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-git-provider" | "admin-presets" | "admin-usage"
 
 const TABS: { id: TabId; label: string; gated: boolean; description: string; icon: typeof User }[] = [
   { id: "personal-repo", label: "Personal Repo",          gated: false, description: "Your private repo carrying credentials + dotfiles.", icon: User },
@@ -74,7 +73,6 @@ const TABS: { id: TabId; label: string; gated: boolean; description: string; ico
   { id: "mise-config",   label: "Mise Config",            gated: true,  description: "Configure mise toolchain tools per tier — mise.toml for each tier.", icon: Wrench },
   { id: "token-usage",   label: "Token Usage",            gated: false, description: "Token consumption across models, loops, and time.",icon: BarChart3 },
   { id: "api-tokens",     label: "API Tokens",            gated: false, description: "Bearer tokens for external programs to drive your loops via the Loop API. See API docs below.", icon: KeyRound },
-  { id: "a2a",            label: "A2A",                   gated: false, description: "Expose loopat as a standard A2A agent (JSON-RPC): Agent Card, endpoints, and setup.", icon: Share2 },
   { id: "admin-users",    label: "Users",                 gated: false, description: "Manage workspace members — activate, promote, remove.", icon: Users },
   { id: "admin-workspace",label: "Workspace AI Providers", gated: false, description: "Shared workspace provider configuration.", icon: Globe },
   { id: "admin-serve",    label: "Share Artifact Serve",   gated: false, description: "Public share domain and HTTPS settings.",   icon: Share2 },
@@ -334,64 +332,6 @@ export function SettingsPage() {
                   {active === "api-tokens" && (
                     <ApiTokensSection />
                   )}
-                  {active === "a2a" && (
-                    <A2ASection />
-                  )}
-                  {active === "admin-users" && (
-                    <div className="rounded-lg border border-gray-200 bg-white p-5"><UsersPanel currentUserId={ws.currentUser?.id ?? ""} /></div>
-                  )}
-                  {active === "admin-workspace" && (
-                    <AdminWorkspacePanel />
-                  )}
-                  {active === "admin-serve" && (
-                    <div className="rounded-lg border border-gray-200 bg-white p-5"><ServePanel /></div>
-                  )}
-                  {active === "admin-git-provider" && (
-                    <div className="rounded-lg border border-gray-200 bg-white p-5"><GitProviderPanel /></div>
-                  )}
-                  {active === "admin-presets" && (
-                    <PresetsPanel />
-                  )}
-                  {active === "admin-usage" && (
-                    <AdminUsagePanel />
-                  )}
-                </div>
-                </div>
-              </>
-            )}
-          </div>
-        </main>
-      </div>
-    </div>
-  )
-}
-
-// ────────────────────────────────────────────────────────────────────────────
-// Providers
-// ────────────────────────────────────────────────────────────────────────────
-
-type ProvidersDraft = {
-  default: string
-  providers: Record<string, {
-    models: ModelEntry[]
-    baseUrl: string
-    maxContextTokens: string
-    enabled: boolean
-    apiKeyNewValue: string
-    apiKeyStored: boolean
-    bearerAuth: boolean
-    /** On-disk `${VAR}` template ref preserved verbatim so renames don't lose
-     *  the link to the vault env file. `undefined` for brand-new providers. */
-    apiKeyRef?: string
-  }>
-}
-
-function ProvidersSection({ disk, refExists, onChanged, disabled }: {
-  disk: PersonalConfigDisk | null
-  refExists: RefExistsMap
-  onChanged: () => void
-  disabled?: boolean
-}) {
   const [draft, setDraft] = useState<ProvidersDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -1251,15 +1191,6 @@ function ApiTokensSection() {
         </p>
       </div>
 
-      {/* A2A pointer */}
-      <div className="rounded-lg border border-gray-100 bg-gray-50 px-4 py-3">
-        <p className="text-[11px] text-gray-500 leading-relaxed">
-          想把 loopat 作为标准 A2A（Agent-to-Agent）agent 对外提供？见左侧{" "}
-          <strong className="text-gray-700">A2A</strong> 标签页：Agent Card、端点与一键启用都在那里。
-        </p>
-      </div>
-
-      <A2ASection />
     </div>
   )
 }
