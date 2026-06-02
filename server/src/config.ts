@@ -296,13 +296,10 @@ export type PersonalConfigDisk = {
    *  workspace default). The notes remote lives inside the knowledge repo's
    *  own .loopat/config.json, not here. */
   knowledge?: RemoteSpec
-<<<<<<< HEAD
   onboarding?: OnboardingState
-=======
   /** Per-user repo roster — clone-on-demand at loop creation. Personal, not
    *  team-shared (moved here from the knowledge repo). Edited via /context/repos. */
   repos?: RepoSpec[]
->>>>>>> upstream/main
 }
 
 export type PersonalConfig = {
@@ -318,12 +315,9 @@ export type PersonalConfig = {
   /** Per-user entry pointer to the knowledge repo (notes lives in the
    *  knowledge repo's own .loopat/config.json). */
   knowledge?: RemoteSpec
-<<<<<<< HEAD
   onboarding?: OnboardingState
-=======
   /** Per-user repo roster — clone-on-demand at loop creation. */
   repos: RepoSpec[]
->>>>>>> upstream/main
 }
 
 /**

@@ -443,7 +443,6 @@ async function _ensureUserContext(user: string, vault: string): Promise<string[]
     return true
   }
   // knowledge is the entry pointer (personal-declared url); clone it first, then
-<<<<<<< HEAD
   // read ITS .loopat/config.json for the notes remote + repo roster — notes and
   // repos now live inside the per-user knowledge repo, not in personal config.
   // Since context repo resolution is now multi-hop (personal config -> knowledge.git
@@ -457,12 +456,6 @@ async function _ensureUserContext(user: string, vault: string): Promise<string[]
   }
   const hasKnowledge = await ensurePerUserRepo(personalKnowledgeDir(user), knowledgeGit, "knowledge")
   const kcfg = hasKnowledge ? await loadKnowledgeConfig(user) : { notes: undefined, repos: [] as RepoSpec[] }
-=======
-  // read ITS .loopat/config.json for the notes remote. The repo roster is
-  // personal (cfg.repos), no longer inside the knowledge repo.
-  const hasKnowledge = await ensurePerUserRepo(personalKnowledgeDir(user), cfg.knowledge?.git, "knowledge")
-  const kcfg = hasKnowledge ? await loadKnowledgeConfig(user) : { notes: undefined }
->>>>>>> upstream/main
   await ensurePerUserRepo(personalNotesDir(user), kcfg.notes?.git, "notes")
   await writeReposManifest(personalReposDir(user), cfg.repos ?? [])
   return errors
