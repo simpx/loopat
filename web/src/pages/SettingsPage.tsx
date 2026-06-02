@@ -64,7 +64,7 @@ function providerEnvVarName(providerName: string): string {
   return `${sanitized || "PROVIDER"}_API_KEY`
 }
 
-type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-git-provider" | "admin-presets" | "admin-usage"
+type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "a2a" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-git-provider" | "admin-presets" | "admin-usage"
 
 const TABS: { id: TabId; label: string; gated: boolean; description: string; icon: typeof User }[] = [
   { id: "personal-repo", label: "Personal Repo",          gated: false, description: "Your private repo carrying credentials + dotfiles.", icon: User },
@@ -73,6 +73,7 @@ const TABS: { id: TabId; label: string; gated: boolean; description: string; ico
   { id: "mise-config",   label: "Mise Config",            gated: true,  description: "Configure mise toolchain tools per tier — mise.toml for each tier.", icon: Wrench },
   { id: "token-usage",   label: "Token Usage",            gated: false, description: "Token consumption across models, loops, and time.",icon: BarChart3 },
   { id: "api-tokens",     label: "API Tokens",            gated: false, description: "Bearer tokens for external programs to drive your loops via the Loop API. See API docs below.", icon: KeyRound },
+  { id: "a2a",            label: "A2A",                   gated: false, description: "Expose loopat as a standard A2A agent (JSON-RPC): Agent Card, endpoints, and setup.", icon: Share2 },
   { id: "admin-users",    label: "Users",                 gated: false, description: "Manage workspace members — activate, promote, remove.", icon: Users },
   { id: "admin-workspace",label: "Workspace AI Providers", gated: false, description: "Shared workspace provider configuration.", icon: Globe },
   { id: "admin-serve",    label: "Share Artifact Serve",   gated: false, description: "Public share domain and HTTPS settings.",   icon: Share2 },
@@ -331,6 +332,9 @@ export function SettingsPage() {
                   )}
                   {active === "api-tokens" && (
                     <ApiTokensSection />
+                  )}
+                  {active === "a2a" && (
+                    <A2ASection />
                   )}
                   {active === "admin-users" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><UsersPanel currentUserId={ws.currentUser?.id ?? ""} /></div>
@@ -1040,6 +1044,99 @@ const SHELL_PRESETS: Array<{ value: string; label: string; description: string }
   { value: "zsh",               label: "zsh",                 description: "Common default on macOS-style setups" },
 ]
 
+function A2ASection() {
+  const [card, setCard] = useState<any>(null)
+  const [status, setStatus] = useState<{ configured: boolean; publicUrl: string | null } | null>(null)
+  const [copied, setCopied] = useState<string | null>(null)
+  useEffect(() => {
+    fetch("/.well-known/agent.json").then((r) => (r.ok ? r.json() : null)).then(setCard).catch(() => setCard(null))
+    fetch("/api/a2a/status").then((r) => (r.ok ? r.json() : null)).then(setStatus).catch(() => setStatus(null))
+  }, [])
+  const origin = typeof window !== "undefined" ? window.location.origin : ""
+  const wellKnown = `${origin}/.well-known/agent.json`
+  const cardUrl = card?.url ?? `${origin}/a2a`
+  const copy = (s: string, key: string) => { try { navigator.clipboard?.writeText(s) } catch {} setCopied(key); setTimeout(() => setCopied(null), 1200) }
+  const Code = ({ children }: { children: ReactNode }) => (
+    <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">{children}</code>
+  )
+  const CopyRow = ({ label, value, k }: { label: string; value: string; k: string }) => (
+    <div className="flex items-center justify-between gap-2 py-1">
+      <div className="min-w-0">
+        <div className="text-[11px] text-gray-500">{label}</div>
+        <div className="font-mono text-[12px] text-gray-900 truncate">{value}</div>
+      </div>
+      <button type="button" onClick={() => copy(value, k)} title="copy"
+        className="shrink-0 w-7 h-7 flex items-center justify-center rounded text-gray-400 hover:text-gray-700 hover:bg-gray-100">
+        {copied === k ? <Check size={13} /> : <Copy size={13} />}
+      </button>
+    </div>
+  )
+  return (
+    <div className="space-y-4">
+      <div>
+        <h2 className="text-[15px] font-semibold text-gray-900">A2A 接入</h2>
+        <p className="text-[12px] text-gray-500 mt-1 leading-relaxed">
+          把 loopat 暴露为<strong className="text-gray-700">标准 A2A（Agent-to-Agent）</strong>agent，可被任意标准 A2A 客户端（如研小喵 meow-agent-server）发现并调度。协议遵循 A2A spec（JSON-RPC 传输），由 loopat 进程内置提供。
+        </p>
+      </div>
+
+      <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
+        <div className="flex items-center gap-2">
+          <span className={`inline-flex items-center gap-1 text-[12px] font-medium ${status?.configured ? "text-green-600" : "text-amber-600"}`}>
+            {status?.configured ? <Check size={14} /> : <AlertCircle size={14} />}
+            {status == null ? "检测中…" : status.configured ? "已启用" : "未配置"}
+          </span>
+          {card?.protocolVersion && <span className="text-[11px] text-gray-400">A2A protocol v{card.protocolVersion}</span>}
+          {card?.capabilities?.streaming && <span className="text-[11px] text-gray-400">· streaming</span>}
+        </div>
+        {status != null && !status.configured && (
+          <p className="text-[11px] text-amber-600 mt-1.5 leading-relaxed">
+            尚未配置服务账号 token —— `/a2a` 调用会返回 503。请按下方步骤配置后重启 loopat。
+          </p>
+        )}
+      </div>
+
+      <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
+        <h3 className="text-[13px] font-medium text-gray-900 mb-1">地址与端点</h3>
+        <CopyRow label="Agent Card（提供给对端注册的地址）" value={wellKnown} k="wk" />
+        <CopyRow label="调用入口 url（Agent Card 的 url 字段）" value={cardUrl} k="url" />
+        <div className="text-[11px] text-gray-500 leading-relaxed mt-2">
+          <Code>GET /.well-known/agent.json</Code> 返回 Agent Card；<Code>POST /a2a</Code> 是 JSON-RPC 入口，支持{" "}
+          <Code>message/send</Code> 与流式 <Code>message/stream</Code>（SSE）。
+        </div>
+      </div>
+
+      <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
+        <h3 className="text-[13px] font-medium text-gray-900 mb-1.5">接入步骤</h3>
+        <ol className="text-[11px] text-gray-600 leading-relaxed list-decimal pl-4 space-y-1">
+          <li>在 <strong className="text-gray-700">API Tokens</strong> 标签页创建一个 token，作为 A2A「服务账号」凭据。</li>
+          <li>把它写入 <Code>$LOOPAT_HOME/a2a.json</Code>：<Code>{"{ \"token\": \"la_...\", \"publicUrl\": \"http://<host>:7787\" }"}</Code>，或设环境变量 <Code>LOOPAT_A2A_TOKEN</Code> / <Code>LOOPAT_A2A_PUBLIC_URL</Code>。</li>
+          <li>重启 loopat 使配置生效。</li>
+          <li>把上方 <strong className="text-gray-700">Agent Card 地址</strong>提供给对端（研小喵管理员或任意 A2A client）注册。</li>
+        </ol>
+        <p className="text-[11px] text-gray-400 leading-relaxed mt-2">
+          所有 A2A 调用都以该服务账号 token 的身份、用其 providers/keys 运行；turn 以 <Code>bypassPermissions</Code> 执行。多轮对话用同一 <Code>contextId</Code> 延续。
+        </p>
+      </div>
+
+      {Array.isArray(card?.skills) && card.skills.length > 0 && (
+        <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
+          <h3 className="text-[13px] font-medium text-gray-900 mb-1.5">已声明能力（skills）</h3>
+          <ul className="space-y-1.5">
+            {card.skills.map((sk: any) => (
+              <li key={sk.id} className="text-[11px] text-gray-600">
+                <span className="font-medium text-gray-800">{sk.name}</span>
+                <span className="text-gray-400"> · {sk.id}</span>
+                <div className="text-gray-500">{sk.description}</div>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+    </div>
+  )
+}
+
 function ApiTokensSection() {
   const [tokens, setTokens] = useState<ApiTokenEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -1246,33 +1343,11 @@ function ApiTokensSection() {
         </p>
       </div>
 
-      {/* A2A (研小喵) usage */}
-      <div className="rounded-lg border border-gray-100 bg-gray-50 px-4 py-3 space-y-1.5">
-        <p className="text-[11px] text-gray-700 font-medium">接入研小喵 / A2A（Agent-to-Agent）</p>
+      {/* A2A pointer */}
+      <div className="rounded-lg border border-gray-100 bg-gray-50 px-4 py-3">
         <p className="text-[11px] text-gray-500 leading-relaxed">
-          loopat 内置 A2A server，可作为子 Agent 接入研小喵（meow-agent-server）。研小喵通过标准 A2A 协议（JSON-RPC + SSE）调度 loopat 跑 turn。
-        </p>
-        <ul className="text-[11px] text-gray-500 leading-relaxed list-disc pl-4 space-y-1">
-          <li>
-            Agent Card：<code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">GET /.well-known/agent.json</code>
-          </li>
-          <li>
-            调用入口：<code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">POST /a2a</code>{" "}
-            （JSON-RPC，支持 <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">message/send</code> 与流式 <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">message/stream</code>）
-          </li>
-          <li>
-            把本页创建的某个 token 作为「服务账号」凭据：写入{" "}
-            <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">$LOOPAT_HOME/a2a.json</code>{" "}
-            （<code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">{"{ \"token\": \"la_...\", \"publicUrl\": \"http://<host>:7787\" }"}</code>）
-            或环境变量 <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">LOOPAT_A2A_TOKEN</code>。研小喵的请求会以该 token 的身份、用其 providers/keys 运行。
-          </li>
-          <li>
-            把 Agent Card 地址（<code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">&lt;publicUrl&gt;/a2a</code>，即 agent.json 的{" "}
-            <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">url</code> 字段）提供给研小喵管理员注册即可。
-          </li>
-        </ul>
-        <p className="text-[11px] text-gray-400 leading-relaxed">
-          说明：A2A 调用走「服务账号」token，不是每个外部调用方各自带 token；turn 以 bypassPermissions 运行。
+          想把 loopat 作为标准 A2A（Agent-to-Agent）agent 对外提供？见左侧{" "}
+          <strong className="text-gray-700">A2A</strong> 标签页：Agent Card、端点与接入步骤都在那里。
         </p>
       </div>
     </div>

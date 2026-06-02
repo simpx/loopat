@@ -290,6 +290,11 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, cfg: A2
 
 // ── Build sub-app ──────────────────────────────────────────────────────────
 
+export function a2aStatus(): { configured: boolean; publicUrl: string | null } {
+  const cfg = loadConfig()
+  return { configured: !!cfg, publicUrl: cfg?.publicUrl ?? null }
+}
+
 export function buildA2A() {
   const a = new Hono()
 
