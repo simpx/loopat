@@ -332,6 +332,59 @@ export function SettingsPage() {
                   {active === "api-tokens" && (
                     <ApiTokensSection />
                   )}
+                  {active === "admin-users" && (
+                    <div className="rounded-lg border border-gray-200 bg-white p-5"><UsersPanel currentUserId={ws.currentUser?.id ?? ""} /></div>
+                  )}
+                  {active === "admin-workspace" && (
+                    <AdminWorkspacePanel />
+                  )}
+                  {active === "admin-serve" && (
+                    <div className="rounded-lg border border-gray-200 bg-white p-5"><ServePanel /></div>
+                  )}
+                  {active === "admin-git-provider" && (
+                    <div className="rounded-lg border border-gray-200 bg-white p-5"><GitProviderPanel /></div>
+                  )}
+                  {active === "admin-presets" && (
+                    <PresetsPanel />
+                  )}
+                  {active === "admin-usage" && (
+                    <AdminUsagePanel />
+                  )}
+                </div>
+                </div>
+              </>
+            )}
+          </div>
+        </main>
+      </div>
+    </div>
+  )
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Providers
+// ────────────────────────────────────────────────────────────────────────────
+
+type ProvidersDraft = {
+  default: string
+  providers: Record<string, {
+    models: ModelEntry[]
+    baseUrl: string
+    maxContextTokens: string
+    enabled: boolean
+    apiKeyNewValue: string
+    apiKeyStored: boolean
+    bearerAuth: boolean
+    apiKeyRef?: string
+  }>
+}
+
+function ProvidersSection({ disk, refExists, onChanged, disabled }: {
+  disk: PersonalConfigDisk | null
+  refExists: RefExistsMap
+  onChanged: () => void
+  disabled?: boolean
+}) {
   const [draft, setDraft] = useState<ProvidersDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
