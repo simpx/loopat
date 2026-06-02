@@ -13,12 +13,8 @@ import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLU
 import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
 import { ensureContainer, buildPodmanExecArgs, markActive, markInactive, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
-<<<<<<< HEAD
-import { updateLoopStatus } from "./loop-status"
-import { maybeAutoName } from "./auto-name"
-=======
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
->>>>>>> upstream/main
+import { maybeAutoName } from "./auto-name"
 
 // Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
 // reads stream-json from stdin and writes canned messages back) so we can
