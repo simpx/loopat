@@ -130,8 +130,17 @@ app.route("/api/v1", buildApiV1())
 
 // A2A (Agent-to-Agent) adapter for 研小喵 — Agent Card + JSON-RPC over /a2a.
 // Mounted before the SPA catch-all so /.well-known/agent.json & /a2a resolve.
-import { buildA2A } from "./a2a"
+import { buildA2A, a2aStatus, a2aEnable, a2aDisable, a2aRotate } from "./a2a"
 app.route("/", buildA2A())
+app.get("/api/a2a/status", requireAuth, (c) => c.json(a2aStatus()))
+app.post("/api/a2a/enable", requireAdmin, async (c) => {
+  const userId = c.get("userId") as string
+  const proto = c.req.header("x-forwarded-proto") ?? "http"
+  const host = c.req.header("host") ?? `127.0.0.1:${process.env.PORT ?? 7787}`
+  return c.json(await a2aEnable(userId, `${proto}://${host}`))
+})
+app.post("/api/a2a/disable", requireAdmin, (c) => c.json(a2aDisable()))
+app.post("/api/a2a/rotate", requireAdmin, (c) => c.json(a2aRotate()))
 
 // ── workspace serve config ──
 
