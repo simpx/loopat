@@ -28,18 +28,19 @@ const PROTOCOL_VERSION = "0.3.0"
 
 // ── Config (service token + public url) ───────────────────────────────────
 
-type A2AConfig = { token: string; publicUrl?: string }
+type A2AConfig = { token: string; publicUrl?: string; consumerKey?: string }
 
 function loadConfig(): A2AConfig | null {
   const envToken = process.env.LOOPAT_A2A_TOKEN
   const envUrl = process.env.LOOPAT_A2A_PUBLIC_URL
-  if (envToken) return { token: envToken, publicUrl: envUrl }
+  const envKey = process.env.LOOPAT_A2A_CONSUMER_KEY
+  if (envToken) return { token: envToken, publicUrl: envUrl, consumerKey: envKey }
   const path = join(LOOPAT_HOME, "a2a.json")
   if (existsSync(path)) {
     try {
       const parsed = JSON.parse(readFileSync(path, "utf8"))
       if (parsed && typeof parsed.token === "string" && parsed.token) {
-        return { token: parsed.token, publicUrl: parsed.publicUrl || envUrl }
+        return { token: parsed.token, publicUrl: parsed.publicUrl || envUrl, consumerKey: parsed.consumerKey || envKey }
       }
     } catch { /* fall through */ }
   }
@@ -66,6 +67,8 @@ function agentCard(publicUrl: string) {
     preferredTransport: "JSONRPC",
     version: "1.0.0",
     capabilities: { streaming: true, pushNotifications: false, stateTransitionHistory: false },
+    securitySchemes: { bearer: { type: "http", scheme: "bearer", description: "A2A consumer key issued by loopat (see Settings → A2A)." } },
+    security: [{ bearer: [] }],
     defaultInputModes: ["text/plain"],
     defaultOutputModes: ["text/plain"],
     skills: [
@@ -291,11 +294,21 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, cfg: A2
 
 // ── Build sub-app ──────────────────────────────────────────────────────────
 
+export function a2aRotate(): { configured: boolean; publicUrl: string | null; consumerKey: string | null } {
+  const path = join(LOOPAT_HOME, "a2a.json")
+  if (!existsSync(path)) return { configured: false, publicUrl: null, consumerKey: null }
+  const cur = JSON.parse(readFileSync(path, "utf8"))
+  cur.consumerKey = `a2ak_${randomBytes(24).toString("hex")}`
+  writeFileSync(path, JSON.stringify(cur, null, 2))
+  return { configured: true, publicUrl: cur.publicUrl ?? null, consumerKey: cur.consumerKey }
+}
+
 export async function a2aEnable(userId: string, publicUrl: string): Promise<{ configured: boolean; publicUrl: string | null }> {
   const existing = loadConfig()
   if (existing) return { configured: true, publicUrl: existing.publicUrl ?? publicUrl }
   const t = await createApiToken(userId, "a2a-service")
-  const out = { token: t.token, tokenId: t.tokenId, publicUrl, createdBy: userId }
+  const consumerKey = `a2ak_${randomBytes(24).toString("hex")}`
+  const out = { token: t.token, tokenId: t.tokenId, consumerKey, publicUrl, createdBy: userId }
   writeFileSync(join(LOOPAT_HOME, "a2a.json"), JSON.stringify(out, null, 2))
   return { configured: true, publicUrl }
 }
@@ -312,9 +325,9 @@ export function a2aDisable(): { configured: boolean; publicUrl: null } {
   return { configured: false, publicUrl: null }
 }
 
-export function a2aStatus(): { configured: boolean; publicUrl: string | null } {
+export function a2aStatus(): { configured: boolean; publicUrl: string | null; consumerKey: string | null } {
   const cfg = loadConfig()
-  return { configured: !!cfg, publicUrl: cfg?.publicUrl ?? null }
+  return { configured: !!cfg, publicUrl: cfg?.publicUrl ?? null, consumerKey: cfg?.consumerKey ?? null }
 }
 
 export function buildA2A() {
@@ -334,6 +347,11 @@ export function buildA2A() {
     }
     if (!cfg) {
       return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32000, message: "a2a not configured (missing service token)" } }, 503)
+    }
+    const authz = c.req.header("authorization") ?? ""
+    const presented = authz.replace(/^Bearer\s+/i, "").trim()
+    if (!cfg.consumerKey || presented !== cfg.consumerKey) {
+      return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32001, message: "unauthorized: missing or invalid A2A bearer token" } }, 401)
     }
     const parsed = parseMessage(rpc.params)
     if (!parsed.text) {

@@ -1046,7 +1046,7 @@ const SHELL_PRESETS: Array<{ value: string; label: string; description: string }
 
 function A2ASection() {
   const [card, setCard] = useState<any>(null)
-  const [status, setStatus] = useState<{ configured: boolean; publicUrl: string | null } | null>(null)
+  const [status, setStatus] = useState<{ configured: boolean; publicUrl: string | null; consumerKey: string | null } | null>(null)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
   const [copied, setCopied] = useState(false)
@@ -1075,17 +1075,27 @@ function A2ASection() {
       setStatus(await r.json())
     } catch (e: any) { setErr(e?.message ?? String(e)) } finally { setBusy(false) }
   }
+  const rotate = async () => {
+    setBusy(true); setErr(null)
+    try {
+      const r = await fetch("/api/a2a/rotate", { method: "POST" })
+      if (!r.ok) throw new Error(r.status === 403 ? "需要管理员权限" : `轮换失败 (${r.status})`)
+      setStatus(await r.json())
+    } catch (e: any) { setErr(e?.message ?? String(e)) } finally { setBusy(false) }
+  }
 
   const origin = typeof window !== "undefined" ? window.location.origin : ""
   const pub = status?.publicUrl || (card?.url ? String(card.url).replace(/\/a2a$/, "") : origin)
   const cardUrl = `${pub}/.well-known/agent.json`
   const endpoint = card?.url || `${pub}/a2a`
+  const consumerKey = status?.consumerKey ?? ""
   const paste = [
     `# loopat — standard A2A agent`,
     `name: ${card?.name ?? "Loopat Agent"}`,
     `protocol: A2A v${card?.protocolVersion ?? "0.3.0"} (JSON-RPC)`,
     `agentCardUrl: ${cardUrl}`,
     `endpoint: ${endpoint}`,
+    `authorization: Bearer ${consumerKey || "<consumer-key>"}`,
     `methods: message/send, message/stream`,
   ].join("\n")
   const copyText = async (text: string): Promise<boolean> => {
@@ -1131,10 +1141,16 @@ function A2ASection() {
             {configured && card?.protocolVersion && <span className="text-[11px] text-gray-400">A2A protocol v{card.protocolVersion} · streaming</span>}
           </div>
           {status != null && (configured ? (
-            <button type="button" onClick={disable} disabled={busy}
-              className="h-8 px-3 rounded text-[12px] border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
-              {busy ? "处理中…" : "停用"}
-            </button>
+            <div className="flex items-center gap-2">
+              <button type="button" onClick={rotate} disabled={busy}
+                className="h-8 px-3 rounded text-[12px] border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
+                轮换密钥
+              </button>
+              <button type="button" onClick={disable} disabled={busy}
+                className="h-8 px-3 rounded text-[12px] border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
+                {busy ? "处理中…" : "停用"}
+              </button>
+            </div>
           ) : (
             <button type="button" onClick={enable} disabled={busy}
               className="h-9 px-4 rounded text-[13px] bg-gray-900 hover:bg-gray-800 text-white font-medium disabled:opacity-50">
@@ -1162,7 +1178,7 @@ function A2ASection() {
           </div>
           <pre className="bg-gray-900 text-gray-100 rounded-md p-3 text-[11px] leading-relaxed overflow-x-auto whitespace-pre">{paste}</pre>
           <p className="text-[11px] text-gray-400 mt-2 leading-relaxed">
-            标准 A2A 客户端只需 <Code>agentCardUrl</Code> 即可发现全部能力。多轮对话用同一 <Code>contextId</Code> 延续。
+            对端调用 <Code>/a2a</Code> 须带 <Code>Authorization: Bearer &lt;上面的 key&gt;</Code>（AgentCard 已声明该鉴权方式）。标准 A2A 客户端只需 <Code>agentCardUrl</Code> 即可发现全部能力；多轮对话用同一 <Code>contextId</Code> 延续。密钥若泄露，点右上「轮换密钥」即时失效旧 key。
           </p>
         </div>
       )}
