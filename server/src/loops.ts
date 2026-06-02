@@ -28,6 +28,8 @@ import {
   personalNotesDir,
   personalReposDir,
   personalRepoDir,
+  personalRepoCacheDir,
+  personalRepoCacheRoot,
   personalVaultDir,
   uiNotesDir,
   personalMemoryDir,
@@ -40,12 +42,13 @@ import {
 } from "./paths"
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
-import { loadConfig, loadPersonalConfig, loadKnowledgeConfig } from "./config"
+import { loadConfig, loadPersonalConfig, loadKnowledgeConfig, writeVaultEnv } from "./config"
 import { findUser } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
-import { getProvider } from "./git-host"
-import { loadExtensionProviders } from "./providers" // also registers built-in providers
+import { getProvider, type OnboardingView } from "./git-host"
+import { loadExtensionProviders, resolveProviderId, resolveProvider } from "./providers" // also registers built-in providers
+import { loadVaultEnvs } from "./vaults"
 
 const execFileP = promisify(execFile)
 
@@ -62,11 +65,6 @@ const execFileP = promisify(execFile)
 async function commitIdentity(userId: string): Promise<{ name: string; email: string }> {
   const cfg = await loadConfig()
   if (cfg.gitProvider?.kind === "antcode") {
-    // Prefer the antcode profile identity captured during provisioning so
-    // committer email matches the user's actual antcode account. Falls back
-    // to the synthesized intranet address for users provisioned before the
-    // capture step landed (managedRepo.gitEmail unset) or who set up via the
-    // manual flow (no managedRepo at all).
     const user = await findUser(userId)
     const email = user?.managedRepo?.gitEmail ?? `${userId}@alibaba-inc.com`
     const name = user?.managedRepo?.gitName ?? userId
@@ -79,6 +77,21 @@ async function setCommitIdentity(repoDir: string, userId: string): Promise<void>
   const id = await commitIdentity(userId)
   await execFileP("git", ["-C", repoDir, "config", "user.email", id.email])
   await execFileP("git", ["-C", repoDir, "config", "user.name", id.name])
+}
+
+// Serialize async work by key. A loop's create + attach + close all touch the
+// same per-user context dirs and worktrees nearly simultaneously; without this
+// their git clone / worktree-add race and trip "destination already exists" /
+// "'ui/<user>' is already checked out". Calls with the same key run strictly in
+// sequence (a later caller sees the dir/worktree the earlier one created and
+// takes the idempotent fast-path instead of re-cloning). Keys are bounded (per
+// user, per worktree path), so the map doesn't grow unbounded.
+const _keyedLocks = new Map<string, Promise<unknown>>()
+function runExclusive<T>(key: string, fn: () => Promise<T>): Promise<T> {
+  const prev = _keyedLocks.get(key) ?? Promise.resolve()
+  const next = prev.then(fn, fn) // run fn regardless of the previous call's outcome
+  _keyedLocks.set(key, next.then(() => {}, () => {}))
+  return next
 }
 
 export type LoopMeta = {
@@ -384,7 +397,12 @@ async function ensureContextRepo(dir: string, name: string, url?: string): Promi
  * interactive host-key prompt. Host-side git overrides that config via
  * GIT_SSH_COMMAND (env beats config), so the sandbox path is never used here.
  */
-export async function ensureUserContext(user: string, vault: string = "default"): Promise<string[]> {
+export function ensureUserContext(user: string, vault: string = "default"): Promise<string[]> {
+  // Serialize per (user, vault) so concurrent loop create/attach/close don't
+  // race on the same clone targets (see runExclusive).
+  return runExclusive(`ctx:${user}:${vault}`, () => _ensureUserContext(user, vault))
+}
+async function _ensureUserContext(user: string, vault: string): Promise<string[]> {
   const errors: string[] = []
   const cfg = await loadPersonalConfig(user, vault)
   const sshEnv = { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(user, vault) }
@@ -472,22 +490,46 @@ async function writeReposManifest(reposDir: string, specs: RepoSpec[]) {
  * Clone a single registered repo if it isn't present yet. Returns whether the
  * repo dir exists afterwards. Used by loop creation and any on-demand path.
  */
-async function ensureRepoCloned(user: string, name: string, sshCommand?: string): Promise<boolean> {
-  const dir = personalRepoDir(user, name)
-  if (existsSyncBase(dir)) return true
+async function ensureRepoMirror(user: string, name: string, sshCommand?: string): Promise<string | null> {
   // The roster lives in the user's OWN knowledge repo (per-user, no fallback).
   const kcfg = await loadKnowledgeConfig(user)
   const spec = kcfg.repos?.find((r) => r.name === name)
-  if (!spec?.git) return false
+  if (!spec?.git) return null
+  const dir = personalRepoCacheDir(user, name)
+  const env = sshCommand ? { ...process.env, GIT_SSH_COMMAND: sshCommand } : process.env
+  // Already mirrored → just fetch (incremental, fast). HEAD presence == bare repo.
+  if (existsSyncBase(join(dir, "HEAD"))) {
+    await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"], { env, timeout: 60_000 }).catch(() => {})
+    return dir
+  }
   try {
-    await mkdir(personalReposDir(user), { recursive: true })
-    const env = sshCommand ? { ...process.env, GIT_SSH_COMMAND: sshCommand } : process.env
-    await execFileP("git", ["clone", "--", spec.git, dir], { env })
-    console.log(`[loopat] cloned on demand ${spec.git} → ${dir}`)
-    return true
+    await mkdir(personalRepoCacheRoot(user), { recursive: true })
+    // Bare mirror (depth 1): smallest transfer, no working tree. Loop workdirs
+    // are `git worktree add`'d off this; their pushes go straight to origin; this
+    // mirror only ever fetches. So the FIRST loop on a repo clones once (seconds
+    // with depth=1) and every later loop is just fetch + worktree (instant).
+    // --depth=1 implies --single-branch, so this mirrors ONLY the default branch
+    // at depth 1 (small + fast: ~tens of MB, not the whole history of every branch).
+    try {
+      await execFileP("git", ["clone", "--bare", "--depth=1", "--", spec.git, dir], { env, timeout: 180_000 })
+    } catch {
+      // Fall back to a non-shallow bare clone if depth=1 is rejected.
+      try { await rm(dir, { recursive: true, force: true }) } catch {}
+      await execFileP("git", ["clone", "--bare", "--single-branch", "--", spec.git, dir], { env, timeout: 300_000 })
+    }
+    // A bare clone sets NO fetch refspec, so `git fetch origin` wouldn't advance
+    // any ref. Pin one for JUST the default branch so future fetches keep
+    // refs/heads/<default> (= the worktree start point) fresh — and stay small.
+    const def = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
+      .then((r) => r.stdout.trim()).catch(() => "")
+    if (def) {
+      await execFileP("git", ["-C", dir, "config", "remote.origin.fetch", `+refs/heads/${def}:refs/heads/${def}`]).catch(() => {})
+    }
+    console.log(`[loopat] mirrored ${spec.git} → ${dir}`)
+    return dir
   } catch (e: any) {
-    console.warn(`[loopat] repo clone failed (${spec.git}): ${e?.stderr ?? e?.message ?? e}`)
-    return false
+    console.warn(`[loopat] repo mirror failed (${spec.git}): ${e?.stderr ?? e?.message ?? e}`)
+    return null
   }
 }
 
@@ -571,7 +613,7 @@ export async function setupPersonalViaProvider(opts: {
   | { ok: false; error: string; needsCryptKey?: boolean }
 > {
   await loadExtensionProviders() // ensure external (internal-platform) providers are registered
-  const provider = getProvider(opts.provider ?? "github")
+  const provider = getProvider(await resolveProviderId(opts.provider))
   if (!provider) return { ok: false, error: `unknown git host provider: ${opts.provider}` }
   const cred = { token: opts.token, baseUrl: opts.baseUrl }
 
@@ -660,7 +702,7 @@ export async function listPersonalReposViaProvider(opts: {
   baseUrl?: string
 }): Promise<{ name: string; path: string }[]> {
   await loadExtensionProviders()
-  const provider = getProvider(opts.provider ?? "github")
+  const provider = getProvider(await resolveProviderId(opts.provider))
   if (!provider?.listRepos) return []
   let repos: { name: string; path: string }[]
   try {
@@ -680,7 +722,7 @@ export async function authenticateViaProvider(opts: {
   baseUrl?: string
 }): Promise<{ ok: true; login: string } | { ok: false; error: string }> {
   await loadExtensionProviders()
-  const provider = getProvider(opts.provider ?? "github")
+  const provider = getProvider(await resolveProviderId(opts.provider))
   if (!provider) return { ok: false, error: `unknown git host provider: ${opts.provider}` }
   try {
     const auth = await provider.authenticate({ token: opts.token, baseUrl: opts.baseUrl })
@@ -693,7 +735,77 @@ export async function authenticateViaProvider(opts: {
 /** The provider's optional token-help hint (URL/text), for the onboarding UI. */
 export async function providerTokenHelp(providerId?: string): Promise<string | null> {
   await loadExtensionProviders()
-  return getProvider(providerId ?? "github")?.tokenHelp ?? null
+  return getProvider(await resolveProviderId(providerId))?.tokenHelp ?? null
+}
+
+export type OnboardingStatus = {
+  /** Does the active provider implement onboarding at all? (false → no gate) */
+  gated: boolean
+} & OnboardingView
+
+/** Resolve the active provider's current onboarding view (done, or next form).
+ *  The provider owns the whole flow; loopat just feeds it context. */
+async function onboardingView(userId: string, vault: string): Promise<OnboardingStatus> {
+  const provider = await resolveProvider()
+  if (!provider?.onboarding) return { gated: false, done: true }
+  const personalRepoImported = !(await isPersonalFresh(userId))
+  // Vault env (where api keys live) only exists once the repo is imported.
+  const vaultEnvs = personalRepoImported ? await loadVaultEnvs(userId, vault) : {}
+  const config = personalRepoImported ? ((await loadPersonalConfig(userId, vault)) as Record<string, unknown>) : {}
+  const repoDir = personalRepoImported ? personalDir(userId) : null
+  try {
+    const view = await provider.onboarding({ userId, vaultEnvs, config, personalRepoImported, repoDir })
+    return { gated: true, ...view }
+  } catch (e: any) {
+    // Fail OPEN: a broken onboarding impl must not lock the user out.
+    console.warn(`[loopat] provider.onboarding(${provider.id}) failed: ${e?.message ?? e}`)
+    return { gated: false, done: true }
+  }
+}
+
+export async function userOnboarding(userId: string, vault: string = "default"): Promise<OnboardingStatus> {
+  return onboardingView(userId, vault)
+}
+
+/**
+ * Run one onboarding form submission. Fetches the provider's CURRENT form (to
+ * learn each field's action), then executes the submitted values:
+ *  - "vault-env":           write the value to the vault under the field name.
+ *  - "personal-repo-token": provision + import the personal repo with the token.
+ * Returns the next onboarding view. loopat provides exactly these two
+ * primitives; the provider composes them into whatever flow it wants.
+ */
+export async function submitOnboarding(
+  userId: string,
+  values: Record<string, string>,
+  vault: string = "default",
+): Promise<{ ok: true; next: OnboardingStatus } | { ok: false; error: string }> {
+  const provider = await resolveProvider()
+  if (!provider?.onboarding) return { ok: false, error: "no onboarding for this provider" }
+  const cur = await onboardingView(userId, vault)
+  if (cur.done) return { ok: true, next: cur }
+  // Only "form" remediations have values to run; "route" ones are handled by the
+  // user acting on the real page, then onboarding() re-checks.
+  if (cur.show.kind !== "form") return { ok: true, next: cur }
+  for (const field of cur.show.fields) {
+    const raw = values[field.name]
+    const value = typeof raw === "string" ? raw.trim() : ""
+    if (!value) continue // skip blanks (the provider's `require` rule is enforced UI-side)
+    if (field.action === "vault-env") {
+      const r = await writeVaultEnv(userId, vault, field.name, value)
+      if (!r.ok) return { ok: false, error: `couldn't save ${field.label}: ${r.error}` }
+    } else if (field.action === "personal-repo-token") {
+      const r = await setupPersonalViaProvider({
+        userId,
+        provider: provider.id,
+        token: value,
+        baseUrl: provider.baseUrl,
+        repoName: provider.defaultRepo ?? "loopat-personal",
+      })
+      if (!r.ok) return { ok: false, error: r.error }
+    }
+  }
+  return { ok: true, next: await onboardingView(userId, vault) }
 }
 
 /**
@@ -817,7 +929,8 @@ export async function importPersonalFromRepo(
     const unlockResult = await unlockWithCryptKey(tmp, userId, cryptKey)
     if (!unlockResult.ok) {
       await rm(tmp, { recursive: true, force: true }).catch(() => {})
-      return { ok: false, error: unlockResult.error }
+      // Wrong/invalid key — keep the "paste the key" field open for a retry.
+      return { ok: false, error: unlockResult.error, needsCryptKey: true }
     }
     return await swapPersonalDir(userId, tmp)
   }
@@ -828,9 +941,13 @@ export async function importPersonalFromRepo(
     await rm(tmp, { recursive: true, force: true }).catch(() => {})
     return {
       ok: false,
+      // needsCryptKey drives the inline "paste the key" field in BOTH flows
+      // (provider wizard + direct import); notClean keeps the direct flow's
+      // Recovery hint working.
+      needsCryptKey: true,
       notClean: true,
       error:
-        "this repo already has git-crypt configured — either point at a fresh empty repo, or paste your existing crypt key under Recovery to import it",
+        "this repo already has git-crypt configured — either point at a fresh empty repo, or paste your existing crypt key to import it",
     }
   }
   if (trackedSecrets.length > 0) {
@@ -1998,7 +2115,14 @@ async function ensureSymlink(link: string, target: string) {
  * a symlink so the path still resolves — those loops can't publish, but
  * read access still works.
  */
-async function ensureContextWorktree(repo: string, path: string, branchName: string) {
+function ensureContextWorktree(repo: string, path: string, branchName: string): Promise<void> {
+  // Serialize per MAIN repo (not per path): `git worktree add` takes a lock on
+  // the main repo, so two concurrent adds from the same repo — even to
+  // different paths — can collide. Same-path races still hit the early-return
+  // idempotency inside (see runExclusive).
+  return runExclusive(`wt:${repo}`, () => _ensureContextWorktree(repo, path, branchName))
+}
+async function _ensureContextWorktree(repo: string, path: string, branchName: string) {
   let stats: Awaited<ReturnType<typeof lstat>> | null = null
   try { stats = await lstat(path) } catch {}
   // Real dir with .git → already a worktree, leave it alone.
@@ -2028,18 +2152,26 @@ async function ensureContextWorktree(repo: string, path: string, branchName: str
   // and fails ("Unable to open key file"). For a git-crypt repo, add WITHOUT
   // checkout, then `git-crypt unlock` the worktree with the host key: that
   // installs the key into the worktree's gitdir AND decrypts the working tree.
-  if (existsSyncBase(join(repo, ".git", "git-crypt"))) {
-    // git-crypt + worktree: a worktree's gitdir has no git-crypt key, so the
-    // checkout's smudge filter crashes ("Unable to open key file") — and
-    // git-crypt doesn't support worktrees anyway (it wants a `.git` dir). We
-    // don't NEED the worktree's vaults decrypted: the sandbox's vault mounts
-    // read the MAIN repo's already-unlocked `personal/.loopat/vaults`. So
-    // neutralize the smudge filter (`smudge=cat`, `required=false`) — the
-    // git-crypt'd files (vaults/**) land encrypted-as-is, everything else
-    // (memory, etc.) checks out plainly.
-    await execFileP("git", ["-C", repo, "-c", "filter.git-crypt.smudge=cat", "-c", "filter.git-crypt.required=false", "worktree", "add", ...tail])
-  } else {
-    await execFileP("git", ["-C", repo, "worktree", "add", ...tail])
+  try {
+    if (existsSyncBase(join(repo, ".git", "git-crypt"))) {
+      // git-crypt + worktree: a worktree's gitdir has no git-crypt key, so the
+      // checkout's smudge filter crashes ("Unable to open key file") — and
+      // git-crypt doesn't support worktrees anyway (it wants a `.git` dir). We
+      // don't NEED the worktree's vaults decrypted: the sandbox's vault mounts
+      // read the MAIN repo's already-unlocked `personal/.loopat/vaults`. So
+      // neutralize the smudge filter (`smudge=cat`, `required=false`) — the
+      // git-crypt'd files (vaults/**) land encrypted-as-is, everything else
+      // (memory, etc.) checks out plainly.
+      await execFileP("git", ["-C", repo, "-c", "filter.git-crypt.smudge=cat", "-c", "filter.git-crypt.required=false", "worktree", "add", ...tail])
+    } else {
+      await execFileP("git", ["-C", repo, "worktree", "add", ...tail])
+    }
+  } catch (e: any) {
+    // Idempotent recovery: if a concurrent builder already produced the
+    // worktree (despite serialization, e.g. across process restarts), accept
+    // it instead of dumping a raw stack trace.
+    if (existsSyncBase(join(path, ".git"))) return
+    throw e
   }
 }
 
@@ -2198,22 +2330,21 @@ export async function createLoop(opts: {
 
   // workdir = git worktree add (if repo selected) OR plain mkdir
   if (opts.repo) {
-    // clone + fetch as the user (their vault key), not the host's ssh.
+    // mirror + fetch as the user (their vault key), not the host's ssh.
     const userSsh = sshCommandForUser(opts.createdBy, opts.vault ?? "default")
-    // clone-on-demand: pull the repo down only now that a loop actually needs it
-    if (!(await ensureRepoCloned(opts.createdBy, opts.repo, userSsh))) {
+    // Ensure the host-only bare mirror exists (clone once, fetch otherwise), then
+    // worktree the workdir off it — fast even for huge repos.
+    const repoPath = await ensureRepoMirror(opts.createdBy, opts.repo, userSsh)
+    if (!repoPath) {
       throw new Error(`repo "${opts.repo}" not found / clone failed`)
     }
-    const repoPath = personalRepoDir(opts.createdBy, opts.repo)
     const branch = `loop/${(await shortBranchSlug(meta.title))}-${id.slice(0, 6)}`
     try {
-      // ① pull (docs/context-flow.md): base the workdir branch on origin/main
-      // (best-effort fetch) so it starts from latest consensus; fall back to
-      // local HEAD when there's no remote / no origin/main.
-      const start = await remoteStartPoint(repoPath, userSsh)
-      const wtArgs = ["-C", repoPath, "worktree", "add", "-b", branch, loopWorkdir(id)]
-      if (start) wtArgs.push(start)
-      await execFileP("git", wtArgs)
+      // ① pull (docs/context-flow.md): ensureRepoMirror already fetched, so the
+      // mirror's HEAD (refs/heads/<default>) is the latest consensus. Worktree
+      // the new loop branch off it — fresh, and the worktree's `origin` is the
+      // real remote, so the loop's pushes go straight upstream.
+      await execFileP("git", ["-C", repoPath, "worktree", "add", "-b", branch, loopWorkdir(id)])
       meta.repo = opts.repo
       meta.branch = branch
     } catch (e: any) {

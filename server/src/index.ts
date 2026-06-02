@@ -2,13 +2,13 @@ import { Hono } from "hono"
 import { cors } from "hono/cors"
 import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
-import { execSync, execFile } from "node:child_process"
+import { execFile, execFileSync } from "node:child_process"
 import { promisify } from "node:util"
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, providerTokenHelp, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, continueMergePersonal, forcePushPersonalToRemote, resetPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, promoteKnowledgeConfig, listVaultPublicKeys } from "./loops"
-import { getEphemeralHostPort } from "./podman"
+import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, providerTokenHelp, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, continueMergePersonal, forcePushPersonalToRemote, resetPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, promoteKnowledgeConfig, listVaultPublicKeys, userOnboarding, submitOnboarding } from "./loops"
+import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage } from "./podman"
 import { getOnboardingStatus, startOnboardingLoop, markOnboardingDone } from "./onboarding"
 import { listLoopAgents } from "./compose"
-import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, type OAuthSupport } from "./mcp-oauth"
+import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, mcpRequiredEnvs, parseTemplateVars, type OAuthSupport } from "./mcp-oauth"
 import { DEFAULT_VAULT, loadVaultEnvs } from "./vaults"
 import {
   initChat,
@@ -57,11 +57,13 @@ import {
   personalReposDir,
   loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadKnowledgeConfig, saveKnowledgeConfig, parseDefault, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadKnowledgeConfig, saveKnowledgeConfig, loadA2AConfig, saveA2AConfig, parseDefault, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
 import { getGitProvider } from "./git-providers"
+import { createApiToken, listApiTokens, revokeApiToken } from "./api-tokens"
 import { enqueueProvision, finalizeManagedRepoAfterImport, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
-import { printBootstrapBanner } from "./bootstrap"
+import { printBootstrapBanner, printReadyLine } from "./bootstrap"
+import { resolveProvider } from "./providers"
 import { ensureSandboxClaudeBinary } from "./claude-binary"
 import { serveHostExec, hostExecSocketPath } from "./host-exec"
 import {
@@ -118,8 +120,13 @@ app.get("/api/health", (c) => c.json({ ok: true, loopatHome: LOOPAT_HOME, worksp
 
 app.get("/api/version", (c) => {
   let branch = "unknown", commit = "unknown"
-  try { branch = execSync("git rev-parse --abbrev-ref HEAD", { encoding: "utf8" }).trim() } catch {}
-  try { commit = execSync("git rev-parse HEAD", { encoding: "utf8" }).trim() } catch {}
+  // stdio stderr=ignore: under npx the install dir isn't a git repo, so git
+  // prints "fatal: not a git repository" to stderr. Without this it inherits
+  // the parent stderr and leaks that line to the console on every poll of this
+  // endpoint — suppress it (the catch already handles the non-git case).
+  const gitStdio: ["ignore", "pipe", "ignore"] = ["ignore", "pipe", "ignore"]
+  try { branch = execFileSync("git", ["rev-parse", "--abbrev-ref", "HEAD"], { encoding: "utf8", stdio: gitStdio }).trim() } catch {}
+  try { commit = execFileSync("git", ["rev-parse", "HEAD"], { encoding: "utf8", stdio: gitStdio }).trim() } catch {}
   return c.json({ branch, commit })
 })
 
@@ -128,19 +135,10 @@ app.get("/api/version", (c) => {
 import { buildApiV1 } from "./api-v1"
 app.route("/api/v1", buildApiV1())
 
-// A2A (Agent-to-Agent) adapter for 研小喵 — Agent Card + JSON-RPC over /a2a.
-// Mounted before the SPA catch-all so /.well-known/agent.json & /a2a resolve.
-import { buildA2A, a2aStatus, a2aEnable, a2aDisable, a2aRotate } from "./a2a"
+// A2A (Agent-to-Agent) adapter — per-user Agent Card + JSON-RPC under /a2a/<user>.
+// Mounted before the SPA catch-all so those routes resolve.
+import { buildA2A } from "./a2a"
 app.route("/", buildA2A())
-app.get("/api/a2a/status", requireAuth, (c) => c.json(a2aStatus()))
-app.post("/api/a2a/enable", requireAdmin, async (c) => {
-  const userId = c.get("userId") as string
-  const proto = c.req.header("x-forwarded-proto") ?? "http"
-  const host = c.req.header("host") ?? `127.0.0.1:${process.env.PORT ?? 7787}`
-  return c.json(await a2aEnable(userId, `${proto}://${host}`))
-})
-app.post("/api/a2a/disable", requireAdmin, (c) => c.json(a2aDisable()))
-app.post("/api/a2a/rotate", requireAdmin, (c) => c.json(a2aRotate()))
 
 // ── workspace serve config ──
 
@@ -911,7 +909,16 @@ app.get("/api/mcp-servers", requireAuth, async (c) => {
       const type = (srv?.type ?? "stdio") as string
       const url = (srv as any)?.url as string | undefined
       const authTokenEnv = parseBearerEnvName(srv)
-      const authed = authTokenEnv ? !!envs[authTokenEnv] : false
+      // Generalized: a server is authed when EVERY ${VAR} it references (in url
+      // or headers) is set in the vault — not just a Bearer header token.
+      const requiredEnvs = mcpRequiredEnvs(srv)
+      const authed = requiredEnvs.length > 0
+        ? requiredEnvs.every((e) => !!envs[e])
+        : (authTokenEnv ? !!envs[authTokenEnv] : false)
+      // Inline loopat metadata (CC never sees it — stripped before the SDK):
+      // a setup page where the user gets their credentials, for the auth flow.
+      const setupResource = typeof (srv as any)?.["x-loopat-resource"] === "string"
+        ? (srv as any)["x-loopat-resource"] as string : undefined
       let oauthSupport: OAuthSupport | undefined
       if (url && (type === "http" || type === "sse")) {
         try {
@@ -920,11 +927,53 @@ app.get("/api/mcp-servers", requireAuth, async (c) => {
           oauthSupport = "unreachable"
         }
       }
-      return { name, type, url, authTokenEnv, authed, oauthSupport }
+      return { name, type, url, authTokenEnv, requiredEnvs, authed, setupResource, oauthSupport }
     }),
   )
 
   return c.json({ servers })
+})
+
+// "I copied my MCP URL from the provider's page" setup flow: reverse the
+// server's ${VAR} url template against the pasted concrete URL and store the
+// extracted secrets in the vault. The template is read server-side (from the
+// loop's merged settings, falling back to team settings) so only the vars the
+// server actually declares can be written.
+app.post("/api/mcp-setup/parse", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const serverName = typeof body.server === "string" ? body.server : ""
+  const pasted = typeof body.pastedUrl === "string" ? body.pastedUrl.trim() : ""
+  const loopId = typeof body.loopId === "string" && body.loopId ? body.loopId : undefined
+  if (!serverName || !pasted) return c.json({ error: "server and pastedUrl required" }, 400)
+
+  // Locate the server's url TEMPLATE (with ${VAR}s).
+  const { readFile: rf } = await import("node:fs/promises")
+  const readMcp = async (p: string): Promise<Record<string, any>> => {
+    if (!existsSync(p)) return {}
+    try { return (JSON.parse(await rf(p, "utf8"))?.mcpServers ?? {}) as Record<string, any> } catch { return {} }
+  }
+  let mcp: Record<string, any> = {}
+  if (loopId) {
+    const { loopClaudeDir } = await import("./paths")
+    mcp = await readMcp(pathJoin(loopClaudeDir(loopId), "settings.json"))
+  }
+  if (!mcp[serverName]) {
+    const { workspaceTeamSettingsPath } = await import("./paths")
+    mcp = { ...(await readMcp(workspaceTeamSettingsPath())), ...mcp }
+  }
+  const template = typeof mcp[serverName]?.url === "string" ? (mcp[serverName].url as string) : ""
+  if (!template) return c.json({ error: `no url template for server "${serverName}"` }, 404)
+
+  const vars = parseTemplateVars(template, pasted)
+  if (!vars || Object.keys(vars).length === 0) {
+    return c.json({ error: "pasted URL doesn't match this server's URL shape" }, 400)
+  }
+  for (const [name, value] of Object.entries(vars)) {
+    const r = await writeVaultEnv(userId, DEFAULT_VAULT, name, value)
+    if (!r.ok) return c.json({ error: `couldn't save ${name}: ${r.error}` }, 400)
+  }
+  return c.json({ ok: true, set: Object.keys(vars) })
 })
 
 // Force re-probe of OAuth support. POST with no body clears entire cache;
@@ -1439,8 +1488,9 @@ app.get("/api/personal/status", requireAuth, async (c) => {
     user = (await findUser(userId)) ?? user
   }
   const vaultKeys = await listVaultPublicKeys(userId)
-  const wcfg = await loadConfig()
-  const providerId = wcfg.gitHost?.provider ?? "github"
+  // The active provider comes from the extensions dir (no config.json needed),
+  // and supplies its own baseUrl / defaultRepo / tokenHelp defaults.
+  const provider = await resolveProvider()
   return c.json({
     userId,
     personalRepo: user.personalRepo ?? null,
@@ -1449,18 +1499,15 @@ app.get("/api/personal/status", requireAuth, async (c) => {
     imported,
     managedRepo: user.managedRepo ?? null,
     gitHost: {
-      provider: providerId,
-      baseUrl: wcfg.gitHost?.baseUrl ?? null,
-      defaultRepo: wcfg.gitHost?.defaultRepo ?? "loopat-personal",
-      tokenHelp: await providerTokenHelp(providerId),
+      provider: provider?.id ?? "github",
+      baseUrl: provider?.baseUrl ?? null,
+      defaultRepo: provider?.defaultRepo ?? "loopat-personal",
+      tokenHelp: provider?.tokenHelp ?? null,
     },
   })
 })
 
-// Retry a failed managed-repo provision. Caller is the user themselves (they
-// own the lifecycle of their own personal repo). Admin can also kick this
-// from the user-management UI via /api/admin/users/:id/managed/retry, which
-// reuses the same enqueue path.
+// Retry a failed managed-repo provision.
 app.post("/api/personal/managed/retry", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
@@ -1468,6 +1515,24 @@ app.post("/api/personal/managed/retry", requireAuth, async (c) => {
   const r = await requestRetry(userId, antcodePat || undefined)
   if (!r.ok) return c.json({ ok: false, error: r.error }, 409)
   return c.json({ ok: true })
+})
+
+// Onboarding gate status for the active provider (see userOnboarding). The web
+// app blocks the main UI on this until `done`. `gated:false` → no provider gate.
+app.get("/api/onboarding", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  return c.json(await userOnboarding(userId))
+})
+
+// Submit one onboarding form. loopat runs each field's action (store in vault /
+// provision the personal repo) and returns the provider's next view.
+app.post("/api/onboarding/submit", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const values = (body && typeof body.values === "object" && body.values) ? body.values as Record<string, string> : {}
+  const r = await submitOnboarding(userId, values)
+  if (!r.ok) return c.json({ error: r.error }, 400)
+  return c.json(r.next)
 })
 
 // Export the user's git-crypt key (base64). Behind a fresh password check
@@ -1579,11 +1644,13 @@ app.post("/api/personal/github", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const token = typeof body.token === "string" ? body.token.trim() : ""
   if (!token) return c.json({ error: "github token required" }, 400)
-  const wcfg = await loadConfig()
-  const repoName = (typeof body.repoName === "string" && body.repoName.trim()) || wcfg.gitHost?.defaultRepo || "loopat-personal"
-  const baseUrl = (typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined) ?? wcfg.gitHost?.baseUrl
+  // Provider + its baseUrl/defaultRepo come from the extensions dir, not
+  // config.json. A request body may still override any of them.
+  const p = await resolveProvider(typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : undefined)
+  const repoName = (typeof body.repoName === "string" && body.repoName.trim()) || p?.defaultRepo || "loopat-personal"
+  const baseUrl = (typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined) ?? p?.baseUrl
   const cryptKey = typeof body.cryptKey === "string" && body.cryptKey.trim() ? body.cryptKey.trim() : undefined
-  const provider = (typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : undefined) ?? wcfg.gitHost?.provider ?? "github"
+  const provider = p?.id ?? "github"
   const r = await setupPersonalViaProvider({ userId, provider, token, baseUrl, repoName, cryptKey })
   if (!r.ok) {
     if (r.needsCryptKey) return c.json({ error: r.error, needsCryptKey: true }, 409)
@@ -1599,9 +1666,10 @@ app.post("/api/personal/repos", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const token = typeof body.token === "string" ? body.token.trim() : ""
   if (!token) return c.json({ ok: false, repos: [], error: "token required" })
-  const wcfg = await loadConfig()
-  const provider = (typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : undefined) ?? wcfg.gitHost?.provider ?? "github"
-  const baseUrl = (typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined) ?? wcfg.gitHost?.baseUrl
+  // Provider + baseUrl from the extensions dir (no config.json), request may override.
+  const p = await resolveProvider(typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : undefined)
+  const provider = p?.id ?? "github"
+  const baseUrl = (typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined) ?? p?.baseUrl
   try {
     // Validate the token first so a bad token surfaces as an error in the token
     // step, instead of an empty (misleading "no repos") picker.
@@ -1851,6 +1919,58 @@ app.get("/api/vaults", requireAuth, async (c) => {
   return c.json({ vaults: listVaults(userId) })
 })
 
+// ── A2A settings (per-user agent card + default profiles/vault + key) ──
+const A2A_KEY_LABEL = "a2a"
+function a2aPublicBase(c: any): string {
+  const configured = process.env.LOOPAT_A2A_PUBLIC_URL
+  if (configured) return configured.replace(/\/+$/, "")
+  const proto = c.req.header("x-forwarded-proto") ?? "http"
+  const host = c.req.header("host") ?? `127.0.0.1:${process.env.PORT ?? 10001}`
+  return `${proto}://${host}`
+}
+app.get("/api/a2a", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const cfg = await loadA2AConfig(userId)
+  const { listVaults } = await import("./vaults")
+  const { listProfiles } = await import("./profiles")
+  const tokens = await listApiTokens(userId)
+  const base = a2aPublicBase(c)
+  return c.json({
+    card: { name: cfg.card?.name ?? "", description: cfg.card?.description ?? "" },
+    profiles: cfg.profiles ?? [],
+    vault: cfg.vault ?? "",
+    cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
+    endpoint: `${base}/a2a/${encodeURIComponent(userId)}`,
+    hasKey: tokens.some((t) => t.label === A2A_KEY_LABEL),
+    availableProfiles: await listProfiles(userId),
+    availableVaults: listVaults(userId),
+  })
+})
+app.put("/api/a2a", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const patch: { card?: { name?: string; description?: string }; profiles?: string[]; vault?: string } = {}
+  if (body.card && typeof body.card === "object") {
+    patch.card = {
+      name: typeof body.card.name === "string" ? body.card.name.slice(0, 200) : undefined,
+      description: typeof body.card.description === "string" ? body.card.description.slice(0, 2000) : undefined,
+    }
+  }
+  if (Array.isArray(body.profiles)) patch.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string")
+  if (typeof body.vault === "string") patch.vault = body.vault
+  await saveA2AConfig(userId, patch)
+  return c.json({ ok: true })
+})
+// Rotate the A2A key: revoke any prior a2a-labelled token, mint a fresh one
+// (returned once — store it in the orchestrator).
+app.post("/api/a2a/key", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const existing = await listApiTokens(userId)
+  for (const t of existing) if (t.label === A2A_KEY_LABEL) await revokeApiToken(userId, t.tokenId)
+  const created = await createApiToken(userId, A2A_KEY_LABEL)
+  return c.json({ token: created.token })
+})
+
 // Return the current user's `default_profiles` from
 // personal/<u>/.loopat/config.json. Used by NewLoopDialog to pre-check the
 // user's typical setup. Returns [] if config absent / field missing.
@@ -1908,10 +2028,11 @@ app.put("/api/personal/default-profiles", requireAuth, async (c) => {
  * (host-installed cache OR local marketplace source).
  */
 app.get("/api/loop-stats", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
   const { computeLoopStats } = await import("./loop-stats")
   const profilesParam = c.req.query("profiles") ?? ""
   const profiles = profilesParam.split(",").map((s) => s.trim()).filter(Boolean)
-  const stats = await computeLoopStats(profiles)
+  const stats = await computeLoopStats(userId, profiles)
   return c.json(stats)
 })
 
@@ -1920,14 +2041,15 @@ app.get("/api/profiles", requireAuth, async (c) => {
   // No loopat-invented metadata file: `description` is pulled from the
   // profile's CLAUDE.md frontmatter `description:` field (preferred) or
   // its first heading (legacy fallback) — see extractProfileDescription.
+  const userId = c.get("userId") as string
   const { listProfiles } = await import("./profiles")
   const { extractProfileDescription } = await import("./tiers")
-  const { workspaceProfileClaudeMdPath } = await import("./paths")
+  const { personalKnowledgeProfileClaudeMdPath } = await import("./paths")
   const { existsSync } = await import("node:fs")
   const { readFile } = await import("node:fs/promises")
-  const names = await listProfiles()
+  const names = await listProfiles(userId)
   const profiles = await Promise.all(names.map(async (name) => {
-    const mdPath = workspaceProfileClaudeMdPath(name)
+    const mdPath = personalKnowledgeProfileClaudeMdPath(userId, name)
     const md = existsSync(mdPath) ? await readFile(mdPath, "utf8").catch(() => null) : null
     return { name, description: extractProfileDescription(md) ?? undefined }
   }))
@@ -1936,6 +2058,10 @@ app.get("/api/profiles", requireAuth, async (c) => {
 
 app.post("/api/loops", requireAuth, async (c) => {
   const userId = c.get("userId") as string
+  // Onboarding gate: when the active provider requires onboarding, block loop
+  // creation until it's complete (see userOnboarding / GitHostProvider.isOnboarded).
+  const ob = await userOnboarding(userId)
+  if (ob.gated && !ob.done) return c.json({ error: "onboarding incomplete", onboarding: ob }, 403)
   const body = await c.req.json().catch(() => ({}))
   const title = typeof body.title === "string" ? body.title : "untitled"
   const repo = typeof body.repo === "string" && body.repo.trim() ? body.repo.trim() : undefined
@@ -3075,6 +3201,9 @@ app.post("/api/chat/threads/:msgId/spawn-loop", requireAuth, async (c) => {
   const title = typeof body.title === "string" && body.title.trim()
     ? body.title.trim()
     : defaultTitle
+  // Onboarding gate (same as POST /api/loops).
+  const ob = await userOnboarding(userId)
+  if (ob.gated && !ob.done) return c.json({ error: "onboarding incomplete", onboarding: ob }, 403)
   let meta
   try {
     meta = await createLoop({ title, createdBy: userId })
@@ -3543,7 +3672,7 @@ app.get("*", async (c, next) => {
 const port = Number(process.env.PORT ?? 10001)
 const hostname = process.env.HOST ?? "127.0.0.1"
 
-// Fast, serve-critical init only — keep this short so the port opens quickly.
+// Fast, serve-critical init (must precede everything else).
 await ensureWorkspaceDirs()
 const cfg = await loadConfig()
 // Initialise chat DB. bootstrap user = first admin (if one exists) — only used
@@ -3556,9 +3685,44 @@ try {
 } catch {}
 initChat(chatSeed)
 
-// Open the port NOW, before the slow boot work below (mount backfill, podman
-// probe, container prewarm). Otherwise the vite dev proxy hits ECONNREFUSED
-// during the seconds those awaits run. The rest boots while we're listening.
+// === Prepare the runtime BEFORE opening the port =========================
+// The end-user experience we want: loopat checks its dependencies and builds
+// the sandbox base image up front — with visible progress — and only starts
+// listening once everything is ready. That way creating the first loop is
+// instant, instead of silently triggering a multi-minute image build when the
+// user least expects it. When the image is already built (steady state, and
+// `bun --hot` dev), these steps return immediately.
+const bootReady = await printBootstrapBanner(cfg)
+
+const podmanProbe = await probePodman()
+if (podmanProbe.ok) {
+  console.log(`[loopat] sandbox runtime: ${podmanProbe.version}`)
+} else {
+  console.warn(`[loopat] sandbox runtime: NOT AVAILABLE — ${podmanProbe.hint}`)
+  console.warn(`[loopat] podman is required — install it, then restart loopat (chat / terminal need it).`)
+}
+
+if (podmanProbe.ok) {
+  // On a non-linux host the sandbox needs a linux claude that npm/npx didn't
+  // install (npx skips postinstall scripts) — fetch it now (skipped once
+  // present / on a linux host).
+  try {
+    await ensureSandboxClaudeBinary((m) => console.log(`[loopat] ${m}`))
+  } catch (e: any) {
+    console.warn(`[loopat] sandbox claude fetch failed: ${e?.message ?? e}; sandbox AI won't run until fixed`)
+  }
+  // Build the sandbox base image now so the first loop opens instantly. Skips
+  // immediately when the image for this Containerfile already exists.
+  try {
+    console.log(`[loopat] preparing sandbox base image…`)
+    await ensureSandboxImage({ onProgress: (m) => console.log(`[loopat] ${m}`) })
+    console.log(`[loopat] sandbox base image ready`)
+  } catch (e: any) {
+    console.warn(`[loopat] sandbox image build failed: ${e?.message ?? e}; loopat will retry when you open a loop`)
+  }
+}
+
+// === Everything ready — open the port ====================================
 const server = Bun.serve({
   port,
   hostname,
@@ -3579,14 +3743,10 @@ console.log(`[loopat] server listening on http://${hostname}:${port}`)
   }
 }
 
-// On a non-linux host the sandbox needs a linux claude that npm/npx didn't
-// install (npx skips postinstall scripts) — fetch it in the background on first
-// boot (~18s, doesn't block the port; skipped once present / on a linux host).
-ensureSandboxClaudeBinary((m) => console.log(`[loopat] ${m}`)).catch((e) =>
-  console.warn(`[loopat] sandbox claude fetch failed: ${e?.message ?? e}; sandbox AI won't run until fixed`),
-)
+// Now the port is open AND the sandbox image is prepared — only now is it
+// honestly "ready". (Skipped when the banner reported blockers to fix.)
+if (bootReady) printReadyLine()
 
-await printBootstrapBanner(cfg)
 const backfilled = await backfillAllMounts()
 if (backfilled > 0) console.log(`[loopat] backfilled context mounts on ${backfilled} loop(s)`)
 
@@ -3615,22 +3775,16 @@ void (async () => {
   }
 })()
 
-// Probe podman availability up front so misconfigured hosts fail loudly on
-// boot rather than mid-session.
-import { probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer } from "./podman"
-const podmanProbe = await probePodman()
+// Start workspace serve + port-proxy containers on the shared bridge network.
+// podman was already probed (and the base image built) before we opened the
+// port — see the preparation phase above.
 if (podmanProbe.ok) {
-  console.log(`[loopat] sandbox runtime: ${podmanProbe.version}`)
-  // Start workspace serve in a container on the shared bridge network.
   ensureServeContainer().catch((e) => {
     console.warn(`[loopat] serve container failed: ${e?.message ?? e}`)
   })
   ensurePortProxyContainer().catch((e) => {
     console.warn(`[loopat] port-proxy container failed: ${e?.message ?? e}`)
   })
-} else {
-  console.warn(`[loopat] sandbox runtime: NOT AVAILABLE — ${podmanProbe.hint}`)
-  console.warn(`[loopat] chat / terminal will fail until podman is installed.`)
 }
 
 // On graceful shutdown, stop every loopat-managed container so the host

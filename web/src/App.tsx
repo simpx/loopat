@@ -24,7 +24,8 @@ import { AuthPage } from "./pages/AuthPage"
 import { FloatingDm } from "./components/FloatingDm"
 import { SetupPersonalRepoCard, isSetupPersonalRepoDismissed } from "./components/SetupPersonalRepoCard"
 import { ChangePasswordDialog } from "./components/dialog/ChangePasswordDialog"
-import { getServerWorkspace, getVersion, getBuildInfo, linkKanbanLoop, getPersonalStatus, type PersonalStatus } from "./api"
+import { getServerWorkspace, getVersion, getBuildInfo, linkKanbanLoop, getPersonalStatus, getOnboarding, type PersonalStatus, type OnboardingStatus } from "./api"
+import { OnboardingForm } from "./components/OnboardingForm"
 import { useChatUnreadTitle } from "./useChatUnreadTitle"
 import { ThemeProvider, useTheme } from "./theme"
 
@@ -117,9 +118,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
     })
   }, [shareMode])
 
-  // Cmd/Ctrl+Shift+L opens New Loop dialog. Chrome doesn't bind this combo,
-  // and it doesn't collide with the app's other shortcuts (Cmd/Ctrl+S save,
-  // Cmd/Ctrl+K model picker).
+  // Cmd/Ctrl+Shift+L opens New Loop dialog.
   useEffect(() => {
     if (shareMode || !loggedIn) return
     const onKey = (e: KeyboardEvent) => {
@@ -131,6 +130,23 @@ function Shell({ ws }: { ws: WorkspaceState }) {
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
   }, [shareMode, loggedIn, ws])
+
+  // Hard onboarding gate — the active provider fully owns the flow (see
+  // GitHostProvider.onboarding). loopat just shows what it returns.
+  const [onboarding, setOnboarding] = useState<OnboardingStatus | null>(null)
+  useEffect(() => {
+    if (!loggedIn || shareMode) { setOnboarding(null); return }
+    getOnboarding().then(setOnboarding)
+  }, [loggedIn, shareMode])
+  // While the provider is sending the user to an existing page (a "route"
+  // remediation, e.g. the personal-repo setup), poll so the gate advances on its
+  // own once the user finishes there (no in-page wiring needed).
+  useEffect(() => {
+    if (!loggedIn || shareMode || !onboarding || onboarding.done || !onboarding.gated) return
+    if (onboarding.show.kind !== "route") return
+    const t = setInterval(() => { getOnboarding().then(setOnboarding) }, 3000)
+    return () => clearInterval(t)
+  }, [loggedIn, shareMode, onboarding])
 
   if (shareMode) {
     return (
@@ -338,7 +354,18 @@ function Shell({ ws }: { ws: WorkspaceState }) {
         </div>
       )}
       <main className="flex-1 min-h-0 min-w-0 overflow-hidden">
-        <Outlet />
+        {(() => {
+          const ob = onboarding
+          // No gate (or done / not logged in) → the normal app.
+          if (!(loggedIn && ob && ob.gated && !ob.done)) return <Outlet />
+          // Provider wants the user on an existing page → send them there and show
+          // the real page; while there we poll so the gate advances when they're done.
+          if (ob.show.kind === "route") {
+            return location.pathname === ob.show.path ? <Outlet /> : <Navigate to={ob.show.path} replace />
+          }
+          // Provider wants a form → render it; on submit we get the next view.
+          return <OnboardingForm form={ob.show} onAdvance={setOnboarding} />
+        })()}
       </main>
       {ws.newLoopDialogOpen && (
         <NewLoopDialog onClose={() => ws.setNewLoopDialogOpen(false)} onCreate={handleCreate} initialTitle={ws.newLoopDialogTitle} />
@@ -375,8 +402,10 @@ function LoopRedirect() {
   // Wait for loops to load before checking length or redirecting
   if (ws.loopsLoading) return null
 
-  // Pre-onboarding: no personal repo yet. Skip is a localStorage flag — the
-  // user can fall through to operate loopat with workspace-shared keys.
+  // Pre-onboarding (non-gated providers): no personal repo yet. Skip is a
+  // localStorage flag — the user can fall through to operate loopat with
+  // workspace-shared keys. (The HARD onboarding gate for providers that require
+  // it lives in Shell, blocking the whole UI.)
   if (
     ws.currentUser &&
     personal &&

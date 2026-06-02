@@ -210,6 +210,54 @@ export async function retryManagedRepo(antcodePat?: string): Promise<{ ok: true 
   return { ok: false, error: j?.error ?? `retry failed (${r.status})` }
 }
 
+// Provider-driven onboarding. `gated:false` → no gate. Otherwise the app blocks
+// on the onboarding screen until `done`. The provider fully owns the flow: when
+// not done it returns the next FORM to render; the UI submits the values and
+// re-renders whatever comes back.
+export type OnboardingField = {
+  name: string
+  label: string
+  type?: "password" | "text"
+  help?: string
+  placeholder?: string
+  action: "vault-env" | "personal-repo-token"
+}
+export type OnboardingForm = {
+  title: string
+  description?: string
+  submitLabel?: string
+  require?: "all" | "any"
+  fields: OnboardingField[]
+}
+// The provider either reports done, or tells the UI what to show next: a form,
+// or an existing loopat page (route) to send the user to.
+export type OnboardingShow =
+  | ({ kind: "form" } & OnboardingForm)
+  | { kind: "route"; path: string; title?: string; description?: string }
+export type OnboardingStatus =
+  | { gated: boolean; done: true }
+  | { gated: boolean; done: false; show: OnboardingShow }
+
+export async function getOnboarding(): Promise<OnboardingStatus | null> {
+  const r = await apiFetch("/api/onboarding")
+  if (!r.ok) return null
+  return (await r.json()) as OnboardingStatus
+}
+
+// Submit one onboarding form; returns the provider's next view (or an error).
+export async function submitOnboarding(
+  values: Record<string, string>,
+): Promise<OnboardingStatus | { error: string }> {
+  const r = await apiFetch("/api/onboarding/submit", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ values }),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { error: (j as any).error ?? `submit failed (${r.status})` }
+  return j as OnboardingStatus
+}
+
 export async function exportPersonalCryptKey(
   password: string,
 ): Promise<
@@ -1815,12 +1863,70 @@ export type McpServerEntry = {
    *  null when the server doesn't use a Bearer-template (stdio servers,
    *  static-keyed servers, non-Bearer auth schemes). */
   authTokenEnv: string | null
-  /** True iff a non-empty env file exists at `<personal default vault>/envs/<authTokenEnv>`. */
+  /** Every env var the server references via `${VAR}` (url + headers). */
+  requiredEnvs?: string[]
+  /** True iff all of the server's referenced env vars are set in the vault
+   *  (generalizes the Bearer-token case). */
   authed: boolean
+  /** Inline `x-loopat-resource`: a page where the user obtains their
+   *  credentials (drives the "paste your MCP URL" setup flow). */
+  setupResource?: string
   /** OAuth capability probe result. dcr=loopat can auto-auth; manual=admin
    *  must register an app (loopat can't); none=no OAuth (server is public or
    *  uses non-OAuth auth); unreachable=probe failed. */
   oauthSupport?: "dcr" | "manual" | "none" | "unreachable"
+}
+
+/** Parse a pasted concrete MCP URL against the server's ${VAR} template and
+ *  store the extracted secrets in the vault. */
+export async function parseMcpSetup(
+  server: string,
+  pastedUrl: string,
+  loopId?: string,
+): Promise<{ ok: true; set: string[] } | { ok: false; error: string }> {
+  const r = await apiFetch("/api/mcp-setup/parse", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ server, pastedUrl, loopId }),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: (j as any).error ?? `failed (${r.status})` }
+  return { ok: true, set: (j as any).set ?? [] }
+}
+
+// ── A2A (per-user agent) settings ─────────────────────────────────────────
+export type A2ASettings = {
+  card: { name: string; description: string }
+  profiles: string[]
+  vault: string
+  cardUrl: string
+  endpoint: string
+  hasKey: boolean
+  availableProfiles: string[]
+  availableVaults: string[]
+}
+export async function getA2A(): Promise<A2ASettings | null> {
+  const r = await apiFetch("/api/a2a")
+  if (!r.ok) return null
+  return (await r.json()) as A2ASettings
+}
+export async function saveA2A(patch: {
+  card?: { name?: string; description?: string }
+  profiles?: string[]
+  vault?: string
+}): Promise<boolean> {
+  const r = await apiFetch("/api/a2a", {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  })
+  return r.ok
+}
+export async function regenA2AKey(): Promise<string | null> {
+  const r = await apiFetch("/api/a2a/key", { method: "POST" })
+  if (!r.ok) return null
+  const j = await r.json().catch(() => ({}))
+  return (j as any).token ?? null
 }
 
 export type McpServerInventory = { servers: McpServerEntry[] }

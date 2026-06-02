@@ -30,6 +30,7 @@ import {
   type ApiTokenEntry,
 } from "../api"
 import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel"
+import { A2ASection } from "../components/settings/A2ASection"
 import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel, GitProviderPanel } from "../components/dialog/AdminDialog"
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
@@ -1044,164 +1045,6 @@ const SHELL_PRESETS: Array<{ value: string; label: string; description: string }
   { value: "zsh",               label: "zsh",                 description: "Common default on macOS-style setups" },
 ]
 
-function A2ASection() {
-  const [card, setCard] = useState<any>(null)
-  const [status, setStatus] = useState<{ configured: boolean; publicUrl: string | null; consumerKey: string | null } | null>(null)
-  const [busy, setBusy] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  const [copied, setCopied] = useState(false)
-
-  const refresh = () => {
-    fetch("/.well-known/agent.json").then((r) => (r.ok ? r.json() : null)).then(setCard).catch(() => {})
-    fetch("/api/a2a/status").then((r) => (r.ok ? r.json() : null)).then(setStatus).catch(() => setStatus(null))
-  }
-  useEffect(() => { refresh() }, [])
-
-  const enable = async () => {
-    setBusy(true); setErr(null)
-    try {
-      const r = await fetch("/api/a2a/enable", { method: "POST" })
-      if (!r.ok) throw new Error(r.status === 403 ? "需要管理员权限" : `启用失败 (${r.status})`)
-      const st = await r.json(); setStatus(st)
-      await new Promise((res) => setTimeout(res, 150))
-      refresh()
-    } catch (e: any) { setErr(e?.message ?? String(e)) } finally { setBusy(false) }
-  }
-  const disable = async () => {
-    setBusy(true); setErr(null)
-    try {
-      const r = await fetch("/api/a2a/disable", { method: "POST" })
-      if (!r.ok) throw new Error(r.status === 403 ? "需要管理员权限" : `停用失败 (${r.status})`)
-      setStatus(await r.json())
-    } catch (e: any) { setErr(e?.message ?? String(e)) } finally { setBusy(false) }
-  }
-  const rotate = async () => {
-    setBusy(true); setErr(null)
-    try {
-      const r = await fetch("/api/a2a/rotate", { method: "POST" })
-      if (!r.ok) throw new Error(r.status === 403 ? "需要管理员权限" : `轮换失败 (${r.status})`)
-      setStatus(await r.json())
-    } catch (e: any) { setErr(e?.message ?? String(e)) } finally { setBusy(false) }
-  }
-
-  const origin = typeof window !== "undefined" ? window.location.origin : ""
-  const pub = status?.publicUrl || (card?.url ? String(card.url).replace(/\/a2a$/, "") : origin)
-  const cardUrl = `${pub}/.well-known/agent.json`
-  const endpoint = card?.url || `${pub}/a2a`
-  const consumerKey = status?.consumerKey ?? ""
-  const paste = [
-    `# loopat — standard A2A agent`,
-    `name: ${card?.name ?? "Loopat Agent"}`,
-    `protocol: A2A v${card?.protocolVersion ?? "0.3.0"} (JSON-RPC)`,
-    `agentCardUrl: ${cardUrl}`,
-    `endpoint: ${endpoint}`,
-    `authorization: Bearer ${consumerKey || "<consumer-key>"}`,
-    `methods: message/send, message/stream`,
-  ].join("\n")
-  const copyText = async (text: string): Promise<boolean> => {
-    try {
-      if (typeof navigator !== "undefined" && navigator.clipboard && window.isSecureContext) {
-        await navigator.clipboard.writeText(text); return true
-      }
-    } catch { /* fall through to legacy path */ }
-    try {
-      const ta = document.createElement("textarea")
-      ta.value = text; ta.setAttribute("readonly", "")
-      ta.style.position = "fixed"; ta.style.top = "0"; ta.style.left = "0"; ta.style.opacity = "0"
-      document.body.appendChild(ta); ta.focus(); ta.select()
-      const ok = document.execCommand("copy")
-      document.body.removeChild(ta)
-      return ok
-    } catch { return false }
-  }
-  const copyAll = async () => { const ok = await copyText(paste); if (ok) { setCopied(true); setTimeout(() => setCopied(false), 1400) } }
-
-  const configured = status?.configured === true
-  const Code = ({ children }: { children: ReactNode }) => (
-    <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">{children}</code>
-  )
-
-  return (
-    <div className="space-y-4">
-      <div>
-        <h2 className="text-[15px] font-semibold text-gray-900">A2A 接入</h2>
-        <p className="text-[12px] text-gray-500 mt-1 leading-relaxed">
-          把 loopat 暴露为<strong className="text-gray-700">标准 A2A（Agent-to-Agent）</strong>agent，可被任意标准 A2A 客户端（如研小喵 meow-agent-server）发现并调度。协议遵循 A2A spec（JSON-RPC 传输），由 loopat 进程内置提供。
-        </p>
-      </div>
-
-      {/* status + one-click toggle */}
-      <div className="rounded-lg border border-gray-200 bg-white px-4 py-3.5">
-        <div className="flex items-center justify-between gap-3">
-          <div className="flex items-center gap-2">
-            <span className={`inline-flex items-center gap-1 text-[13px] font-medium ${configured ? "text-green-600" : "text-gray-500"}`}>
-              {configured ? <Check size={15} /> : <AlertCircle size={15} />}
-              {status == null ? "检测中…" : configured ? "已启用" : "未启用"}
-            </span>
-            {configured && card?.protocolVersion && <span className="text-[11px] text-gray-400">A2A protocol v{card.protocolVersion} · streaming</span>}
-          </div>
-          {status != null && (configured ? (
-            <div className="flex items-center gap-2">
-              <button type="button" onClick={rotate} disabled={busy}
-                className="h-8 px-3 rounded text-[12px] border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
-                轮换密钥
-              </button>
-              <button type="button" onClick={disable} disabled={busy}
-                className="h-8 px-3 rounded text-[12px] border border-gray-300 text-gray-600 hover:bg-gray-50 disabled:opacity-50">
-                {busy ? "处理中…" : "停用"}
-              </button>
-            </div>
-          ) : (
-            <button type="button" onClick={enable} disabled={busy}
-              className="h-9 px-4 rounded text-[13px] bg-gray-900 hover:bg-gray-800 text-white font-medium disabled:opacity-50">
-              {busy ? "启用中…" : "一键启用 A2A"}
-            </button>
-          ))}
-        </div>
-        {!configured && status != null && (
-          <p className="text-[11px] text-gray-400 mt-2 leading-relaxed">
-            一键启用会自动创建一个「服务账号」token 并写入配置、即时生效（无需重启）。所有 A2A 调用以该身份、用你的 providers/keys 运行；turn 以 <Code>bypassPermissions</Code> 执行。
-          </p>
-        )}
-        {err && <p className="text-[11px] text-red-600 mt-2">{err}</p>}
-      </div>
-
-      {/* integration info — one-shot paste */}
-      {configured && (
-        <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
-          <div className="flex items-center justify-between mb-2">
-            <h3 className="text-[13px] font-medium text-gray-900">接入信息（复制粘贴给对端）</h3>
-            <button type="button" onClick={copyAll}
-              className="inline-flex items-center gap-1 h-7 px-2.5 rounded text-[12px] border border-gray-300 text-gray-700 hover:bg-gray-50">
-              {copied ? <Check size={13} /> : <Copy size={13} />}{copied ? "已复制" : "复制全部"}
-            </button>
-          </div>
-          <pre className="bg-gray-900 text-gray-100 rounded-md p-3 text-[11px] leading-relaxed overflow-x-auto whitespace-pre">{paste}</pre>
-          <p className="text-[11px] text-gray-400 mt-2 leading-relaxed">
-            对端调用 <Code>/a2a</Code> 须带 <Code>Authorization: Bearer &lt;上面的 key&gt;</Code>（AgentCard 已声明该鉴权方式）。标准 A2A 客户端只需 <Code>agentCardUrl</Code> 即可发现全部能力；多轮对话用同一 <Code>contextId</Code> 延续。密钥若泄露，点右上「轮换密钥」即时失效旧 key。
-          </p>
-        </div>
-      )}
-
-      {/* skills */}
-      {configured && Array.isArray(card?.skills) && card.skills.length > 0 && (
-        <div className="rounded-lg border border-gray-200 bg-white px-4 py-3">
-          <h3 className="text-[13px] font-medium text-gray-900 mb-1.5">已声明能力（skills）</h3>
-          <ul className="space-y-1.5">
-            {card.skills.map((sk: any) => (
-              <li key={sk.id} className="text-[11px] text-gray-600">
-                <span className="font-medium text-gray-800">{sk.name}</span>
-                <span className="text-gray-400"> · {sk.id}</span>
-                <div className="text-gray-500">{sk.description}</div>
-              </li>
-            ))}
-          </ul>
-        </div>
-      )}
-    </div>
-  )
-}
-
 function ApiTokensSection() {
   const [tokens, setTokens] = useState<ApiTokenEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -1415,6 +1258,8 @@ function ApiTokensSection() {
           <strong className="text-gray-700">A2A</strong> 标签页：Agent Card、端点与一键启用都在那里。
         </p>
       </div>
+
+      <A2ASection />
     </div>
   )
 }
