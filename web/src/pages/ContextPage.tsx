@@ -1295,14 +1295,13 @@ function NewFileDialog({
 }
 
 // ============================================================================
-// ReposPane: declarative repo roster — the knowledge repo's .loopat/config.json
-// (notes remote + repos[]). Repos are cloned on demand at loop creation; this
-// page just edits the roster. Save commits + pushes back to the knowledge repo.
+// ReposPane: the repo roster — PERSONAL, in personal/<user>/.loopat/config.json.
+// Repos are cloned on demand at loop creation; this page just edits the roster.
+// Saving writes straight to the user's own config.json.
 // ============================================================================
 
 function ReposPane() {
   const [roster, setRoster] = useState<ContextRepoRoster | null>(null)
-  const [notesGit, setNotesGit] = useState("")
   const [repos, setRepos] = useState<ContextRepoSpec[]>([])
   const [saving, setSaving] = useState(false)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -1310,15 +1309,12 @@ function ReposPane() {
   const load = useCallback(async () => {
     const r = await getContextRepos()
     setRoster(r)
-    setNotesGit(r.notes?.git ?? "")
     setRepos(r.repos)
   }, [])
   useEffect(() => { load() }, [load])
 
   const dirty =
-    roster !== null &&
-    (notesGit.trim() !== (roster.notes?.git ?? "") ||
-      JSON.stringify(repos) !== JSON.stringify(roster.repos))
+    roster !== null && JSON.stringify(repos) !== JSON.stringify(roster.repos)
 
   const addRow = () => setRepos((rs) => [{ name: "", git: "" }, ...rs])
   const setRow = (i: number, k: "name" | "git", v: string) =>
@@ -1331,19 +1327,13 @@ function ReposPane() {
     const cleaned = repos
       .map((r) => ({ name: r.name.trim(), git: r.git.trim() }))
       .filter((r) => r.name && r.git)
-    const r = await putContextRepos({
-      notes: notesGit.trim() ? { git: notesGit.trim() } : null,
-      repos: cleaned,
-    })
+    const r = await putContextRepos({ repos: cleaned })
     setSaving(false)
     if (r.ok) {
-      setMsg({ ok: true, text: "Saved + promoted to the knowledge repo." })
+      setMsg({ ok: true, text: "Saved." })
       await load()
     } else {
-      setMsg({
-        ok: false,
-        text: (r.savedLocally ? "Saved locally but promote failed: " : "Save failed: ") + (r.error ?? ""),
-      })
+      setMsg({ ok: false, text: "Save failed: " + (r.error ?? "") })
     }
   }
 
