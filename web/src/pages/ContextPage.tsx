@@ -1378,16 +1378,6 @@ function ReposPane() {
             </p>
           </div>
 
-          <label className="flex flex-col gap-1">
-            <span className="text-[12px] font-medium text-gray-700">notes remote</span>
-            <input
-              value={notesGit}
-              onChange={(e) => setNotesGit(e.target.value)}
-              placeholder="git@…/notes.git"
-              className="px-2 py-1.5 text-sm font-mono border border-gray-300 rounded outline-none focus:border-gray-500"
-            />
-          </label>
-
           <div className="flex flex-col gap-2">
             <div className="flex items-center justify-between">
               <span className="text-[12px] font-medium text-gray-700">repos</span>
