@@ -48,45 +48,39 @@ jobs:
         with:
           fetch-depth: 0
 
-      - name: Check if publish is needed
-        id: check
+      - name: Publish
         run: |
-          # Skip if the latest commit is itself a version bump (avoid infinite loop)
+          set -euo pipefail
+
+          # ── Guard: skip if latest commit is a version bump (avoid infinite loop)
           LAST_MSG=$(git log -1 --pretty=%s)
           if [[ "$LAST_MSG" == chore:\ release\ v* ]]; then
             echo "Latest commit is a version bump — skipping publish"
-            echo "skip=true" >> "$STEP_OUTPUTS"
             exit 0
           fi
-          echo "skip=false" >> "$STEP_OUTPUTS"
 
-      - name: Setup Node.js
-        if: ${{steps.check.outputs.skip != 'true'}}
-        run: |
-          # Use the node already on the runner, or install via npmmirror
-          if command -v node &>/dev/null; then
+          # ── Setup Node.js
+          if command -v node &>/dev/null && [[ "$(node --version | sed 's/v//' | cut -d. -f1)" -ge 22 ]]; then
             echo "Node.js $(node --version) available"
           else
+            echo "Installing Node.js 22..."
             curl -fsSL https://cdn.npmmirror.com/binaries/node/v22.16.0/node-v22.16.0-linux-x64.tar.xz \
               | tar -xJ -C /usr/local --strip-components=1
           fi
           node --version
           npm --version
 
-      - name: Setup Bun
-        if: ${{steps.check.outputs.skip != 'true'}}
-        run: |
+          # ── Setup Bun
           if command -v bun &>/dev/null; then
             echo "Bun $(bun --version) available"
           else
+            echo "Installing Bun..."
             curl -fsSL https://bun.sh/install | bash
-            export PATH="$HOME/.bun/bin:$PATH"
           fi
+          export PATH="$HOME/.bun/bin:$PATH"
           bun --version
 
-      - name: Configure npm auth
-        if: ${{steps.check.outputs.skip != 'true'}}
-        run: |
+          # ── Configure npm auth
           echo "//${ANPM_REGISTRY#https://}:_authToken=${ANPM_TOKEN}" > ~/.npmrc
           echo "registry=${ANPM_REGISTRY}" >> ~/.npmrc
           npm whoami --registry="${ANPM_REGISTRY}" || {
@@ -94,39 +88,24 @@ jobs:
             exit 1
           }
 
-      - name: Bump patch version
-        if: ${{steps.check.outputs.skip != 'true'}}
-        id: bump
-        run: |
+          # ── Bump patch version
           git config user.name "${CI_BOT_NAME:-loopat-ci}"
           git config user.email "loopat-ci@alibaba-inc.com"
-          # npm version patch: bumps package.json, commits, creates v-tag
           NEW_VERSION=$(npm version patch --no-git-tag-version)
-          echo "version=${NEW_VERSION}" >> "$STEP_OUTPUTS"
           echo "Bumped to ${NEW_VERSION}"
 
-      - name: Install dependencies & build
-        if: ${{steps.check.outputs.skip != 'true'}}
-        run: |
-          export PATH="$HOME/.bun/bin:$PATH"
-          # prepublishOnly in package.json does: bun install && bun run build:web
+          # ── Install dependencies & build
           bun install
           bun run build:web
 
-      - name: Publish to anpm
-        if: ${{steps.check.outputs.skip != 'true'}}
-        run: |
+          # ── Publish to anpm
           npm publish --registry="${ANPM_REGISTRY}"
-          echo "Published ${{steps.bump.outputs.version}} to anpm"
+          echo "Published ${NEW_VERSION} to anpm"
 
-      - name: Commit & push version bump
-        if: ${{steps.check.outputs.skip != 'true'}}
-        run: |
-          VERSION="${{steps.bump.outputs.version}}"
+          # ── Commit & push version bump
           git add package.json
-          git commit -m "chore: release ${VERSION}"
-          git tag "${VERSION}"
-          # Push via CI bot credentials (SSH not available in CI runner)
+          git commit -m "chore: release ${NEW_VERSION}"
+          git tag "${NEW_VERSION}"
           PUSH_URL="https://${CI_BOT_NAME}:${CI_BOT_TOKEN}@code.alibaba-inc.com/dashscope/loopat.git"
           git push "${PUSH_URL}" HEAD:main --tags
-          echo "Pushed version bump and tag ${VERSION} to main"
+          echo "Pushed version bump and tag ${NEW_VERSION} to main"
