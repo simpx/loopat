@@ -17,7 +17,7 @@ if ! type info &>/dev/null 2>&1; then
   warn()  { printf "${YELLOW}!${RESET} %s\n" "$*"; }
 fi
 
-EXTENSIONS_BASE_URL="${LOOPAT_EXTENSIONS_URL:-https://sail-fe-static.oss-cn-beijing.aliyuncs.com/loopat}"
+EXTENSIONS_BASE_URL="${LOOPAT_EXTENSIONS_URL:-https://loopat-resources.oss-cn-hangzhou.aliyuncs.com/loopat}"
 
 setup_extensions() {
   local dest_dir="${LOOPAT_HOME:-$HOME/.loopat}/extensions/providers"
