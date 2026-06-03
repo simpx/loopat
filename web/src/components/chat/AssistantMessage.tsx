@@ -110,6 +110,7 @@ function SmoothTextPart({
 
 function ThinkingBlock({
   running,
+  messageRunning,
   thinkingOpen,
   setThinkingOpen,
   thinkingText,
@@ -117,6 +118,7 @@ function ThinkingBlock({
   children,
 }: {
   running: boolean;
+  messageRunning?: boolean;
   thinkingOpen: boolean;
   setThinkingOpen: (open: boolean) => void;
   thinkingText: string;
@@ -169,12 +171,13 @@ function ThinkingBlock({
 
   const isOpen = thinkingOpen;
 
+  const duration = finalDurationRef.current;
   const label = running
     ? charCount > 0
       ? `Thinking · ${charCount.toLocaleString()} chars`
       : "Thinking"
-    : finalDurationRef.current !== null
-      ? `Thought for ${finalDurationRef.current.toFixed(1)}s`
+    : duration !== null
+      ? `Thought for ${duration.toFixed(1)}s`
       : charCount > 0
         ? `Thinking · ${charCount.toLocaleString()} chars`
         : "Thinking";
@@ -182,6 +185,23 @@ function ThinkingBlock({
   // Last 5 non-empty lines for scrolling preview
   const lines = thinkingText.split("\n").filter(Boolean);
   const previewLines = lines.slice(-5);
+
+  // When the entire message is done and thinking is collapsed, render as a
+  // compact inline pill instead of a full-width collapsible bar.
+  if (!messageRunning && !running && !isOpen) {
+    return (
+      <button
+        type="button"
+        data-copy-ignore=""
+        onClick={() => setThinkingOpen(true)}
+        className="my-0.5 inline-flex items-center gap-1 rounded-full border border-gray-100 bg-gray-50/50 px-2 py-0.5 text-[11px] text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-500 select-none"
+      >
+        <BrainIcon className="h-2.5 w-2.5 shrink-0" />
+        <span>{label}</span>
+        <ChevronDownIcon className="h-2.5 w-2.5 shrink-0" />
+      </button>
+    );
+  }
 
   return (
     <Collapsible
@@ -286,7 +306,6 @@ function ToolCallGroup({ count, hasRunning, isRunning, runningToolName, children
     }
   }, [effectiveOpen, runningToolName]);
 
-  if (count <= 1) return <>{children}</>;
   return (
     <Collapsible
       open={effectiveOpen}
@@ -401,6 +420,7 @@ export default function AssistantMessage() {
             return (
               <ThinkingBlock
                 running={running}
+                messageRunning={isRunning}
                 thinkingOpen={thinkingOpen}
                 setThinkingOpen={setThinkingOpen}
                 thinkingText={thinkingText}
