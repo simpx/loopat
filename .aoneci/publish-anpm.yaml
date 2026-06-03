@@ -1,0 +1,132 @@
+name: Publish @ali/loopat to anpm
+
+# Publish @ali/loopat to the internal anpm registry on every push to main.
+# Auto-bumps patch version, builds web, publishes, then tags.
+#
+# The version bump commit is pushed directly (not via CR) because:
+#   - It's a purely mechanical "0.1.49 → 0.1.50" change
+#   - It must happen atomically with the npm publish
+#   - Blocking on CR would break the automation
+#
+# Setup (one-time, via a1 CLI):
+#   a1 ci variable create ANPM_REGISTRY -v "https://registry.anpm.alibaba-inc.com"
+#   printf '%s' "<anpm-token>" | a1 ci secret create ANPM_TOKEN --value-stdin
+#
+# The CI_BOT_NAME / CI_BOT_TOKEN (already configured for sync-upstream) are
+# reused here for the git push of the version bump commit.
+
+triggers:
+  push:
+    branches:
+      - main
+    paths-ignore:
+      - "*.md"
+      - "docs/**"
+      - ".aoneci/**"
+      - "scripts/setup*.sh"
+
+strategy:
+  fast-fail: "true"
+  concurrency:
+    group: publish-anpm
+    parallelism: 1
+    cancel-in-progress: "false"
+
+jobs:
+  publish:
+    name: Bump version & publish
+    runs-on: [ aone-hosted, linux, amd64 ]
+    timeout: 15m
+    envs:
+      ANPM_REGISTRY: "${{vars.ANPM_REGISTRY ?: 'https://registry.anpm.alibaba-inc.com'}}"
+      ANPM_TOKEN: "${{secrets.ANPM_TOKEN}}"
+      CI_BOT_NAME: "${{vars.CI_BOT_NAME ?: ''}}"
+      CI_BOT_TOKEN: "${{secrets.CI_BOT_TOKEN}}"
+    steps:
+      - name: Checkout
+        uses: checkout
+        with:
+          fetch-depth: 0
+
+      - name: Check if publish is needed
+        id: check
+        run: |
+          # Skip if the latest commit is itself a version bump (avoid infinite loop)
+          LAST_MSG=$(git log -1 --pretty=%s)
+          if [[ "$LAST_MSG" == chore:\ release\ v* ]]; then
+            echo "Latest commit is a version bump — skipping publish"
+            echo "skip=true" >> "$STEP_OUTPUTS"
+            exit 0
+          fi
+          echo "skip=false" >> "$STEP_OUTPUTS"
+
+      - name: Setup Node.js
+        if: ${{steps.check.outputs.skip != 'true'}}
+        run: |
+          # Use the node already on the runner, or install via npmmirror
+          if command -v node &>/dev/null; then
+            echo "Node.js $(node --version) available"
+          else
+            curl -fsSL https://cdn.npmmirror.com/binaries/node/v22.16.0/node-v22.16.0-linux-x64.tar.xz \
+              | tar -xJ -C /usr/local --strip-components=1
+          fi
+          node --version
+          npm --version
+
+      - name: Setup Bun
+        if: ${{steps.check.outputs.skip != 'true'}}
+        run: |
+          if command -v bun &>/dev/null; then
+            echo "Bun $(bun --version) available"
+          else
+            curl -fsSL https://bun.sh/install | bash
+            export PATH="$HOME/.bun/bin:$PATH"
+          fi
+          bun --version
+
+      - name: Configure npm auth
+        if: ${{steps.check.outputs.skip != 'true'}}
+        run: |
+          echo "//${ANPM_REGISTRY#https://}:_authToken=${ANPM_TOKEN}" > ~/.npmrc
+          echo "registry=${ANPM_REGISTRY}" >> ~/.npmrc
+          npm whoami --registry="${ANPM_REGISTRY}" || {
+            echo "ERROR: npm auth failed — check ANPM_TOKEN secret"
+            exit 1
+          }
+
+      - name: Bump patch version
+        if: ${{steps.check.outputs.skip != 'true'}}
+        id: bump
+        run: |
+          git config user.name "${CI_BOT_NAME:-loopat-ci}"
+          git config user.email "loopat-ci@alibaba-inc.com"
+          # npm version patch: bumps package.json, commits, creates v-tag
+          NEW_VERSION=$(npm version patch --no-git-tag-version)
+          echo "version=${NEW_VERSION}" >> "$STEP_OUTPUTS"
+          echo "Bumped to ${NEW_VERSION}"
+
+      - name: Install dependencies & build
+        if: ${{steps.check.outputs.skip != 'true'}}
+        run: |
+          export PATH="$HOME/.bun/bin:$PATH"
+          # prepublishOnly in package.json does: bun install && bun run build:web
+          bun install
+          bun run build:web
+
+      - name: Publish to anpm
+        if: ${{steps.check.outputs.skip != 'true'}}
+        run: |
+          npm publish --registry="${ANPM_REGISTRY}"
+          echo "Published ${{steps.bump.outputs.version}} to anpm"
+
+      - name: Commit & push version bump
+        if: ${{steps.check.outputs.skip != 'true'}}
+        run: |
+          VERSION="${{steps.bump.outputs.version}}"
+          git add package.json
+          git commit -m "chore: release ${VERSION}"
+          git tag "${VERSION}"
+          # Push via CI bot credentials (SSH not available in CI runner)
+          PUSH_URL="https://${CI_BOT_NAME}:${CI_BOT_TOKEN}@code.alibaba-inc.com/dashscope/loopat.git"
+          git push "${PUSH_URL}" HEAD:main --tags
+          echo "Pushed version bump and tag ${VERSION} to main"
