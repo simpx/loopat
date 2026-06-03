@@ -17,8 +17,8 @@ import {
   Eye,
   ChevronDown,
   ChevronUp,
-  Wrap,
-  Unwrap,
+  WrapText,
+  AlignLeft,
   X,
   FileCode,
 } from "lucide-react";
@@ -185,9 +185,9 @@ export const CodeHeader: React.FC<{
           title={wrap ? "Disable line wrap" : "Enable line wrap"}
         >
           {wrap ? (
-            <Unwrap className="h-3 w-3" />
+            <AlignLeft className="h-3 w-3" />
           ) : (
-            <Wrap className="h-3 w-3" />
+            <WrapText className="h-3 w-3" />
           )}
         </button>
         <button
