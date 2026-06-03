@@ -8,6 +8,7 @@ import {
 import { CodeIcon, ImageIcon } from "lucide-react";
 import mermaid from "mermaid";
 import { useDebouncedRender } from "@/lib/useDebouncedRender";
+import { sanitizeSvg } from "@/lib/sanitizeSvg";
 
 /* ─── Dark-mode detection ─── */
 
@@ -73,7 +74,7 @@ function ShadowContainer({ html }: { html: string }) {
           :host { display: block; }
           svg { max-width: 100%; height: auto; }
         </style>
-        ${html}
+        ${sanitizeSvg(html)}
       `;
     }
   }, [html]);
@@ -91,10 +92,16 @@ async function renderMermaid(
   mermaid.initialize({
     startOnLoad: false,
     theme: isDark ? "dark" : "default",
-    securityLevel: "loose",
+    securityLevel: "strict",
   });
+  // Validate syntax up front: a parse failure rejects here (surfaced as an
+  // error state) rather than letting mermaid.render inject a stray
+  // #dmermaid_* error node into <body>.
+  await mermaid.parse(code);
   const { svg } = await mermaid.render(`mermaid_${id}`, code);
-  return svg;
+  // Guard against translate(undefined, NaN) transforms produced when a
+  // diagram is measured while hidden.
+  return svg.replace(/translate\(undefined,\s*NaN\)/g, "translate(0, 0)");
 }
 
 /* ─── Exported components ─── */
