@@ -86,14 +86,20 @@ export const V_CONTEXT_CHAT = "/loopat/context/chat"
 export const V_HOST_EXEC_DIR = "/loopat/host-exec"
 export const V_HOST_EXEC_SOCK = "/loopat/host-exec/host-exec.sock"
 
-// $HOME inside the container. Deliberately NOT host's homedir — if we bound
-// host's $HOME at its real path, podman would auto-create parent dirs for
-// every nested bind (LOOPAT_HOME, LOOPAT_INSTALL_DIR, etc. all live under
-// host $HOME in typical installs), and those intermediate dirs end up owned
-// by a subuid that the user can't delete from the host. With $HOME under
-// /loopat/ — outside the host's homedir tree — every host-absolute bind
-// sits beside it, never inside.
-export const V_HOME = (user: string) => `/loopat/home/${user}`
+// $HOME inside the container. MUST equal the sandbox user's /etc/passwd home,
+// otherwise ssh/git resolve `~` (e.g. ~/.ssh) via getpwuid (= passwd home), NOT
+// $HOME — so a vault mounted at $HOME/.ssh is invisible to ssh and every
+// sandbox-side `git push`/clone fails "Host key verification failed" / can't
+// find the key. The image's `loopat` user (uid 2000) has passwd home
+// /home/loopat, so we use exactly that.
+//
+// Still NOT the host's homedir: binding host $HOME at its real path makes podman
+// auto-create nested-bind parent dirs owned by a subuid the host can't delete.
+// /home/loopat is a CONTAINER-internal path — host-absolute binds sit outside
+// it, and it vanishes with the container, so there's no host residue. (Per-user
+// distinction is unnecessary: each loop has its own isolated container + home
+// overlay; the home path inside need not encode the user.)
+export const V_HOME = (_user: string) => `/home/loopat`
 
 // Label keys for podman inspect.
 const LABEL_LOOP = "loopat.loop-id"
@@ -107,7 +113,12 @@ const LABEL_CONFIG_HASH = "loopat.config-hash"
 // by the loopat.workspace label, not this name — the name only prevents tag
 // collisions. Same-Containerfile builds still share overlay layers, so the
 // per-workspace tags don't multiply disk usage.
-export const SANDBOX_IMAGE = process.env.LOOPAT_SANDBOX_IMAGE || `loopat-sandbox-${WORKSPACE}:latest`
+// Image tag is content-addressed (no workspace prefix) so the same image is
+// reused across workspaces/LOOPAT_HOMEs instead of rebuilt per workspace. The
+// trade-off (deliberate): deleting a workspace no longer prunes its images —
+// we'd rather leave a residual image than rebuild on every fresh workspace.
+// Containers + their LABEL_WORKSPACE stay workspace-scoped (runtime isolation).
+export const SANDBOX_IMAGE = process.env.LOOPAT_SANDBOX_IMAGE || `loopat-sandbox:latest`
 // Prebuilt multi-arch base image published to GHCR by CI, tagged by the
 // Containerfile content hash. ensureSandboxImage pulls this instead of building
 // locally — a pull is faster and far more reliable than apt-installing ~150
@@ -615,7 +626,7 @@ export async function ensureSandboxImage(opts?: { onProgress?: (msg: string) => 
 
     // Hash the Containerfile so the base image auto-rebuilds when it changes.
     const hash = await baseContainerfileHash()
-    const hashTag = `loopat-sandbox-${WORKSPACE}-${hash}:latest`
+    const hashTag = `loopat-sandbox-${hash}:latest`
 
     const present = await runPodman(["image", "exists", hashTag], { allowFail: true })
     if (present.code === 0) {
@@ -737,7 +748,7 @@ export async function ensureLoopImage(loopId: string, opts?: { onProgress?: (msg
   // after the nested-podman base change shipped).
   const baseHash = await baseContainerfileHash()
   const hash = createHash("sha256").update(`base:${baseHash}\n`).update(content).digest("hex").slice(0, 16)
-  const tag = `loopat-sandbox-${WORKSPACE}-${hash}:latest`
+  const tag = `loopat-sandbox-${hash}:latest`
 
   const existing = _loopImageInFlight.get(tag)
   if (existing) return existing
