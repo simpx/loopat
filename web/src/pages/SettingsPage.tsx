@@ -30,6 +30,7 @@ import {
   type ApiTokenEntry,
 } from "../api"
 import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel"
+import { A2ASection } from "../components/settings/A2ASection"
 import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel, GitProviderPanel } from "../components/dialog/AdminDialog"
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
@@ -1244,6 +1245,7 @@ function ApiTokensSection() {
         </p>
       </div>
 
+      <A2ASection />
     </div>
   )
 }
