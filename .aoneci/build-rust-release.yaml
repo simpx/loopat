@@ -1,0 +1,90 @@
+name: Build Rust release binaries
+
+# Build loopat-serve and loopat-port-proxy, upload to OSS.
+# Binaries are downloaded by scripts/install-rust-binaries.mjs at npm postinstall time.
+#
+# Setup (one-time, via a1 CLI):
+#   a1 ci variable create LOOPAT_OSS_BUCKET       -v "<bucket-name>"
+#   a1 ci variable create LOOPAT_OSS_ENDPOINT     -v "https://oss-cn-beijing.aliyuncs.com"
+#   a1 ci variable create LOOPAT_OSS_PUBLIC_URL   -v "https://<bucket>.oss-cn-beijing.aliyuncs.com"
+#   printf '%s' "<ak>" | a1 ci secret create LOOPAT_OSS_AK --value-stdin
+#   printf '%s' "<sk>" | a1 ci secret create LOOPAT_OSS_SK --value-stdin
+
+triggers:
+  push:
+    branches:
+      - main
+    paths:
+      - server/src/serve-rs/**
+      - server/src/port-proxy-rs/**
+
+params:
+  force:
+    type: boolean
+    default: false
+    description: "强制重新构建并上传，即使源码未变"
+
+strategy:
+  fast-fail: "true"
+  concurrency:
+    group: build-rust-release
+    parallelism: 1
+    cancel-in-progress: "true"
+
+jobs:
+  build:
+    name: Build and upload Rust binaries
+    runs-on: [ aone-hosted, linux, amd64 ]
+    timeout: 20m
+    steps:
+      - name: Checkout
+        uses: checkout
+        with:
+          fetch-depth: 1
+
+      - name: Setup Rust
+        uses: setup-rust-env
+        inputs:
+          toolchain: stable
+          targets: "x86_64-unknown-linux-gnu"
+
+      - name: Build loopat-serve
+        run: |
+          cd server/src/serve-rs
+          cargo build --release
+          ls -lh target/release/loopat-serve
+          file target/release/loopat-serve
+
+      - name: Build loopat-port-proxy
+        run: |
+          cd server/src/port-proxy-rs
+          cargo build --release
+          ls -lh target/release/loopat-port-proxy
+          file target/release/loopat-port-proxy
+
+      - name: Prepare release directory
+        run: |
+          VERSION=$(node -e "console.log(require('./package.json').version)")
+          echo "VERSION=${VERSION}"
+          mkdir -p _release/v${VERSION}/linux-x64
+          cp server/src/serve-rs/target/release/loopat-serve _release/v${VERSION}/linux-x64/
+          cp server/src/port-proxy-rs/target/release/loopat-port-proxy _release/v${VERSION}/linux-x64/
+          # Also upload to "latest" for dev/testing convenience
+          mkdir -p _release/latest/linux-x64
+          cp server/src/serve-rs/target/release/loopat-serve _release/latest/linux-x64/
+          cp server/src/port-proxy-rs/target/release/loopat-port-proxy _release/latest/linux-x64/
+          echo "Prepared release artifacts for v${VERSION}"
+          ls -lhR _release/
+
+      - name: Upload to OSS
+        uses: upload-oss
+        inputs:
+          path: "_release/**"
+          storage-path: "loopat/releases/"
+          oss-bucket: "${{vars.LOOPAT_OSS_BUCKET}}"
+          oss-endpoint: "${{vars.LOOPAT_OSS_ENDPOINT}}"
+          access-key-id: "${{secrets.LOOPAT_OSS_AK}}"
+          access-key-secret: "${{secrets.LOOPAT_OSS_SK}}"
+          public-read: "true"
+          retention-days: 90
+          enable-summary: "true"

@@ -1,5 +1,5 @@
 {
-  "name": "loopat",
+  "name": "@ali/loopat",
   "version": "0.1.49",
   "description": "Self-hosted AI workspace built around context management — works solo, scales to teams",
   "license": "Apache-2.0",
@@ -8,6 +8,9 @@
     "type": "git",
     "url": "git+https://github.com/simpx/loopat.git"
   },
+  "publishConfig": {
+    "registry": "https://registry.anpm.alibaba-inc.com"
+  },
   "type": "module",
   "bin": {
     "loopat": "bin/loopat.mjs"
@@ -15,6 +18,7 @@
   "files": [
     "bin/",
     "scripts/install-sandbox-claude.mjs",
+    "scripts/install-rust-binaries.mjs",
     "server/src/",
     "!server/src/serve-rs",
     "!server/src/port-proxy-rs",
@@ -35,7 +39,7 @@
     "build": "bun install && (cd web && bun run build)",
     "build:web": "cd web && bunx tsc -b && bunx vite build",
     "prepublishOnly": "bun install && bun run build:web",
-    "postinstall": "node scripts/install-sandbox-claude.mjs",
+    "postinstall": "node scripts/install-sandbox-claude.mjs && node scripts/install-rust-binaries.mjs",
     "test:e2e": "playwright test",
     "test:e2e:ui": "playwright test --ui",
     "dogfood": "playwright test --config dogfood/playwright.config.ts",

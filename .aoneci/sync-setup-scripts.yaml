@@ -1,0 +1,47 @@
+name: Sync setup scripts to OSS
+
+# Upload setup scripts to OSS so users can `curl | bash` the latest version.
+# Uses the same OSS bucket/credentials as build-rust-release.yaml.
+
+triggers:
+  push:
+    branches:
+      - main
+    paths:
+      - scripts/setup.sh
+      - scripts/setup-deps.sh
+      - scripts/setup-extensions.sh
+
+strategy:
+  fast-fail: "true"
+  concurrency:
+    group: sync-setup-scripts
+    parallelism: 1
+    cancel-in-progress: "true"
+
+jobs:
+  upload:
+    name: Upload setup scripts to OSS
+    runs-on: [ aone-hosted, linux, amd64 ]
+    timeout: 5m
+    steps:
+      - name: Checkout
+        uses: checkout
+        with:
+          fetch-depth: 1
+
+      - name: Upload scripts
+        uses: upload-oss
+        inputs:
+          path: |
+            scripts/setup.sh
+            scripts/setup-deps.sh
+            scripts/setup-extensions.sh
+          storage-path: "loopat/"
+          oss-bucket: "${{vars.LOOPAT_OSS_BUCKET}}"
+          oss-endpoint: "${{vars.LOOPAT_OSS_ENDPOINT}}"
+          access-key-id: "${{secrets.LOOPAT_OSS_AK}}"
+          access-key-secret: "${{secrets.LOOPAT_OSS_SK}}"
+          public-read: "true"
+          retention-days: 90
+          enable-summary: "true"
