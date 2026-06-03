@@ -2,7 +2,7 @@ import {
   MessagePrimitive,
   useAuiState,
 } from "@assistant-ui/react";
-import { BrainIcon, ChevronDownIcon, WrenchIcon } from "lucide-react";
+import { BrainIcon, ChevronDownIcon, RotateCcwIcon, WrenchIcon } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { motion } from "motion/react";
 import { MarkdownBlock, MarkdownFromText } from "./MarkdownBlock";
@@ -376,7 +376,7 @@ export default function AssistantMessage() {
   // hook-order invariant holds across renders (content shape changes during
   // streaming / clear-boundary insertion).
   const messageId = useAuiState((s) => s.message.id);
-  const { toolProgressMap, taskMap, thinkingOpen, setThinkingOpen } = useLoopRuntimeExtra();
+  const { toolProgressMap, taskMap, thinkingOpen, setThinkingOpen, retryLastUser } = useLoopRuntimeExtra();
   const messageParts = useAuiState((s) => s.message.content);
   const textContent = useAuiState((s) => {
     const parts = s.message.content;
@@ -387,6 +387,8 @@ export default function AssistantMessage() {
       .join("");
   });
   const isRunning = useAuiState((s) => s.message.status?.type === "running");
+  const isLast = useAuiState((s) => s.message.isLast);
+  const showRetry = !isRunning && isLast;
 
   const contentRef = useRef<HTMLDivElement | null>(null);
   const getMarkdown = useCallback(() => textContent, [textContent]);
@@ -579,6 +581,17 @@ export default function AssistantMessage() {
             getMarkdown={getMarkdown}
             className="aui-msg-copy"
           />
+        )}
+        {showRetry && (
+          <button
+            type="button"
+            onClick={retryLastUser}
+            data-copy-ignore=""
+            aria-label="Retry"
+            className="inline-flex h-5 w-5 items-center justify-center rounded text-gray-400 transition-all hover:bg-gray-100 hover:text-gray-600 select-none opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
+          >
+            <RotateCcwIcon className="h-3 w-3" />
+          </button>
         )}
       </div>
     </MessagePrimitive.Root>
