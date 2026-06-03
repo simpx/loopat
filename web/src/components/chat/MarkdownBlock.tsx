@@ -22,6 +22,7 @@ import rehypeScalableSvg from "@/lib/rehypeScalableSvg";
 import { visit, SKIP } from "unist-util-visit";
 import type { Root } from "hast";
 import { sanitizeSvg, isSvgContent } from "@/lib/sanitizeSvg";
+import { processLatexBrackets } from "@/lib/processLatexBrackets";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { CheckIcon, CopyIcon, Download } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -556,7 +557,8 @@ const xmlLanguageComponents = {
 /* ─── Render markdown from a text prop (for smooth streaming) ─── */
 
 export const MarkdownFromText = memo(({ text }: { text: string }) => {
-  const rehypePlugins = useMemo(() => getRehypePlugins(text), [text]);
+  const processed = useMemo(() => processLatexBrackets(text), [text]);
+  const rehypePlugins = useMemo(() => getRehypePlugins(processed), [processed]);
   return (
     <div className="aui-md">
       <ReactMarkdown
@@ -565,7 +567,7 @@ export const MarkdownFromText = memo(({ text }: { text: string }) => {
         disallowedElements={disallowedElements}
         components={plainComponents}
       >
-        {text}
+        {processed}
       </ReactMarkdown>
     </div>
   );
@@ -594,6 +596,7 @@ const MarkdownTextImpl = () => {
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
         disallowedElements={disallowedElements}
+        preprocess={processLatexBrackets}
         className="aui-md"
         components={defaultComponents}
         componentsByLanguage={componentsByLanguage}
