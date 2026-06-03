@@ -2,7 +2,7 @@
 # loopat internal setup — one-liner entry point.
 #
 # Usage (from OSS):
-#   curl -fsSL https://sail-fe-static.oss-cn-beijing.aliyuncs.com/loopat/setup.sh | bash
+#   curl -fsSL https://loopat-resources.oss-cn-hangzhou.aliyuncs.com/loopat/setup.sh | bash
 #
 # Usage (from repo checkout):
 #   bash scripts/setup.sh
@@ -14,7 +14,7 @@
 set -euo pipefail
 
 LOOPAT_SETUP_VERSION="0.1.0"
-SCRIPT_BASE_URL="${LOOPAT_SCRIPT_BASE_URL:-https://sail-fe-static.oss-cn-beijing.aliyuncs.com/loopat}"
+SCRIPT_BASE_URL="${LOOPAT_SCRIPT_BASE_URL:-https://loopat-resources.oss-cn-hangzhou.aliyuncs.com/loopat}"
 
 # ─── Resolve script sources ────────────────────────────────────────────────
 

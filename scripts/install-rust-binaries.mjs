@@ -31,7 +31,7 @@ try {
   version = require(join(pkgRoot, "package.json")).version
 } catch {}
 
-const DEFAULT_BASE_URL = "https://sail-fe-static.oss-cn-beijing.aliyuncs.com/loopat/releases"
+const DEFAULT_BASE_URL = "https://loopat-resources.oss-cn-hangzhou.aliyuncs.com/loopat/releases"
 const baseUrl = process.env.LOOPAT_NATIVE_BINARY_URL || DEFAULT_BASE_URL
 
 // Only download for linux — the binaries run inside podman containers which are always linux.
