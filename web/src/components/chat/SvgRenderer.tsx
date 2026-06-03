@@ -36,7 +36,12 @@ export default function SvgRenderer(
   props: React.SVGProps<SVGSVGElement>,
 ) {
   const { children, ...rest } = props;
+  const needsMeasurement =
+    (props as Record<string, unknown>)["data-needs-measurement"] === "true";
   const containerRef = useRef<HTMLDivElement>(null);
+  // Flipped once a flagged SVG has been measured & DOM-mutated; from then on
+  // we stop spreading the original width/height so React can't revert it.
+  const isMeasuredRef = useRef(false);
   const [previewUrl, setPreviewUrl] = useState<string | null>(null);
   const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
 
@@ -45,11 +50,14 @@ export default function SvgRenderer(
     if (containerRef.current) {
       // Wait a frame so the browser has laid out the SVGs.
       const raf = requestAnimationFrame(() => {
-        if (containerRef.current) makeSvgSizeAdaptive(containerRef.current);
+        if (containerRef.current) {
+          makeSvgSizeAdaptive(containerRef.current);
+          if (needsMeasurement) isMeasuredRef.current = true;
+        }
       });
       return () => cancelAnimationFrame(raf);
     }
-  }, [children]);
+  }, [children, needsMeasurement]);
 
   const handleContextMenu = useCallback(
     (e: React.MouseEvent) => {
@@ -77,6 +85,15 @@ export default function SvgRenderer(
     return () => window.removeEventListener("click", close);
   }, [menuPos, previewUrl]);
 
+  // Once measured, omit width/height from the spread so React does not
+  // re-apply the original dimensions and undo makeSvgSizeAdaptive's mutations
+  // on subsequent re-renders (e.g. while other message parts stream).
+  const finalProps = { ...rest };
+  if (isMeasuredRef.current) {
+    delete finalProps.width;
+    delete finalProps.height;
+  }
+
   return (
     <>
       <div
@@ -84,7 +101,7 @@ export default function SvgRenderer(
         onContextMenu={handleContextMenu}
         className="[&_svg]:max-w-full"
       >
-        <svg {...rest}>{children}</svg>
+        <svg {...finalProps}>{children}</svg>
       </div>
 
       {menuPos && previewUrl && (
