@@ -36,7 +36,7 @@ jobs:
   publish:
     name: Bump version & publish
     runs-on: [ aone-hosted, linux, amd64 ]
-    image: mirrors-ssl.aliyuncs.com/oven/bun:1-alpine
+    image: mirrors-ssl.aliyuncs.com/oven/bun:1
     timeout: 15m
     envs:
       ANPM_REGISTRY: "${{vars.ANPM_REGISTRY ?: 'https://registry.anpm.alibaba-inc.com'}}"
@@ -60,13 +60,15 @@ jobs:
             exit 0
           fi
 
-          # ── Verify toolchain (bun:1-alpine includes bun + node + npm)
+          # ── Verify toolchain (bun:1 debian includes bun + node + npm)
           bun --version
           node --version
           npm --version
 
           # ── Alpine needs git for version bump commit
           apk add --no-cache git
+          # ── Ensure git is available for version bump commit
+          git --version || (apt-get update -qq && apt-get install -y -qq git)
 
           # ── Configure npm auth for anpm
           echo "//${ANPM_REGISTRY#https://}:_authToken=${ANPM_TOKEN}" > ~/.npmrc
