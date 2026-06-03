@@ -238,11 +238,15 @@ export function convertMessage(raw: RawMsg) {
       // Don't mark as complete until input JSON has actually arrived —
       // content_block_start fires with input={} before input_json_deltas.
       const hasArgs = Object.keys(args).length > 0
+      // Pass raw partial JSON through so ToolRenderer can use parsePartialJson
+      // to show a streaming preview before the full JSON is parseable.
+      const partialJson: string | undefined = b._partial_json || undefined
       parts.push({
         type: "tool-call",
         toolCallId: b.id,
         toolName: b.name,
         args,
+        _partialJson: partialJson,
         result: r ? r.content : undefined,
         isError: r ? r.isError : undefined,
         status: r
