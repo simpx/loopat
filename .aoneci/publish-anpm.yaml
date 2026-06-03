@@ -36,6 +36,7 @@ jobs:
   publish:
     name: Bump version & publish
     runs-on: [ aone-hosted, linux, amd64 ]
+    image: mirrors-ssl.aliyuncs.com/oven/bun:1-alpine
     timeout: 15m
     envs:
       ANPM_REGISTRY: "${{vars.ANPM_REGISTRY ?: 'https://registry.anpm.alibaba-inc.com'}}"
@@ -59,28 +60,15 @@ jobs:
             exit 0
           fi
 
-          # ── Setup Node.js
-          if command -v node &>/dev/null && [[ "$(node --version | sed 's/v//' | cut -d. -f1)" -ge 22 ]]; then
-            echo "Node.js $(node --version) available"
-          else
-            echo "Installing Node.js 22..."
-            curl -fsSL https://cdn.npmmirror.com/binaries/node/v22.16.0/node-v22.16.0-linux-x64.tar.xz \
-              | tar -xJ -C /usr/local --strip-components=1
-          fi
+          # ── Verify toolchain (bun:1-alpine includes bun + node + npm)
+          bun --version
           node --version
           npm --version
 
-          # ── Setup Bun
-          if command -v bun &>/dev/null; then
-            echo "Bun $(bun --version) available"
-          else
-            echo "Installing Bun..."
-            curl -fsSL https://bun.sh/install | bash
-          fi
-          export PATH="$HOME/.bun/bin:$PATH"
-          bun --version
+          # ── Alpine needs git for version bump commit
+          apk add --no-cache git
 
-          # ── Configure npm auth
+          # ── Configure npm auth for anpm
           echo "//${ANPM_REGISTRY#https://}:_authToken=${ANPM_TOKEN}" > ~/.npmrc
           echo "registry=${ANPM_REGISTRY}" >> ~/.npmrc
           npm whoami --registry="${ANPM_REGISTRY}" || {
@@ -94,7 +82,7 @@ jobs:
           NEW_VERSION=$(npm version patch --no-git-tag-version)
           echo "Bumped to ${NEW_VERSION}"
 
-          # ── Install dependencies & build
+          # ── Install dependencies & build web
           bun install
           bun run build:web
 
