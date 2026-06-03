@@ -2,6 +2,8 @@
 
 import "@assistant-ui/react-markdown/styles/dot.css";
 import "katex/dist/katex.min.css";
+import "katex/dist/contrib/mhchem.mjs";
+import "katex/dist/contrib/copy-tex.mjs";
 import "remark-github-blockquote-alert/alert.css";
 
 import {
