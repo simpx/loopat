@@ -207,7 +207,7 @@ function ThinkingBlock({
     <Collapsible
       open={isOpen}
       onOpenChange={setThinkingOpen}
-      className="group/think my-1 overflow-hidden rounded-md border border-gray-100 bg-gray-50/50"
+      className="group/think my-1 w-full overflow-hidden rounded-md border border-gray-100 bg-gray-50/50"
     >
       <CollapsibleTrigger
         data-copy-ignore=""
@@ -306,11 +306,28 @@ function ToolCallGroup({ count, hasRunning, isRunning, runningToolName, children
     }
   }, [effectiveOpen, runningToolName]);
 
+  // Done + collapsed → compact inline pill so consecutive thinking/tool pills
+  // flow on one row inside group-pillRow. Matches ThinkingBlock's pill shape.
+  if (!isRunning && !hasRunning && !effectiveOpen) {
+    return (
+      <button
+        type="button"
+        data-copy-ignore=""
+        onClick={() => setOpen(true)}
+        className="my-0.5 inline-flex items-center gap-1 rounded-full border border-gray-100 bg-gray-50/50 px-2 py-0.5 text-[11px] text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-500 select-none"
+      >
+        <WrenchIcon className="h-2.5 w-2.5 shrink-0" />
+        <span>Used {count} tool{count !== 1 ? "s" : ""}</span>
+        <ChevronDownIcon className="h-2.5 w-2.5 shrink-0" />
+      </button>
+    );
+  }
+
   return (
     <Collapsible
       open={effectiveOpen}
       onOpenChange={setOpen}
-      className="my-1 overflow-hidden rounded-md border border-gray-100 bg-gray-50/50"
+      className="my-1 w-full overflow-hidden rounded-md border border-gray-100 bg-gray-50/50"
     >
       <CollapsibleTrigger
         data-copy-ignore=""
@@ -398,16 +415,25 @@ export default function AssistantMessage() {
     <MessagePrimitive.GroupedParts
       groupBy={(part) => {
         if (part.type === "reasoning")
-          return ["group-chainOfThought", "group-reasoning"];
+          return ["group-pillRow", "group-chainOfThought", "group-reasoning"];
         if (part.type === "tool-call")
-          return ["group-toolCalls"];
+          return ["group-pillRow", "group-toolCalls"];
         return null;
       }}
     >
       {({ part, children }) => {
         switch (part.type) {
+          case "group-pillRow":
+            // Lay out adjacent reasoning + tool-call pills on one row; an
+            // expanded child takes basis 100% via w-full so it drops to its
+            // own line and the rest wrap below it.
+            return (
+              <div className="my-0.5 flex flex-wrap items-center gap-1">
+                {children}
+              </div>
+            );
           case "group-chainOfThought":
-            return <div data-slot="chain-of-thought">{children}</div>;
+            return <div data-slot="chain-of-thought" className="contents">{children}</div>;
           case "group-reasoning": {
             const running = part.status.type === "running";
             const indices: number[] = (part as any).indices ?? [];
