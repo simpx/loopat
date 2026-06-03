@@ -8,14 +8,20 @@ import {
   MarkdownTextPrimitive,
   unstable_memoizeMarkdownComponents as memoizeMarkdownComponents,
   useIsMarkdownCodeBlock,
+  type SyntaxHighlighterProps,
 } from "@assistant-ui/react-markdown";
+import { useMessagePartText } from "@assistant-ui/react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkCjkFriendly from "remark-cjk-friendly";
 import remarkAlert from "remark-github-blockquote-alert";
 import rehypeKatex from "rehype-katex";
+import rehypeRaw from "rehype-raw";
 import rehypeScalableSvg from "@/lib/rehypeScalableSvg";
+import { visit, SKIP } from "unist-util-visit";
+import type { Root } from "hast";
+import { sanitizeSvg, isSvgContent } from "@/lib/sanitizeSvg";
 import { memo, useCallback, useMemo, useRef, useState } from "react";
 import { CheckIcon, CopyIcon, Download } from "lucide-react";
 import { cn } from "@/lib/utils";
@@ -42,10 +48,68 @@ const remarkPlugins: import("unified").PluggableList = [
   [remarkAlert, { tagName: "blockquote" }],
 ];
 
-const rehypePlugins: import("unified").PluggableList = [
+/* ─── Raw-HTML gating ───
+ *
+ * rehype-raw is only added to the chain when the message actually contains
+ * one of the raw HTML tags we support (svg, details, tables, …).  Pure-text
+ * messages skip it entirely — avoiding the parse cost and XSS surface for the
+ * common case.  Mirrors cherry-studio's `ALLOWED_ELEMENTS.test()` gate.
+ */
+const RAW_HTML_TAG_RE =
+  /<(svg|details|summary|sup|sub|br|abbr|table|thead|tbody|tr|th|td)\b/i;
+
+/** Elements that can execute or embed arbitrary content — stripped from raw HTML. */
+const DANGEROUS_TAGS = new Set([
+  "script",
+  "iframe",
+  "object",
+  "embed",
+  "foreignobject",
+]);
+
+/**
+ * Sanitize the HAST produced by rehype-raw: drop dangerous elements and any
+ * inline event-handler (on*) attributes.  Only relevant when rehype-raw runs.
+ */
+function rehypeSanitizeRawHtml() {
+  return (tree: Root) => {
+    visit(tree, "element", (node, index, parent) => {
+      if (
+        DANGEROUS_TAGS.has(node.tagName.toLowerCase()) &&
+        parent &&
+        typeof index === "number"
+      ) {
+        parent.children.splice(index, 1);
+        return [SKIP, index];
+      }
+      const props = node.properties;
+      if (props) {
+        for (const key of Object.keys(props)) {
+          if (key.toLowerCase().startsWith("on")) delete props[key];
+        }
+      }
+    });
+  };
+}
+
+const baseRehypePlugins: import("unified").PluggableList = [
   rehypeKatex,
   rehypeScalableSvg,
 ];
+
+const rawRehypePlugins: import("unified").PluggableList = [
+  rehypeRaw,
+  rehypeSanitizeRawHtml,
+  rehypeKatex,
+  rehypeScalableSvg,
+];
+
+function getRehypePlugins(text: string): import("unified").PluggableList {
+  return RAW_HTML_TAG_RE.test(text) ? rawRehypePlugins : baseRehypePlugins;
+}
+
+/** Raw HTML elements never allowed through, even when rehype-raw is active. */
+const disallowedElements = ["iframe", "script"];
 
 /* ─── Code header with language label, wrap toggle, and copy button ─── */
 
@@ -453,23 +517,65 @@ const plainComponents: Record<string, React.ComponentType<any>> = {
   ),
 };
 
+/* ─── Fenced SVG block (```svg, or ```xml whose content is an <svg>) ─── */
+
+function SvgCodeBlock({ code }: { code: string }) {
+  const html = useMemo(() => sanitizeSvg(code), [code]);
+  if (!html) return null;
+  return (
+    <div
+      className="my-2 flex justify-center overflow-x-auto rounded-lg border border-gray-200 p-3 dark:border-gray-700 [&_svg]:h-auto [&_svg]:max-w-full"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+}
+
+/** ```svg → always render as an SVG image (no code header). */
+const svgLanguageComponents = {
+  SyntaxHighlighter: ({ code }: SyntaxHighlighterProps) => (
+    <SvgCodeBlock code={code} />
+  ),
+  CodeHeader: () => null,
+};
+
+/**
+ * ```xml → render as an SVG image when the content is an <svg> document,
+ * otherwise fall through to the normal syntax-highlighted code block.
+ */
+const xmlLanguageComponents = {
+  SyntaxHighlighter: (props: SyntaxHighlighterProps) =>
+    isSvgContent(props.code) ? (
+      <SvgCodeBlock code={props.code} />
+    ) : (
+      <EnhancedSyntaxHighlighter {...props} />
+    ),
+  CodeHeader: ({ language, code }: { language?: string; code: string }) =>
+    isSvgContent(code) ? null : <CodeHeader language={language} code={code} />,
+};
+
 /* ─── Render markdown from a text prop (for smooth streaming) ─── */
 
-export const MarkdownFromText = memo(({ text }: { text: string }) => (
-  <div className="aui-md">
-    <ReactMarkdown
-      remarkPlugins={remarkPlugins}
-      rehypePlugins={rehypePlugins}
-      components={plainComponents}
-    >
-      {text}
-    </ReactMarkdown>
-  </div>
-));
+export const MarkdownFromText = memo(({ text }: { text: string }) => {
+  const rehypePlugins = useMemo(() => getRehypePlugins(text), [text]);
+  return (
+    <div className="aui-md">
+      <ReactMarkdown
+        remarkPlugins={remarkPlugins}
+        rehypePlugins={rehypePlugins}
+        disallowedElements={disallowedElements}
+        components={plainComponents}
+      >
+        {text}
+      </ReactMarkdown>
+    </div>
+  );
+});
 
 /* ─── Main MarkdownBlock (reads text from assistant-ui context) ─── */
 
 const MarkdownTextImpl = () => {
+  const { text } = useMessagePartText();
+  const rehypePlugins = useMemo(() => getRehypePlugins(text), [text]);
   const componentsByLanguage = useMemo(
     () => ({
       mermaid: mermaidLanguageComponents,
@@ -477,6 +583,8 @@ const MarkdownTextImpl = () => {
       dot: graphvizLanguageComponents,
       graphviz: graphvizLanguageComponents,
       html: { SyntaxHighlighter: HtmlSyntaxHighlighter },
+      svg: svgLanguageComponents,
+      xml: xmlLanguageComponents,
     }),
     [],
   );
@@ -485,6 +593,7 @@ const MarkdownTextImpl = () => {
       <MarkdownTextPrimitive
         remarkPlugins={remarkPlugins}
         rehypePlugins={rehypePlugins}
+        disallowedElements={disallowedElements}
         className="aui-md"
         components={defaultComponents}
         componentsByLanguage={componentsByLanguage}
