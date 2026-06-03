@@ -1215,19 +1215,6 @@ class LoopSession {
 
   async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[]) {
     updateLoopStatus(this.id, `User: ${text.slice(0, 50)}${text.length > 50 ? "..." : ""}`)
-    // If a turn is in flight with backgroundable foreground work (Bash
-    // commands or subagents), background it so the user's message can be
-    // processed instead of sitting in the queue. backgroundTasks() returns
-    // false when there's nothing to background (e.g. main agent is mid Read
-    // tool), in which case we fall through to the existing queue path
-    // unchanged. consume() will set this.generating = false when the SDK
-    // emits the result event, draining the queue via processNextInQueue.
-    if (this.generating && this.q) {
-      await this.q.backgroundTasks().catch((e: any) => {
-        console.warn(`[sdk:${this.id.slice(0, 8)}] backgroundTasks failed: ${e?.message ?? e}`)
-        return false
-      })
-    }
     if (this.generating || this.messageQueue.length > 0 || this.queueProcessing) {
       this.messageQueue.push({ text, permissionMode, images })
       this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
