@@ -224,6 +224,26 @@ Accept: text/event-stream
 
 连接建立时，如果当前有 turn 正在跑，server 先发 `event: snapshot` 给出当前状态（含已累积的 assistant 文本和待应答的 choice），然后继续推 live 事件。关掉这个流**不影响** turn。
 
+### 读历史消息
+
+```
+GET /api/v1/loops/{id}/messages
+```
+
+返回 loop 已持久化的 SDK 消息列表（assistant / user / result / error markers）。SDK 在 turn 结束时会把流式 delta 合并成单条 `assistant` 消息，含完整文本和 tool_use blocks。**不包含** ephemeral 的 `stream_event` / `tool_progress` —— 要细粒度 delta 走 `GET /events`。
+
+响应：
+
+```jsonc
+{
+  "messages": [ /* SDK 原始消息数组，pass-through */ ],
+  "current_turn_id": "turn_xxx" | null,  // in-memory，重启后为 null
+  "busy": true | false                    // 等价于 session.isBusy()
+}
+```
+
+用途是 SSE 客户端的**断流后恢复**：当 `POST /messages` 或 `GET /events` 在 turn 完成之后才重连时，`GET /events` 的 `snapshot.assistant_text_so_far` 会因 `result` 事件触发 reset 而返回空字符串。这个端点提供 turn 结束后的稳定回读路径，并完全绕开 idempotency 重放路径上的状态。
+
 ### 回答 choice
 
 ```
@@ -426,6 +446,7 @@ POST /api/v1/loops/{id}/interrupt
 | `DELETE /api/v1/loops/{id}` | ✅ | `api-v1.ts` | ✅ | — | web 用 legacy PATCH (archived=true) |
 | `POST /api/v1/loops/{id}/messages` | ✅ | `api-v1.ts` | ⚠️ SSE 路径跳过 (无 provider) | enqueueMessage / onNew | `files` 字段 v1 不接受，有附件仍走 ws.send |
 | `GET  /api/v1/loops/{id}/events` | ✅ | `api-v1.ts` | ⚠️ SSE 路径跳过 | useLoopRuntime SSE 监听 | snapshot 只含当前 turn，不重放历史 |
+| `GET  /api/v1/loops/{id}/messages` | ✅ | `api-v1.ts` | ⚠️ 待补 | — | 断流后离线读历史；hot 走 in-memory session，cold 走磁盘文件 |
 | `POST /api/v1/loops/{id}/choices/{id}` | ✅ | `api-v1.ts` | ✅ | answerPermission, sendAnswers | |
 | `POST /api/v1/loops/{id}/interrupt` | ✅ | `api-v1.ts` | ✅ | onCancel | |
 | `POST/GET/DELETE /api/v1/me/tokens` | ✅ | `api-v1.ts` + `api-tokens.ts` | ✅ | SettingsPage | cookie-only 已强制 |
