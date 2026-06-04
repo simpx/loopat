@@ -1574,6 +1574,32 @@ export function getSession(id: string): LoopSession {
   return s
 }
 
+/** Return the in-memory session if one exists; never create. Used by read-only
+ *  paths (e.g. GET /loops/:id/messages) that must not allocate a session for
+ *  a cold loop — `getSession` would create one and the new instance would
+ *  leak (idle cleanup is only scheduled on attach/detach + consume-finally,
+ *  neither of which read-only requests trigger). */
+export function peekSession(id: string): LoopSession | undefined {
+  return sessions.get(id)
+}
+
+/** Read persisted history straight off disk, with no LoopSession side effects.
+ *  Use for read-only access when there is no live session. May lag the
+ *  in-memory copy by one message since `persist` is fire-and-forget. */
+export async function readHistoryFromDisk(id: string): Promise<SDKMessage[]> {
+  try {
+    const raw = await readFile(loopHistoryPath(id), "utf8")
+    const out: SDKMessage[] = []
+    for (const line of raw.split("\n")) {
+      if (!line) continue
+      try { out.push(JSON.parse(line) as SDKMessage) } catch {}
+    }
+    return out
+  } catch {
+    return []
+  }
+}
+
 /** Destroy a loop's session if one exists. No-op if there is no active session. */
 export function destroySession(id: string): boolean {
   const s = sessions.get(id)

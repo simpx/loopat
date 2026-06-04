@@ -23,7 +23,7 @@ import {
   userOnboarding,
   type LoopMeta,
 } from "./loops"
-import { getSession, type LoopSessionMessageListener } from "./session"
+import { getSession, peekSession, readHistoryFromDisk, type LoopSessionMessageListener } from "./session"
 
 // ── ID prefixing ─────────────────────────────────────────────────────────
 
@@ -464,12 +464,18 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
-    const sess = getSession(id)
-    const messages = await sess.getHistory()
+    // Cold-path read: don't allocate a LoopSession for a loop that doesn't
+    // already have one — read-only requests never trigger idle cleanup, so
+    // the new instance + its full in-memory history would leak. Hot-path
+    // (live session exists) reads in-memory to catch the un-flushed tail
+    // since `persist` is fire-and-forget. `loopRuntime.get(...)` instead of
+    // `rt(...)` for the same reason: avoid creating an empty entry.
+    const sess = peekSession(id)
+    const messages = sess ? await sess.getHistory() : await readHistoryFromDisk(id)
     return c.json({
       messages,
-      current_turn_id: rt(id).currentTurnId ?? null,
-      busy: sess.isBusy(),
+      current_turn_id: loopRuntime.get(id)?.currentTurnId ?? null,
+      busy: sess?.isBusy() ?? false,
     })
   })
 
