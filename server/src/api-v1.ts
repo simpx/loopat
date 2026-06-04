@@ -23,7 +23,7 @@ import {
   userOnboarding,
   type LoopMeta,
 } from "./loops"
-import { getSession, type LoopSessionMessageListener } from "./session"
+import { getSession, peekSession, readHistoryFromDisk, type LoopSessionMessageListener } from "./session"
 
 // ── ID prefixing ─────────────────────────────────────────────────────────
 
@@ -443,6 +443,40 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       await patchLoopMeta(id, { archived: true, archivedAt: new Date().toISOString() } as any)
     }
     return c.body(null, 204)
+  })
+
+  // ── Read message history ────────────────────────────────────────────
+  //
+  // Recovery path for SSE clients: when the streaming POST /messages or
+  // GET /events connection drops mid-turn, the in-memory snapshot exposed
+  // by GET /events only carries `assistant_text_so_far` and resets to ""
+  // on each `result` — so a client reconnecting *after* a turn ended sees
+  // empty text even though the SDK already produced the full assistant
+  // message. This endpoint returns the persisted SDK history (which the
+  // SDK consolidates into one `assistant` message per turn with full text
+  // + tool_use blocks), giving callers a stable post-turn read-back.
+  //
+  // Excludes stream_event / tool_progress (those are ephemeral and never
+  // persisted). For a live stream of fine-grained deltas, use GET /events.
+  v1.get("/loops/:id/messages", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    // Cold-path read: don't allocate a LoopSession for a loop that doesn't
+    // already have one — read-only requests never trigger idle cleanup, so
+    // the new instance + its full in-memory history would leak. Hot-path
+    // (live session exists) reads in-memory to catch the un-flushed tail
+    // since `persist` is fire-and-forget. `loopRuntime.get(...)` instead of
+    // `rt(...)` for the same reason: avoid creating an empty entry.
+    const sess = peekSession(id)
+    const messages = sess ? await sess.getHistory() : await readHistoryFromDisk(id)
+    return c.json({
+      messages,
+      current_turn_id: loopRuntime.get(id)?.currentTurnId ?? null,
+      busy: sess?.isBusy() ?? false,
+    })
   })
 
   // ── Send message (SSE) ──────────────────────────────────────────────
