@@ -199,14 +199,25 @@ function statusUpdate(reqId: unknown, taskId: string, contextId: string, state: 
   return { jsonrpc: "2.0", id: reqId, result: { kind: "status-update", taskId, contextId, status, final } }
 }
 
+// First streaming event for SDK clients to establish the task.
+function taskEvent(reqId: unknown, taskId: string, contextId: string, state: "working" | "completed" | "failed") {
+  return { jsonrpc: "2.0", id: reqId, result: { kind: "task", id: taskId, contextId, status: { state }, history: [], artifacts: [] } }
+}
+
 async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
   return streamSSE(c, async (stream) => {
     const artifactId = `artifact_${randomBytes(8).toString("hex")}`
     const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
     const meow = parsed.source === "aone-ai"
+    let keepAlive: ReturnType<typeof setInterval> | undefined
     try {
       const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
-      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "working", false)) })
+      // First stream event = Task: SDK clients establish the task context from this.
+      await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, taskId, contextId, "working")) })
+      // Keepalive: periodic SSE comment so the connection / downstream proxies /
+      // the meow client don't idle-timeout while the sandbox cold-starts and no
+      // content has streamed yet.
+      keepAlive = setInterval(() => { void stream.write(": ka\n\n").catch(() => {}) }, 10000)
       let gotDelta = false
       let fallbackText: string | null = null
       let errMsg: string | undefined
@@ -244,6 +255,8 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     } catch (e: any) {
       const taskIdSafe = taskId
       await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskIdSafe, parsed.contextId ?? "", "failed", true, e?.message ?? String(e))) })
+    } finally {
+      if (keepAlive) clearInterval(keepAlive)
     }
   })
 }
