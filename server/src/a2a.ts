@@ -210,14 +210,24 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
     const meow = parsed.source === "aone-ai"
     let keepAlive: ReturnType<typeof setInterval> | undefined
+    let lastActivity = Date.now()
     try {
       const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
       // First stream event = Task: SDK clients establish the task context from this.
       await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, taskId, contextId, "working")) })
-      // Keepalive: periodic SSE comment so the connection / downstream proxies /
-      // the meow client don't idle-timeout while the sandbox cold-starts and no
-      // content has streamed yet.
-      keepAlive = setInterval(() => { void stream.write(": ka\n\n").catch(() => {}) }, 10000)
+      lastActivity = Date.now()
+      // Keepalive: while the sandbox cold-starts or the agent works through a
+      // long tool-use gap, emit a *real* A2A event (status-update: working,
+      // non-final) when idle. An SSE ": ka" comment is NOT enough — 研小喵's
+      // official Java a2a-sdk client (and some proxies) only reset their read /
+      // idle timeout on actual SSE events, not comment lines, so a comment-only
+      // keepalive let long turns get "Connection reset". Idle-gated so we add no
+      // noise mid-stream (only fires when no real event has flowed for ~8s).
+      keepAlive = setInterval(() => {
+        if (Date.now() - lastActivity < 8000) return
+        lastActivity = Date.now()
+        void stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "working", false)) }).catch(() => {})
+      }, 4000)
       let gotDelta = false
       let fallbackText: string | null = null
       let errMsg: string | undefined
@@ -241,6 +251,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") {
           await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, gotDelta, false, meow)) })
           gotDelta = true
+          lastActivity = Date.now()
         } else if (ev.event === "sdk_message") {
           const t = extractAssistantText(ev.data); if (t) fallbackText = t
           const e = resultError(ev.data); if (e) errMsg = e
