@@ -46,7 +46,7 @@ function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig) {
     preferredTransport: "JSONRPC",
     capabilities: { streaming: true, pushNotifications: false, stateTransitionHistory: false },
     defaultInputModes: ["text/plain", "application/json"],
-    defaultOutputModes: ["text/plain"],
+    defaultOutputModes: ["text/plain", "text/event-stream"],
     securitySchemes: {
       bearer: { type: "http", scheme: "bearer", description: "A loopat API token belonging to this user." },
     },
@@ -60,16 +60,17 @@ function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig) {
         tags: ["coding", "agent", "dev", "sandbox"],
         examples: ["Add a health-check endpoint to the repo and make the tests pass."],
         inputModes: ["text/plain", "application/json"],
-        outputModes: ["text/plain"],
+        outputModes: ["text/plain", "text/event-stream"],
       },
     ],
   }
 }
 
-type ParsedMsg = { text: string; contextId?: string; taskId?: string }
+type ParsedMsg = { text: string; contextId?: string; taskId?: string; source?: string }
 
 function parseMessage(params: any): ParsedMsg {
   const message = params?.message ?? {}
+  const meta = (message.metadata && typeof message.metadata === "object") ? message.metadata : {}
   let text = ""
   const parts = Array.isArray(message.parts) ? message.parts : []
   for (const p of parts) {
@@ -84,7 +85,9 @@ function parseMessage(params: any): ParsedMsg {
   return {
     text: text.trim(),
     contextId: typeof message.contextId === "string" && message.contextId ? message.contextId : undefined,
-    taskId: typeof message.taskId === "string" && message.taskId ? message.taskId : undefined,
+    taskId: (typeof meta.taskId === "string" && meta.taskId) ? meta.taskId
+      : (typeof message.taskId === "string" && message.taskId ? message.taskId : undefined),
+    source: typeof meta.source === "string" ? meta.source : undefined,
   }
 }
 
@@ -175,15 +178,15 @@ function resultError(d: any): string | null {
 }
 
 // ── Standard A2A streaming event builders ─────────────────────────────────
-function artifactUpdate(reqId: unknown, taskId: string, contextId: string, artifactId: string, text: string, append: boolean, lastChunk: boolean) {
-  return {
-    jsonrpc: "2.0", id: reqId,
-    result: {
-      kind: "artifact-update",
-      taskId, contextId, append, lastChunk,
-      artifact: { artifactId, name: "response", parts: [{ kind: "text", text }] },
-    },
-  }
+function artifactUpdate(reqId: unknown, taskId: string, contextId: string, artifactId: string, text: string, append: boolean, lastChunk: boolean, meow = false, index = 1, errorMsg?: string) {
+  const artifact: Record<string, unknown> = meow
+    ? {
+        artifactId, name: "response",
+        metadata: { success: !errorMsg, forward: true, type: "DEFAULT", taskId, index, append, lastChunk, ...(errorMsg ? { errorMsg } : {}) },
+        parts: [{ kind: "data", data: { message: text } }],
+      }
+    : { artifactId, name: "response", parts: [{ kind: "text", text }] }
+  return { jsonrpc: "2.0", id: reqId, result: { kind: "artifact-update", taskId, contextId, append, lastChunk, artifact } }
 }
 function statusUpdate(reqId: unknown, taskId: string, contextId: string, state: "working" | "completed" | "failed", final: boolean, errorText?: string) {
   const status: Record<string, unknown> = { state }
@@ -200,6 +203,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
   return streamSSE(c, async (stream) => {
     const artifactId = `artifact_${randomBytes(8).toString("hex")}`
     const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
+    const meow = parsed.source === "aone-ai"
     try {
       const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
       await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "working", false)) })
@@ -208,18 +212,23 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       let errMsg: string | undefined
       const finish = async () => {
         if (errMsg) {
-          await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "failed", true, errMsg)) })
+          if (meow) {
+            await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, errMsg, gotDelta, true, meow, 1, errMsg)) })
+            await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
+          } else {
+            await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "failed", true, errMsg)) })
+          }
           return
         }
         if (!gotDelta && fallbackText) {
-          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, fallbackText, false, false)) })
+          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, fallbackText, false, false, meow)) })
         }
-        await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, "", true, true)) })
+        await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, "", true, true, meow)) })
         await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
       }
       for await (const ev of loopbackTurn(loopId, parsed.text, taskId, callerAuth)) {
         if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") {
-          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, gotDelta, false)) })
+          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, gotDelta, false, meow)) })
           gotDelta = true
         } else if (ev.event === "sdk_message") {
           const t = extractAssistantText(ev.data); if (t) fallbackText = t
@@ -242,6 +251,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
 async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
   const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
+  const meow = parsed.source === "aone-ai"
   try {
     const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
     let full = ""
@@ -268,7 +278,9 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
         id: taskId,
         contextId,
         status: { state: success ? "completed" : "failed" },
-        artifacts: [{ artifactId, name: "response", parts: [{ kind: "text", text: full }] }],
+        artifacts: meow
+          ? [{ artifactId, name: "response", metadata: { success, forward: true, type: "DEFAULT", taskId, ...(errMsg ? { errorMsg: errMsg } : {}) }, parts: [{ kind: "data", data: { message: full } }] }]
+          : [{ artifactId, name: "response", parts: [{ kind: "text", text: full }] }],
       },
     })
   } catch (e: any) {
