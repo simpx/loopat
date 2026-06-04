@@ -179,17 +179,14 @@ function resultError(d: any): string | null {
 
 // ── Standard A2A streaming event builders ─────────────────────────────────
 function artifactUpdate(reqId: unknown, taskId: string, contextId: string, artifactId: string, text: string, append: boolean, lastChunk: boolean, meow = false, index = 1, errorMsg?: string) {
-  if (meow) {
-    // 研小喵 §4.4 dialect: result.artifact directly (no kind / no top-level fields);
-    // control fields live in artifact.metadata.
-    return { jsonrpc: "2.0", id: reqId, result: { artifact: {
-      artifactId, name: "response",
-      metadata: { success: !errorMsg, forward: true, type: "DEFAULT", taskId, index, append, lastChunk, ...(errorMsg ? { errorMsg } : {}) },
-      parts: [{ kind: "data", data: { message: text } }],
-    } } }
-  }
-  // standard A2A TaskArtifactUpdateEvent
-  return { jsonrpc: "2.0", id: reqId, result: { kind: "artifact-update", taskId, contextId, append, lastChunk, artifact: { artifactId, name: "response", parts: [{ kind: "text", text }] } } }
+  const artifact: Record<string, unknown> = meow
+    ? {
+        artifactId, name: "response",
+        metadata: { success: !errorMsg, forward: true, type: "DEFAULT", taskId, index, append, lastChunk, ...(errorMsg ? { errorMsg } : {}) },
+        parts: [{ kind: "data", data: { message: text } }],
+      }
+    : { artifactId, name: "response", parts: [{ kind: "text", text }] }
+  return { jsonrpc: "2.0", id: reqId, result: { kind: "artifact-update", taskId, contextId, append, lastChunk, artifact } }
 }
 function statusUpdate(reqId: unknown, taskId: string, contextId: string, state: "working" | "completed" | "failed", final: boolean, errorText?: string) {
   const status: Record<string, unknown> = { state }
@@ -207,12 +204,6 @@ function taskEvent(reqId: unknown, taskId: string, contextId: string, state: "wo
   return { jsonrpc: "2.0", id: reqId, result: { kind: "task", id: taskId, contextId, status: { state }, history: [], artifacts: [] } }
 }
 
-// Completion event. meow(研小喵 §4.4): bare result.status. standard: TaskStatusUpdateEvent final.
-function completedEvent(reqId: unknown, taskId: string, contextId: string, meow: boolean) {
-  if (meow) return { jsonrpc: "2.0", id: reqId, result: { status: { state: "completed" } } }
-  return { jsonrpc: "2.0", id: reqId, result: { kind: "status-update", taskId, contextId, status: { state: "completed" }, final: true } }
-}
-
 async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
   return streamSSE(c, async (stream) => {
     const artifactId = `artifact_${randomBytes(8).toString("hex")}`
@@ -221,9 +212,8 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     let keepAlive: ReturnType<typeof setInterval> | undefined
     try {
       const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
-      // First stream event = Task for standard SDK clients. meow(研小喵 §4.4) expects no
-      // leading Task — it reads artifact/status events directly, so skip it for meow.
-      if (!meow) await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, taskId, contextId, "working")) })
+      // First stream event = Task: SDK clients establish the task context from this.
+      await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, taskId, contextId, "working")) })
       // Keepalive: periodic SSE comment so the connection / downstream proxies /
       // the meow client don't idle-timeout while the sandbox cold-starts and no
       // content has streamed yet.
@@ -235,7 +225,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         if (errMsg) {
           if (meow) {
             await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, errMsg, gotDelta, true, meow, 1, errMsg)) })
-            await stream.writeSSE({ data: JSON.stringify(completedEvent(reqId, taskId, contextId, true)) })
+            await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
           } else {
             await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "failed", true, errMsg)) })
           }
@@ -245,7 +235,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, fallbackText, false, false, meow)) })
         }
         await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, "", true, true, meow)) })
-        await stream.writeSSE({ data: JSON.stringify(completedEvent(reqId, taskId, contextId, meow)) })
+        await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
       }
       for await (const ev of loopbackTurn(loopId, parsed.text, taskId, callerAuth)) {
         if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") {
