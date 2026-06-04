@@ -3734,6 +3734,12 @@ if (podmanProbe.ok) {
 const server = Bun.serve({
   port,
   hostname,
+  // Bun's default idleTimeout is 10s — it closes a connection with no socket
+  // activity for that long. A2A SSE streams go silent during cold-start sandbox
+  // spawn and long tool runs, so Bun would kill the stream before the idle-gated
+  // heartbeat (status-update: working) could keep it warm. Raise to Bun's max
+  // (255s) so the heartbeat — not Bun — governs liveness. See a2a.ts handleStream.
+  idleTimeout: 255,
   fetch: app.fetch,
   websocket,
 })
