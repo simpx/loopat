@@ -256,6 +256,39 @@ export const v1OpenApiSpec = {
       },
     },
     "/loops/{id}/messages": {
+      get: {
+        summary: "Read the loop's persisted SDK message history",
+        description: [
+          "Returns the full persisted SDK message list (assistant/user/result/error markers, including consolidated `assistant` messages with text and tool_use blocks).",
+          "Excludes ephemeral stream_event / tool_progress events — for fine-grained deltas use GET /events.",
+          "Intended as a recovery read-back after an SSE drop: the GET /events snapshot's `assistant_text_so_far` resets on each `result`, so a reconnect after the turn finished sees empty text. This endpoint exposes the post-turn consolidated assistant message instead.",
+        ].join(" "),
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": {
+            description: "Message history",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    messages: {
+                      type: "array",
+                      description: "SDK message objects in chronological order. Shape is the underlying Anthropic SDK message format — opaque to bot frameworks; treat as pass-through.",
+                      items: { type: "object" },
+                    },
+                    current_turn_id: { type: "string", nullable: true, description: "In-memory only — null after a server restart even if a turn is in progress." },
+                    busy: { type: "boolean", description: "True iff the session is currently generating or has a queued message." },
+                  },
+                  required: ["messages", "busy"],
+                },
+              },
+            },
+          },
+          "403": { description: "Not loop owner", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
       post: {
         summary: "Send a message and stream the turn (SSE)",
         description: [

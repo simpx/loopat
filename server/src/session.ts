@@ -1235,6 +1235,28 @@ class LoopSession {
     }
   }
 
+  /**
+   * Return a snapshot of the persisted SDK message history.
+   *
+   * Read-only — shallow copy to keep callers from mutating internal state.
+   * Excludes ephemeral live-feed events (stream_event / tool_progress) since
+   * those are never pushed into `this.history` (see consume loop ~line 839).
+   *
+   * Awaits `historyLoaded` so first call after restart sees the full
+   * on-disk replay, not an empty array.
+   *
+   * Used by the v1 `GET /loops/:id/messages` endpoint to give SSE clients a
+   * recovery path: after socket-B drops mid-turn, the client can fetch the
+   * full message list (including the consolidated `assistant` text blocks
+   * the SDK emits after a turn completes) instead of relying on the
+   * snapshot's `assistant_text_so_far`, which is in-memory and resets on
+   * each `result` event.
+   */
+  async getHistory(): Promise<SDKMessage[]> {
+    await this.historyLoaded
+    return [...this.history]
+  }
+
   /** Push a synthetic message through the broadcast pipeline. Used by the
    *  v1 API to dispatch control events (choice_resolved / interrupted) to
    *  all active SSE listeners without polluting persisted history. */
