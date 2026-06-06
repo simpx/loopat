@@ -119,6 +119,49 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
 
 type LoopatEvent = { event: string; data: any }
 
+// A1: meow(A2A) turns have no interactive user. Tell the agent never to use
+// AskUserQuestion — make a best-guess assumption and state it instead — so the
+// stream never blocks waiting for an answer that can\'t arrive.
+const A2A_NONINTERACTIVE_DIRECTIVE =
+  "[系统约定·A2A] 你正通过 A2A API 被程序调用，对端不是交互式用户、无法回答你的提问。" +
+  "禁止使用 AskUserQuestion 等任何交互式提问/选择工具。如遇需要用户选择或澄清之处，" +
+  "请自行做出最合理的假设，在回答开头用一句话说明你的假设与所选项，然后直接完成任务，" +
+  "绝不停下来等待输入。"
+
+function wrapForMeow(text: string, meow: boolean): string {
+  if (!meow) return text
+  return `${A2A_NONINTERACTIVE_DIRECTIVE}\n\n---\n用户消息：\n${text}`
+}
+
+// A1 safety net: if the agent calls AskUserQuestion (or hits a choice) despite
+// the directive above, never hang the A2A turn — auto-resolve so the loopback
+// turn proceeds. permission → allow; question → pick the first option of each
+// question. Best-effort; failures are swallowed (the 5-min question timeout is
+// the ultimate backstop).
+async function autoResolveChoice(loopId: string, data: any, callerAuth: string): Promise<void> {
+  const choiceId = data?.choice_id
+  if (!choiceId) return
+  let body: Record<string, unknown>
+  if (data.kind === "permission") {
+    body = { allow: true }
+  } else if (data.kind === "question") {
+    const answers: Record<string, string> = {}
+    for (const q of (data.payload?.questions ?? [])) {
+      const key = q?.header ?? q?.question ?? "answer"
+      const opt = Array.isArray(q?.options) && q.options[0] ? q.options[0] : null
+      answers[key] = (opt && (opt.label ?? opt)) ? String(opt.label ?? opt) : ""
+    }
+    body = { answers }
+  } else {
+    return
+  }
+  await fetch(`${SELF_BASE}/api/v1/loops/${loopId}/choices/${choiceId}`, {
+    method: "POST",
+    headers: { authorization: callerAuth, "content-type": "application/json" },
+    body: JSON.stringify(body),
+  }).catch(() => {})
+}
+
 async function* loopbackTurn(loopId: string, content: string, taskId: string, callerAuth: string): AsyncGenerator<LoopatEvent> {
   const res = await fetch(`${SELF_BASE}/api/v1/loops/${loopId}/messages`, {
     method: "POST",
@@ -247,7 +290,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, "", true, true, meow)) })
         await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
       }
-      for await (const ev of loopbackTurn(loopId, parsed.text, taskId, callerAuth)) {
+      for await (const ev of loopbackTurn(loopId, wrapForMeow(parsed.text, meow), taskId, callerAuth)) {
         if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") {
           await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, gotDelta, false, meow)) })
           gotDelta = true
@@ -255,6 +298,8 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         } else if (ev.event === "sdk_message") {
           const t = extractAssistantText(ev.data); if (t) fallbackText = t
           const e = resultError(ev.data); if (e) errMsg = e
+        } else if (ev.event === "requires_choice") {
+          await autoResolveChoice(loopId, ev.data, callerAuth)
         } else if (ev.event === "done") {
           await finish(); return
         } else if (ev.event === "error" || ev.event === "interrupted") {
@@ -281,13 +326,14 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
     let full = ""
     let fallbackText: string | null = null
     let errMsg: string | undefined
-    for await (const ev of loopbackTurn(loopId, parsed.text, taskId, callerAuth)) {
+    for await (const ev of loopbackTurn(loopId, wrapForMeow(parsed.text, meow), taskId, callerAuth)) {
       if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
       else if (ev.event === "sdk_message") {
         const t = extractAssistantText(ev.data); if (t) fallbackText = t
         const e = resultError(ev.data); if (e) errMsg = e
       }
       else if (ev.event === "error" || ev.event === "interrupted") errMsg = ev.data?.message ?? ev.event
+      else if (ev.event === "requires_choice") await autoResolveChoice(loopId, ev.data, callerAuth)
       else if (ev.event === "done") break
     }
     if (!full && fallbackText) full = fallbackText
