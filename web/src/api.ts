@@ -699,10 +699,17 @@ export async function listFilesTree(loopId: string, path = ""): Promise<FileEntr
   return (j.entries ?? []) as FileEntry[]
 }
 
-export async function readFile(loopId: string, path: string): Promise<{ content: string; truncated: boolean; size: number } | null> {
-  const r = await apiFetch(`/api/loops/${loopId}/file?path=${encodeURIComponent(path)}`)
+export async function readFile(
+  loopId: string,
+  path: string,
+  opts?: { offset?: number; limit?: number },
+): Promise<{ content: string; truncated: boolean; size: number; offset: number; bytesRead: number } | null> {
+  const params = new URLSearchParams({ path })
+  if (opts?.offset !== undefined) params.set("offset", String(opts.offset))
+  if (opts?.limit !== undefined) params.set("limit", String(opts.limit))
+  const r = await apiFetch(`/api/loops/${loopId}/file?${params.toString()}`)
   if (!r.ok) return null
-  return (await r.json()) as { content: string; truncated: boolean; size: number }
+  return (await r.json()) as { content: string; truncated: boolean; size: number; offset: number; bytesRead: number }
 }
 
 export async function writeFile(loopId: string, path: string, content: string): Promise<boolean> {

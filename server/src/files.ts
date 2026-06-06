@@ -54,17 +54,58 @@ export async function listDir(loopId: string, relPath: string): Promise<FileEntr
 
 const MAX_BYTES = 256 * 1024
 
-export async function readWorkdirFile(loopId: string, relPath: string): Promise<{ content: string; truncated: boolean; size: number } | null> {
+/**
+ * Read a workdir file with optional byte-range slicing.
+ *
+ * Default behavior (no offset / limit): reads up to MAX_BYTES from the
+ * start; returns truncated:true when the file is larger. Same backwards-
+ * compatible semantics older callers depend on.
+ *
+ * Pagination: pass `offset >= 0` and/or `limit > 0` to read an arbitrary
+ * window. The window is clamped to the file's actual size and to MAX_BYTES
+ * (per-call hard cap, prevents huge slurps). Each call returns:
+ *   - content:   the requested byte slice as utf8
+ *   - size:      the WHOLE file's byte length (for the UI to show "x of N")
+ *   - offset:    byte offset of `content` within the file
+ *   - bytesRead: actual length of `content` (in bytes)
+ *   - truncated: true iff there are more bytes after offset+bytesRead
+ *                that this call did not return
+ *
+ * Note: byte-range slicing on UTF-8 may split a multi-byte char at the
+ * window boundary. Buffer.toString("utf8") replaces the broken byte(s)
+ * with U+FFFD; the next call (starting one byte before the split) will
+ * cleanly include the original char. Acceptable for paged viewing.
+ */
+export async function readWorkdirFile(
+  loopId: string,
+  relPath: string,
+  opts?: { offset?: number; limit?: number },
+): Promise<{ content: string; truncated: boolean; size: number; offset: number; bytesRead: number } | null> {
   const root = loopDir(loopId)
   const abs = safeJoin(root, relPath)
   if (!abs) return null
   try {
     const s = await stat(abs)
     if (!s.isFile()) return null
-    const truncated = s.size > MAX_BYTES
+
+    const fileSize = s.size
+    let off = Math.max(0, Math.floor(opts?.offset ?? 0))
+    if (off > fileSize) off = fileSize
+    const requested = opts?.limit ? Math.max(0, Math.floor(opts.limit)) : MAX_BYTES
+    // Clamp per-call to MAX_BYTES so a malicious client can't ask for an
+    // arbitrarily large slice in one go.
+    const limit = Math.min(requested, MAX_BYTES)
+    const end = Math.min(fileSize, off + limit)
+
     const buf = await readFile(abs)
-    const slice = truncated ? buf.subarray(0, MAX_BYTES) : buf
-    return { content: slice.toString("utf8"), truncated, size: s.size }
+    const slice = buf.subarray(off, end)
+    return {
+      content: slice.toString("utf8"),
+      truncated: end < fileSize,
+      size: fileSize,
+      offset: off,
+      bytesRead: slice.length,
+    }
   } catch {
     return null
   }

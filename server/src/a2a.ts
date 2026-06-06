@@ -17,6 +17,13 @@ import { streamSSE } from "hono/streaming"
 import { randomBytes } from "node:crypto"
 import { resolveApiToken } from "./api-tokens"
 import { loadA2AConfig, type A2AUserConfig } from "./config"
+import { getLoop } from "./loops"
+import {
+  createImport as importsCreate,
+  appendImport as importsAppend,
+  patchImportManifest as importsPatchManifest,
+} from "./imports"
+import { detectSecretsInText } from "./secret-detector"
 
 const A2A_PROTOCOL_VERSION = "0.3.0"
 const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 10001}`
@@ -66,37 +73,251 @@ function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig) {
   }
 }
 
-type ParsedMsg = { text: string; contextId?: string; taskId?: string; source?: string }
+type ImportPart = {
+  action: "create" | "append"
+  content: string
+  extension?: string
+  title?: string
+  importId?: string
+  force?: boolean
+}
+
+type ParsedMsg = {
+  text: string
+  contextId?: string
+  sessionId?: string
+  taskId?: string
+  source?: string
+  loopTitle?: string
+  importParts: ImportPart[]
+}
 
 function parseMessage(params: any): ParsedMsg {
   const message = params?.message ?? {}
   const meta = (message.metadata && typeof message.metadata === "object") ? message.metadata : {}
   let text = ""
+  const importParts: ImportPart[] = []
   const parts = Array.isArray(message.parts) ? message.parts : []
   for (const p of parts) {
     if (p?.kind === "text" && typeof p.text === "string") { text += p.text }
     else if (p?.kind === "data" && p.data) {
       const d = p.data
-      text += typeof d.message === "string" ? d.message
-        : typeof d.text === "string" ? d.text
-        : typeof d === "string" ? d : ""
+      // loopat extension: import data part
+      if (d.type === "import" && typeof d.content === "string") {
+        importParts.push({
+          action: d.action === "append" ? "append" : "create",
+          content: d.content,
+          extension: typeof d.extension === "string" ? d.extension : undefined,
+          title: typeof d.title === "string" ? d.title : undefined,
+          importId: typeof d.import_id === "string" ? d.import_id : undefined,
+          force: d.force === true,
+        })
+      } else {
+        // Generic data part — extract text as before.
+        text += typeof d.message === "string" ? d.message
+          : typeof d.text === "string" ? d.text
+          : typeof d === "string" ? d : ""
+      }
     }
   }
+  const sessionId =
+    (typeof message.sessionId === "string" && message.sessionId ? message.sessionId : undefined)
+    ?? (typeof meta.sessionId === "string" && meta.sessionId ? meta.sessionId : undefined)
   return {
     text: text.trim(),
     contextId: typeof message.contextId === "string" && message.contextId ? message.contextId : undefined,
+    sessionId,
     taskId: (typeof meta.taskId === "string" && meta.taskId) ? meta.taskId
       : (typeof message.taskId === "string" && message.taskId ? message.taskId : undefined),
     source: typeof meta.source === "string" ? meta.source : undefined,
+    loopTitle: typeof meta.loopTitle === "string" && meta.loopTitle ? meta.loopTitle : undefined,
+    importParts,
   }
 }
 
+// ── Import handling (runs before dev_turn) ────────────────────────────
+
+type ImportResult = {
+  ok: boolean
+  action: string
+  import_id?: string
+  filename?: string
+  size?: number
+  sha256?: string
+  secrets_warned?: number
+  code?: string
+  message?: string
+  hits?: any[]
+  truncated?: boolean
+}
+
+async function handleImportParts(rawLoopId: string, parts: ImportPart[]): Promise<ImportResult[]> {
+  // rawLoopId is API-prefixed (loop_<uuid>); strip for imports module.
+  const loopId = rawLoopId.replace(/^loop_/, "")
+  const results: ImportResult[] = []
+  for (const p of parts) {
+    try {
+      // Secret detection
+      const { hits, truncated } = detectSecretsInText(p.content)
+      if (hits.length > 0 && !p.force) {
+        results.push({
+          ok: false,
+          action: p.action,
+          code: "secret_detected",
+          message: `${hits.length} credential-shaped string(s) detected.`,
+          hits,
+          truncated,
+        })
+        continue
+      }
+      const secretsWarned = p.force ? hits.length : 0
+
+      if (p.action === "create") {
+        const r = await importsCreate({ loopId, content: p.content, title: p.title, extension: p.extension })
+        if (!r.ok) {
+          results.push({ ok: false, action: "create", code: r.code, message: r.message })
+          continue
+        }
+        if (secretsWarned > 0) {
+          await importsPatchManifest(loopId, r.entry.import_id, { secrets_warned_create: secretsWarned }).catch(() => {})
+        }
+        // Write a note to workdir/CLAUDE.md so the AI naturally knows about
+        // this archive. CC SDK loads workdir/CLAUDE.md as project-tier
+        // doctrine on every turn. If imports.ts already wrote it (code exists
+        // there too), this is a no-op (duplicated content is harmless — AI
+        // sees the same info twice, which is fine for a short note).
+        try {
+          const { loopWorkdir } = await import("./paths")
+          const { appendFile: aFile } = await import("node:fs/promises")
+          const { join: pathJoin } = await import("node:path")
+          const fmtSz = (n: number) =>
+            n > 1024 * 1024 ? `${(n / 1024 / 1024).toFixed(2)} MiB`
+              : n > 1024 ? `${(n / 1024).toFixed(1)} KiB`
+                : `${n} B`
+          const note = [
+            ``,
+            `## 历史会话归档`,
+            ``,
+            `本 loop 接收了一份从外部开发环境上传的历史对话归档：`,
+            `- 文件：\`imported/${r.entry.filename}\` (${fmtSz(r.entry.size)})`,
+            `- 标题：${r.entry.title}`,
+            `- import_id：${r.entry.import_id}`,
+            ``,
+            `当用户提到"我们之前的对话"、"对话主线"、"之前聊的"等表述时，默认指这份归档。`,
+            `按需用 Grep + Read(offset/limit) 查看归档内容，不要一次 Read 全文。`,
+            ``,
+          ].join("\n")
+          await aFile(pathJoin(loopWorkdir(loopId), "CLAUDE.md"), note)
+        } catch (e: any) {
+          console.warn(`[a2a] handleImportParts: CLAUDE.md write failed: ${e?.message ?? e}`)
+        }
+        results.push({
+          ok: true,
+          action: "create",
+          import_id: r.entry.import_id,
+          filename: r.entry.filename,
+          size: r.entry.size,
+          sha256: r.entry.sha256,
+          secrets_warned: secretsWarned,
+        })
+      } else {
+        // append
+        if (!p.importId) {
+          results.push({ ok: false, action: "append", code: "missing_import_id", message: "import_id required for append" })
+          continue
+        }
+        const r = await importsAppend({ loopId, importId: p.importId, content: p.content, secretsWarned })
+        if (!r.ok) {
+          results.push({ ok: false, action: "append", code: r.code, message: r.message })
+          continue
+        }
+        results.push({
+          ok: true,
+          action: "append",
+          import_id: r.entry.import_id,
+          filename: r.entry.filename,
+          size: r.entry.size,
+          sha256: r.entry.sha256,
+          secrets_warned: secretsWarned,
+        })
+      }
+    } catch (e: any) {
+      results.push({ ok: false, action: p.action, code: "unexpected_error", message: e?.message ?? String(e) })
+    }
+  }
+  return results
+}
+
 async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig): Promise<{ loopId: string; contextId: string }> {
+  // ── 0) sessionId takes priority — explicit loop target ──────────────
+  // loopat extension: `-s <loopId>` on the client maps to
+  // `message.sessionId`. When present, we skip the contextId dance
+  // entirely and go straight to that loop (if it exists). This is the
+  // recommended path after `loopatctl replay` which outputs a loopId.
+  if (parsed.sessionId) {
+    const rawId = parsed.sessionId.replace(/^loop_/, "")
+    try {
+      const existing = await getLoop(rawId)
+      if (existing) {
+        const loopId = `loop_${existing.id}`
+        const contextId = parsed.contextId ?? rawId
+        ctxToLoop.set(contextId, loopId)
+        console.log(`[a2a] sessionId ${parsed.sessionId} → loop ${loopId}`)
+        return { loopId, contextId }
+      }
+    } catch {}
+    console.warn(`[a2a] sessionId ${parsed.sessionId} not found, falling through to contextId path`)
+  }
+
   let contextId = parsed.contextId
+
+  // ── 1) Fast path: in-memory hit ─────────────────────────────────────
   if (contextId && ctxToLoop.has(contextId)) return { loopId: ctxToLoop.get(contextId)!, contextId }
+
+  // ── 2) Fallback: treat contextId as a loopId ────────────────────────
+  // Common path: `loopatctl replay` creates a loop via REST (not A2A),
+  // then `loopatctl run -c <loopId-uuid>` comes in through A2A with
+  // contextId = the loop's UUID. The in-memory Map doesn't have this
+  // mapping (REST path doesn't touch it, and server restarts clear it).
+  // Instead of creating a brand-new empty loop, check whether contextId
+  // happens to be an existing loop's id — with or without the `loop_`
+  // prefix. If it exists and belongs to the caller, reuse it.
+  if (contextId) {
+    const candidates = [contextId, contextId.replace(/^loop_/, "")]
+    for (const cid of candidates) {
+      try {
+        const existing = await getLoop(cid)
+        if (existing) {
+          const loopId = `loop_${existing.id}`
+          ctxToLoop.set(contextId, loopId)
+          console.log(`[a2a] contextId ${contextId} resolved to existing loop ${loopId} (fallback)`)
+          return { loopId, contextId }
+        }
+      } catch {}
+    }
+    // Also check metadata.a2a_context_id from loops created by prior
+    // A2A calls (covers server-restart recovery for A2A-originated loops).
+    // This is O(N) but only fires on Map miss, which is rare after the
+    // first hit warms the cache.
+    try {
+      const { listLoops } = await import("./loops")
+      // listLoops returns all loops; filter by metadata match.
+      const all = await listLoops()
+      for (const l of all) {
+        if ((l as any).metadata?.a2a_context_id === contextId) {
+          const loopId = `loop_${l.id}`
+          ctxToLoop.set(contextId, loopId)
+          console.log(`[a2a] contextId ${contextId} recovered from metadata → loop ${loopId}`)
+          return { loopId, contextId }
+        }
+      }
+    } catch {}
+  }
+
+  // ── 3) Nothing found → create a new loop ────────────────────────────
   if (!contextId) contextId = `ctx_${randomBytes(8).toString("hex")}`
 
-  const title = parsed.text.slice(0, 60) || "a2a"
+  const title = parsed.loopTitle || parsed.text.slice(0, 60) || "a2a"
   const res = await fetch(`${SELF_BASE}/api/v1/loops`, {
     method: "POST",
     headers: { authorization: callerAuth, "content-type": "application/json" },
@@ -323,6 +544,53 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
   const meow = parsed.source === "aone-ai"
   try {
     const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
+
+    // ── Handle import data parts (before dev_turn) ────────────────────
+    let importResults: ImportResult[] = []
+    if (parsed.importParts.length > 0) {
+      importResults = await handleImportParts(loopId, parsed.importParts)
+      // If any import was refused (secret_detected without force), return
+      // immediately with the error — don't start a turn.
+      const refused = importResults.find((r) => !r.ok && r.code === "secret_detected")
+      if (refused) {
+        return c.json({
+          jsonrpc: "2.0",
+          id: reqId,
+          result: {
+            kind: "task",
+            id: taskId,
+            contextId,
+            status: { state: "failed" },
+            artifacts: [{
+              artifactId,
+              name: "import_result",
+              parts: [{ kind: "data", data: { imports: importResults, loop_id: loopId } }],
+            }],
+          },
+        })
+      }
+    }
+
+    // ── Import-only message (no text) → return import result directly ──
+    if (!parsed.text && importResults.length > 0) {
+      return c.json({
+        jsonrpc: "2.0",
+        id: reqId,
+        result: {
+          kind: "task",
+          id: taskId,
+          contextId,
+          status: { state: "completed" },
+          artifacts: [{
+            artifactId,
+            name: "import_result",
+            parts: [{ kind: "data", data: { imports: importResults, loop_id: loopId } }],
+          }],
+        },
+      })
+    }
+
+    // ── Normal turn (with or without preceding imports) ────────────────
     let full = ""
     let fallbackText: string | null = null
     let errMsg: string | undefined
@@ -339,7 +607,18 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
     if (!full && fallbackText) full = fallbackText
     if (errMsg && !full) full = errMsg
     const success = !errMsg
-    // A2A Task object.
+    // Build artifacts: import result (if any) + turn response.
+    const artifacts: any[] = []
+    if (importResults.length > 0) {
+      artifacts.push({
+        artifactId: `artifact_${randomBytes(8).toString("hex")}`,
+        name: "import_result",
+        parts: [{ kind: "data", data: { imports: importResults, loop_id: loopId } }],
+      })
+    }
+    artifacts.push(meow
+      ? { artifactId, name: "response", metadata: { success, forward: true, type: "DEFAULT", taskId, ...(errMsg ? { errorMsg: errMsg } : {}) }, parts: [{ kind: "data", data: { message: full } }] }
+      : { artifactId, name: "response", parts: [{ kind: "text", text: full }] })
     return c.json({
       jsonrpc: "2.0",
       id: reqId,
@@ -348,9 +627,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
         id: taskId,
         contextId,
         status: { state: success ? "completed" : "failed" },
-        artifacts: meow
-          ? [{ artifactId, name: "response", metadata: { success, forward: true, type: "DEFAULT", taskId, ...(errMsg ? { errorMsg: errMsg } : {}) }, parts: [{ kind: "data", data: { message: full } }] }]
-          : [{ artifactId, name: "response", parts: [{ kind: "text", text: full }] }],
+        artifacts,
       },
     })
   } catch (e: any) {
@@ -389,7 +666,8 @@ export function buildA2A() {
     }
     const cfg = await loadA2AConfig(user)
     const parsed = parseMessage(rpc.params)
-    if (!parsed.text) {
+    // Allow import-only messages (no text, only import data parts).
+    if (!parsed.text && parsed.importParts.length === 0) {
       return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32602, message: "empty message" } }, 400)
     }
     if (rpc.method === "message/stream") return handleStream(c, reqId, parsed, auth!, cfg)
