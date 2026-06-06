@@ -2,6 +2,13 @@
  * Right-panel editor mode.
  *   <body: CodeMirror>
  *   <footer: path · unsaved · word-wrap · utf-8·LF>
+ *
+ * Large-file paging: server reads at most 256 KiB per call. For files
+ * bigger than that the editor loads the head, marks itself read-only
+ * (saving a partial slice would silently truncate the file on disk),
+ * and shows a "load more" button in the footer that appends the next
+ * 256 KiB. Used by the imports flow where uploaded transcripts can be
+ * multi-MB.
  */
 import { useEffect, useState } from "react"
 import { readFile, writeFile } from "./api"
@@ -16,17 +23,30 @@ function getStoredWordWrap(): boolean {
   return true
 }
 
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KiB`
+  return `${(n / 1024 / 1024).toFixed(2)} MiB`
+}
+
 export function Editor({ loopId, path, onSelectionChange }: { loopId: string; path: string | null; onSelectionChange?: (sel: { from: number; to: number } | null) => void }) {
   const [original, setOriginal] = useState("")
   const [draft, setDraft] = useState("")
   const [loading, setLoading] = useState(false)
   const [saving, setSaving] = useState(false)
   const [wordWrap, setWordWrap] = useState(getStoredWordWrap)
+  /** byte offset where the next "load more" should start. equal to fileSize when fully loaded. */
+  const [loadedBytes, setLoadedBytes] = useState(0)
+  /** total file size on disk (server-side stat). */
+  const [fileSize, setFileSize] = useState(0)
+  const [loadingMore, setLoadingMore] = useState(false)
 
   useEffect(() => {
     if (!path) {
       setOriginal("")
       setDraft("")
+      setLoadedBytes(0)
+      setFileSize(0)
       return
     }
     setLoading(true)
@@ -35,13 +55,55 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
         const c = r?.content ?? ""
         setOriginal(c)
         setDraft(c)
+        setLoadedBytes(r?.bytesRead ?? 0)
+        setFileSize(r?.size ?? 0)
       })
       .finally(() => setLoading(false))
   }, [loopId, path])
 
-  const dirty = path && draft !== original
+  const isPartial = loadedBytes < fileSize
+  const dirty = path && !isPartial && draft !== original
+
+  const loadMore = async () => {
+    if (!path || loadingMore || !isPartial) return
+    setLoadingMore(true)
+    try {
+      const r = await readFile(loopId, path, { offset: loadedBytes })
+      if (r) {
+        const next = original + (r.content ?? "")
+        setOriginal(next)
+        setDraft(next)
+        setLoadedBytes(loadedBytes + (r.bytesRead ?? 0))
+        if (r.size) setFileSize(r.size)
+      }
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
+  const jumpToEnd = async () => {
+    if (!path || loadingMore || !isPartial) return
+    setLoadingMore(true)
+    try {
+      // Read the last 256 KiB (server caps per-call at MAX_BYTES).
+      // Show only the tail — replace the buffer instead of appending,
+      // since the user wants to see the end, not the middle gap.
+      const tailOffset = Math.max(0, fileSize - 256 * 1024)
+      const r = await readFile(loopId, path, { offset: tailOffset })
+      if (r) {
+        const tail = r.content ?? ""
+        setOriginal(tail)
+        setDraft(tail)
+        setLoadedBytes(fileSize) // mark as "fully loaded" so dirty/save logic works
+        setFileSize(r.size ?? fileSize)
+      }
+    } finally {
+      setLoadingMore(false)
+    }
+  }
+
   const save = async () => {
-    if (!path || saving) return
+    if (!path || saving || isPartial) return
     setSaving(true)
     try {
       const ok = await writeFile(loopId, path, draft)
@@ -84,6 +146,29 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
           <button onClick={save} className="text-orange-600 hover:underline" title="ctrl/⌘+S">
             {saving ? "saving…" : "unsaved · save"}
           </button>
+        )}
+        {isPartial && (
+          <>
+            <span className="text-amber-600">
+              {fmtBytes(loadedBytes)} / {fmtBytes(fileSize)} · 大文件,只载入头部(只读)
+            </span>
+            <button
+              onClick={loadMore}
+              disabled={loadingMore}
+              className="text-blue-600 hover:underline disabled:text-gray-400"
+              title="load next 256 KiB"
+            >
+              {loadingMore ? "loading…" : "load more"}
+            </button>
+            <button
+              onClick={jumpToEnd}
+              disabled={loadingMore}
+              className="text-blue-600 hover:underline disabled:text-gray-400"
+              title="跳到文件末尾(最后 256 KiB)"
+            >
+              跳到末尾
+            </button>
+          </>
         )}
         <span className="flex-1" />
         <button

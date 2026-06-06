@@ -59,6 +59,16 @@ export const personalKnowledgeLoopatRoot = (user: string) => join(personalKnowle
 
 export const loopDir = (id: string) => join(loopsDir(), id)
 export const loopWorkdir = (id: string) => join(loopDir(id), "workdir")
+// imports/ subdir holds files uploaded by external clients (e.g. loopatctl
+// replay) — historical CC sessions, design docs, etc. Lives inside workdir/
+// so the sandbox can Read them without an extra bind-mount.
+export const loopImportedDir = (id: string) => join(loopWorkdir(id), "imported")
+export const loopImportsManifestPath = (id: string) => join(loopImportedDir(id), "manifest.json")
+/** Path to an import's payload file. The extension comes from the filename
+ *  recorded in the manifest (e.g. .md / .jsonl / .txt) so callers can
+ *  preserve a source file's natural extension; defaults to .md when
+ *  unspecified. */
+export const loopImportFilePath = (id: string, filename: string) => join(loopImportedDir(id), filename)
 export const loopClaudeDir = (id: string) => join(loopDir(id), ".claude")
 export const loopContextDir = (id: string) => join(loopDir(id), "context")
 export const loopContextKnowledge = (id: string) => join(loopContextDir(id), "knowledge")

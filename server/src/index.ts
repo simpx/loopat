@@ -2337,7 +2337,20 @@ app.get("/api/loops/:id/file", requireAuth, async (c) => {
   if (!(await loopExists(id))) return c.json({ error: "not found" }, 404)
   const path = c.req.query("path") ?? ""
   if (!path) return c.json({ error: "path required" }, 400)
-  const r = await readWorkdirFile(id, path)
+  // Pagination: ?offset=<bytes>&limit=<bytes>. Both optional; defaults
+  // preserve old behavior (read first MAX_BYTES). limit is clamped to
+  // MAX_BYTES per-call. Used by web UI to page through large imports
+  // (CC sessions can be 7+ MiB).
+  const offsetRaw = c.req.query("offset")
+  const limitRaw = c.req.query("limit")
+  const offset = offsetRaw !== undefined ? parseInt(offsetRaw, 10) : undefined
+  const limit = limitRaw !== undefined ? parseInt(limitRaw, 10) : undefined
+  const opts =
+    (offset !== undefined && Number.isFinite(offset)) ||
+    (limit !== undefined && Number.isFinite(limit))
+      ? { offset, limit }
+      : undefined
+  const r = await readWorkdirFile(id, path, opts)
   if (!r) return c.json({ error: "not a file or unreadable" }, 404)
   return c.json(r)
 })

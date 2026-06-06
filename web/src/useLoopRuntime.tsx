@@ -1253,7 +1253,13 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
           const parentId: string | null = m.parent_tool_use_id ?? null
           try {
             setRaw((prev) => {
-              const full: RawMsg = { id: uuid, role: "assistant", content, parent_tool_use_id: parentId }
+              // Normalize content to an array. SDK + history-import allow
+              // either a string or an array of content blocks; downstream
+              // code (.filter / .some on blocks) assumes array. Without
+              // this, a history-imported assistant message with string
+              // content crashes the entire LoopMain via useState initializer.
+              const normalized = asContentArray(content)
+              const full: RawMsg = { id: uuid, role: "assistant", content: normalized, parent_tool_use_id: parentId }
               const idx = prev.findIndex((x) => x.id === uuid)
               if (idx >= 0) {
                 const out = prev.slice()
@@ -1263,7 +1269,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
               // No uuid match — try to find a streaming partial that shares
               // at least one tool_use id with the full message.
               const fullToolIds = new Set(
-                (content as any[]).filter((b: any) => b?.type === "tool_use").map((b: any) => b.id)
+                normalized.filter((b: any) => b?.type === "tool_use").map((b: any) => b.id)
               )
               if (fullToolIds.size > 0) {
                 const dupIdx = prev.findIndex((x) =>
