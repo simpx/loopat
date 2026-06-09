@@ -11,6 +11,7 @@
 import { NavLink, useParams, useNavigate, useSearchParams } from "react-router-dom"
 import {
   vaultList,
+  vaultListResult,
   vaultFlatList,
   vaultRead,
   vaultWrite,
@@ -312,6 +313,8 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
 function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; initialFile?: string; initialEditing?: boolean }) {
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [flat, setFlat] = useState<VaultEntry[]>([])
+  // knowledge/notes per-user clone failure (e.g. SSH key lacks repo read access)
+  const [cloneError, setCloneError] = useState<string | null>(null)
   const [pickedPath, setPickedPath] = useState<string | null>(initialFile ?? null)
   const [searchParams, setSearchParams] = useSearchParams()
 
@@ -354,8 +357,9 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
   }
 
   useEffect(() => {
-    vaultList(vault).then((entries) => {
+    vaultListResult(vault).then(({ entries, cloneError }) => {
       setTree(entries)
+      setCloneError(cloneError ?? null)
       setPickedPath((prev) => {
         // Keep the initial file from URL even if it's not in the listing
         // (e.g. .loopat/config.json from Settings → "edit raw").
@@ -593,7 +597,18 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
               reloadKey={reloadKey}
               onAddInDir={handleAddInDir}
             />
-            {tree.length === 0 && (
+            {tree.length === 0 && cloneError && (
+              <div className="mx-3 my-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900">
+                <div className="font-semibold mb-1">知识库克隆失败 / clone failed</div>
+                <div className="text-amber-800 break-all mb-2 font-mono text-[11px]">{cloneError}</div>
+                <div className="text-amber-800 leading-relaxed">
+                  这个仓库用<b>你自己的 loopat SSH key</b> clone。通常是该 key 没注册到 Aone 账号、或账号对该仓库没有读权限。
+                  <br />修法：① 把 loopat 公钥注册为 <b>Aone Code 账号级 SSH key</b>（首次登录的 Personal repo 引导，或手动加到账号 SSH Keys）；
+                  ② 确认你的账号对该仓库有读权限（组成员 / reporter+）。配好后重进 loop 会自动重新 clone。
+                </div>
+              </div>
+            )}
+            {tree.length === 0 && !cloneError && (
               <div className="px-3 py-4 text-[12px] text-gray-400 italic">
                 empty · click + 创建第一个文件
               </div>

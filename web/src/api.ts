@@ -761,10 +761,20 @@ export type VaultId = "knowledge" | "notes" | "personal" | "repos"
 export type VaultEntry = { name: string; path: string; type: "file" | "dir"; size?: number }
 
 export async function vaultList(vault: VaultId, path = ""): Promise<VaultEntry[]> {
+  return (await vaultListResult(vault, path)).entries
+}
+
+// Like vaultList but also surfaces `cloneError` — for knowledge/notes the
+// per-user repo is cloned with the user's SSH key; if that key can't read the
+// shared repo the listing is empty AND the server returns a clone error string.
+export async function vaultListResult(
+  vault: VaultId,
+  path = "",
+): Promise<{ entries: VaultEntry[]; cloneError?: string }> {
   const r = await apiFetch(`/api/workspace/files?vault=${vault}&path=${encodeURIComponent(path)}`)
-  if (!r.ok) return []
+  if (!r.ok) return { entries: [] }
   const j = await r.json()
-  return (j.entries ?? []) as VaultEntry[]
+  return { entries: (j.entries ?? []) as VaultEntry[], cloneError: j.cloneError }
 }
 
 export async function vaultFlatList(vault: VaultId): Promise<VaultEntry[]> {

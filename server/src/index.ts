@@ -2699,6 +2699,22 @@ app.get("/api/workspace/files", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const path = c.req.query("path") ?? ""
   await ensureVaultReady(vault, userId)
+  // knowledge/notes are per-user git clones (cloned with the user's SSH key from
+  // the shared repo). A key without read access to that repo silently yields no
+  // files, which the tree renders as a bare "empty" — misleading. On the
+  // top-level listing, if the repo never cloned, attempt it once and surface the
+  // real clone error so the UI can tell the user to fix their key/access instead
+  // of showing "click + to create the first file".
+  if ((vault === "knowledge" || vault === "notes") && !path && c.req.query("flat") !== "1") {
+    const dir = vault === "knowledge" ? personalKnowledgeDir(userId) : personalNotesDir(userId)
+    if (!existsSync(pathJoin(dir, ".git"))) {
+      const errs = await ensureUserContext(userId).catch(() => [] as string[])
+      const cloneError = errs.find((e) => e.toLowerCase().startsWith(vault + ":"))
+      if (cloneError && !existsSync(pathJoin(dir, ".git"))) {
+        return c.json({ entries: [], cloneError })
+      }
+    }
+  }
   if (c.req.query("flat") === "1") {
     return c.json({ entries: await vaultFlatList(vault as VaultId, userId) })
   }
