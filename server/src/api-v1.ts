@@ -380,13 +380,30 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       return apiError(c, 400, "invalid_request_error", "metadata_too_large", "metadata exceeds 16 KB")
     }
 
-    const meta = await internalCreateLoop({
-      title: title || "untitled",
-      createdBy: userId,
-      profiles,
-      vault,
-      repo,
-    })
+    let meta
+    try {
+      meta = await internalCreateLoop({
+        title: title || "untitled",
+        createdBy: userId,
+        profiles,
+        vault,
+        repo,
+      })
+    } catch (e: any) {
+      // createLoop throws on bad inputs the caller can fix — most commonly a
+      // repo that isn't in the user's roster or can't be cloned (no access /
+      // wrong url / host-key). Return a structured 4xx instead of letting it
+      // bubble to a bare 500 Internal Server Error.
+      const msg = e?.message ?? "loop create failed"
+      const notFound = /not found/i.test(msg)
+      return apiError(
+        c,
+        notFound ? 404 : 400,
+        notFound ? "not_found_error" : "invalid_request_error",
+        "loop_create_failed",
+        msg,
+      )
+    }
     if (metadata) {
       const patched = await patchLoopMeta(meta.id, { metadata })
       if (patched) return c.json(metaToApi(patched), 201)
