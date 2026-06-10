@@ -1016,7 +1016,10 @@ export async function importPersonalFromRepo(
  * host deploy-key, so a loop never borrows access it wasn't granted
  * (see behavior/02-personal-permissions.md).
  */
-function sshCommandForUser(userId: string, vault: string = "default"): string {
+// Discover usable SSH private keys in the user's vault .ssh/ — config
+// IdentityFile entries + id_* defaults — filtered to files that exist (chmod
+// 0600 since git can't persist it).
+function availableVaultKeys(userId: string, vault: string = "default"): string[] {
   const vaultHome = join(personalVaultDir(userId, vault), "mounts", "home")
   const sshDir = join(vaultHome, ".ssh")
 
@@ -1053,6 +1056,18 @@ function sshCommandForUser(userId: string, vault: string = "default"): string {
     try { chmodSync(k, 0o600) } catch {}
     available.push(k)
   }
+  return available
+}
+
+/** Whether the user's vault holds at least one usable SSH private key. Used to
+ *  give a clear "no SSH key configured" error instead of a confusing
+ *  "Host key verification failed" when a keyless clone is attempted. */
+function userHasSshKey(userId: string, vault: string = "default"): boolean {
+  return availableVaultKeys(userId, vault).length > 0
+}
+
+function sshCommandForUser(userId: string, vault: string = "default"): string {
+  const available = availableVaultKeys(userId, vault)
 
   if (available.length === 0) {
     return `ssh -F /dev/null -o IdentitiesOnly=yes`
@@ -2455,6 +2470,12 @@ export async function createLoop(opts: {
     // worktree the workdir off it — fast even for huge repos.
     const repoPath = await ensureRepoMirror(opts.createdBy, opts.repo, userSsh)
     if (!repoPath) {
+      // Distinguish the common "no key" case from a genuine access failure: with
+      // no vault SSH key the clone uses a keyless ssh and dies at "Host key
+      // verification failed", which reads as a phantom repo/permission problem.
+      if (!userHasSshKey(opts.createdBy, opts.vault ?? "default")) {
+        throw new Error(`repo "${opts.repo}": no SSH key configured for your account — set up your Personal Repo in Settings (loopat generates + registers an SSH key), then retry`)
+      }
       throw new Error(`repo "${opts.repo}" not found / clone failed`)
     }
     const branch = `loop/${(await shortBranchSlug(meta.title))}-${id.slice(0, 6)}`
