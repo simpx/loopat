@@ -21,6 +21,9 @@ dogfood/sync/.authB.json
 server/src/*.js
 server/src/*.js.map
 
+# Local repo references (not part of the project)
+repo/
+
 # Rust
 **/target/
 
