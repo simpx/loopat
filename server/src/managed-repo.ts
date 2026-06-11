@@ -539,7 +539,14 @@ export async function provisionVaultKeyWithPat(
   try {
     await antcode.addUserKey(pat.trim(), keyTitle, keypair.publicKey)
   } catch (e: any) {
-    return { ok: false, error: `register account SSH key failed: ${e?.message ?? e}` }
+    // addUserKey is idempotent by TITLE only. If the user registered this same
+    // public key earlier under a different title (e.g. by hand), antcode
+    // rejects the duplicate with "key已存在". The key being on the account is
+    // exactly what we need — treat it as registered and proceed.
+    const msg = String(e?.message ?? e)
+    if (!/已存在|already exists|duplicate/i.test(msg)) {
+      return { ok: false, error: `register account SSH key failed: ${msg}` }
+    }
   }
 
   const priv = hostDeployKeyPath(userId)
