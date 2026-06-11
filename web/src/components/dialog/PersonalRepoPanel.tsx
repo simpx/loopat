@@ -7,6 +7,7 @@ import {
   forcePushPersonalVault,
   getManagedRepoAvailability,
   getPersonalStatus,
+  setupVaultKey,
   importPersonal,
   setupPersonalGithub,
   listPersonalRepos,
@@ -816,7 +817,7 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
  *     three independent acknowledgements that data will be lost.
  */
 function ImportedPanel({ status }: { status: PersonalStatus }) {
-  type Action = null | "export" | "delete" | "pull" | "push" | "showkey"
+  type Action = null | "export" | "delete" | "pull" | "push" | "showkey" | "vaultkey"
   const [action, setAction] = useState<Action>(null)
   const [pullResult, setPullResult] = useState<{ ok: boolean; error?: string; conflict?: boolean; files?: string[]; conflicts?: string[]; needsStash?: boolean; message?: string } | null>(null)
   const [pushResult, setPushResult] = useState<{ ok: boolean; error?: string; conflict?: boolean; files?: string[]; needsPull?: boolean; message?: string } | null>(null)
@@ -933,6 +934,8 @@ function ImportedPanel({ status }: { status: PersonalStatus }) {
           onContinueMerge={handleContinueMerge}
           onResetToRemote={handleResetToRemote}
         />
+      ) : action === "vaultkey" ? (
+        <SetupVaultKeyFlow onDone={() => setAction(null)} />
       ) : action === "showkey" ? (
         <ShowPublicKeyFlow vaultKeys={status.vaultKeys ?? []} onDone={() => setAction(null)} />
       ) : (
@@ -956,6 +959,15 @@ function ImportedPanel({ status }: { status: PersonalStatus }) {
               Push
             </button>
           </div>
+          {(status.vaultKeys?.length ?? 0) === 0 && (
+            <button
+              type="button"
+              onClick={() => setAction("vaultkey")}
+              className="w-full text-left px-2.5 py-1.5 text-[11px] text-amber-800 border border-amber-300 bg-amber-50 rounded hover:bg-amber-100"
+            >
+              Set up team SSH key（knowledge / team repos 需要，当前未配置）
+            </button>
+          )}
           {(status.vaultKeys?.length ?? 0) > 0 && (
             <button
               type="button"
@@ -981,6 +993,59 @@ function ImportedPanel({ status }: { status: PersonalStatus }) {
           </button>
         </div>
       )}
+    </div>
+  )
+}
+
+/** Team SSH key setup for imported-repo users: paste an Aone Code PAT →
+ *  server generates/reuses the keypair, registers it on YOUR Aone account,
+ *  writes it into the vault and pushes. PAT is used in-request only. */
+function SetupVaultKeyFlow({ onDone }: { onDone: () => void }) {
+  const [token, setToken] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState<string | null>(null)
+  const [publicKey, setPublicKey] = useState<string | null>(null)
+  const submit = async () => {
+    if (!token.trim() || busy) return
+    setBusy(true); setError(null)
+    const r = await setupVaultKey(token.trim())
+    setBusy(false)
+    if (!r.ok) { setError(r.error ?? "failed"); return }
+    setPublicKey(r.publicKey ?? "")
+  }
+  if (publicKey !== null) {
+    return (
+      <div className="flex flex-col gap-2 border border-gray-200 rounded p-2.5">
+        <div className="text-[12px] text-green-700 font-medium">✓ Team SSH key 已配置并注册到你的 Aone 账号</div>
+        <div className="text-[11px] text-gray-500">重新进入任意 loop 后，knowledge / team repos 将自动用这把 key clone。</div>
+        <pre className="text-[10px] bg-gray-50 border border-gray-100 rounded p-2 overflow-x-auto whitespace-pre-wrap break-all">{publicKey}</pre>
+        <button type="button" onClick={onDone} className="self-end px-2.5 py-1 text-[11px] text-gray-700 border border-gray-200 rounded hover:bg-gray-50">Done</button>
+      </div>
+    )
+  }
+  return (
+    <div className="flex flex-col gap-2 border border-gray-200 rounded p-2.5">
+      <div className="text-[12px] text-gray-700 font-medium">Set up team SSH key</div>
+      <div className="text-[11px] text-gray-500 leading-relaxed">
+        你的 vault 还没有 SSH key，knowledge / team repos 无法 clone。粘贴一个
+        Aone Code <b>personal access token</b>（code.alibaba-inc.com → 个人设置）；
+        loopat 会生成 key 并注册到<b>你的</b> Aone 账号。token 仅本次使用、不会保存。
+      </div>
+      <input
+        type="password"
+        value={token}
+        onChange={(e) => setToken(e.target.value)}
+        placeholder="Aone Code personal access token"
+        className="w-full px-2 py-1.5 text-[12px] border border-gray-200 rounded focus:outline-none focus:border-gray-400"
+      />
+      {error && <div className="text-[11px] text-red-600 break-all">{error}</div>}
+      <div className="flex gap-2 justify-end">
+        <button type="button" onClick={onDone} className="px-2.5 py-1 text-[11px] text-gray-500 border border-gray-200 rounded hover:bg-gray-50">Cancel</button>
+        <button type="button" onClick={submit} disabled={!token.trim() || busy}
+          className="px-2.5 py-1 text-[11px] text-white bg-gray-900 rounded hover:bg-gray-700 disabled:opacity-50">
+          {busy ? "Setting up…" : "Generate + register"}
+        </button>
+      </div>
     </div>
   )
 }

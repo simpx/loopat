@@ -170,6 +170,12 @@ export const hostSecretsDir = (user: string) => join(LOOPAT_HOME, "host-secrets"
 export const hostDeployKeyPath = (user: string) => join(hostSecretsDir(user), "deploy-key")
 export const hostDeployKeyPubPath = (user: string) => join(hostSecretsDir(user), "deploy-key.pub")
 export const personalGitCryptKeyPath = (user: string) => join(hostSecretsDir(user), "git-crypt.key")
+
+// Workspace-level fallback SSH key for team-context clones (knowledge / notes).
+// Ops drops a read-only keypair here; users whose vault has no key yet fall
+// back to it for the SHARED context repos only (never for user repos / push).
+// "_workspace" can't collide with a real user: usernames must start alnum.
+export const workspaceContextKeyPath = () => join(LOOPAT_HOME, "host-secrets", "_workspace", "team-context-key")
 export const personalTokenUsagePath = (user: string) => join(personalLoopatDir(user), "token-usage.json")
 export const memberAggregateCachePath = () => join(LOOPAT_HOME, "cache", "member-aggregate.json")
 export const workspaceSecretsDir = () => join(workspaceDir(), "secrets")
