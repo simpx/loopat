@@ -60,7 +60,7 @@ import {
 import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadKnowledgeConfig, saveKnowledgeConfig, loadA2AConfig, saveA2AConfig, parseDefault, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
 import { getGitProvider } from "./git-providers"
 import { createApiToken, listApiTokens, revokeApiToken } from "./api-tokens"
-import { enqueueProvision, finalizeManagedRepoAfterImport, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
+import { enqueueProvision, finalizeManagedRepoAfterImport, provisionVaultKeyWithPat, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
 import { printBootstrapBanner, printReadyLine } from "./bootstrap"
 import { resolveProvider } from "./providers"
@@ -1839,6 +1839,21 @@ app.post("/api/personal/managed-repair", requireAuth, async (c) => {
   const r = await finalizeManagedRepoAfterImport(userId)
   if (!r.ok) return c.json({ error: r.error }, 400)
   return c.json({ ok: true })
+})
+
+// Vault-key setup for users who brought their OWN personal repo (non-managed).
+// Generates/reuses the host keypair, registers it on the caller's antcode
+// account via their PAT, writes it into the personal vault and pushes — so
+// team-repo clones (knowledge / notes / repos) stop running keyless. The PAT
+// is used in-request only, never persisted.
+app.post("/api/personal/vault-key", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const token = typeof body.token === "string" ? body.token.trim() : ""
+  if (!token) return c.json({ error: "Aone Code personal access token required" }, 400)
+  const r = await provisionVaultKeyWithPat(userId, token)
+  if (!r.ok) return c.json({ error: r.error }, 400)
+  return c.json({ ok: true, publicKey: r.publicKey })
 })
 
 // ── Workspace repo sync (knowledge / notes / repos/<name>) ──

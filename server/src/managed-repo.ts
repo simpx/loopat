@@ -496,3 +496,91 @@ export async function recoverOnStartup(): Promise<void> {
     console.warn(`[managed-repo] recoverOnStartup failed: ${e?.message ?? e}`)
   }
 }
+
+/**
+ * Vault-key setup for users who brought their OWN personal repo (non-managed).
+ *
+ * The managed flow gives users a vault SSH key as a side effect (generate →
+ * addUserKey on their antcode account → writeSandboxSshFiles → commit+push).
+ * Imported-repo users never get one, so every team-repo clone (knowledge /
+ * notes / repos) runs keyless and dies at "Host key verification failed".
+ *
+ * This runs the same key steps WITHOUT touching the repo provisioning:
+ *   1. ensurePersonalKeypair (idempotent — reuses the existing host keypair)
+ *   2. addUserKey: register the public key on the USER's antcode account via
+ *      their PAT (idempotent by title)
+ *   3. writeSandboxSshFiles into the personal vault (+ gitconfig if we learn
+ *      the identity from the PAT)
+ *   4. commit + push the (git-crypt-encrypted) ssh material to their repo
+ */
+export async function provisionVaultKeyWithPat(
+  userId: string,
+  pat: string,
+): Promise<{ ok: true; publicKey: string } | { ok: false; error: string }> {
+  const cfg = await loadConfig()
+  const gp = cfg.gitProvider
+  if (!gp) return { ok: false, error: "workspace gitProvider is not configured" }
+  if (gp.kind !== "antcode") {
+    return { ok: false, error: `vault-key setup via PAT is antcode-only (provider kind is "${gp.kind}")` }
+  }
+  if (!pat.trim()) return { ok: false, error: "personal access token required" }
+
+  const keypair = await ensurePersonalKeypair(userId)
+  if (!keypair.publicKey) {
+    return { ok: false, error: "ssh-keygen unavailable on host — install openssh-client and retry" }
+  }
+
+  const provider = getGitProvider(gp)
+  const antcode = provider as AntcodeUserKeyProvider
+  const validated = await antcode.validateUserToken(pat.trim())
+  if (!validated.ok) return { ok: false, error: `Aone Code token validation failed: ${validated.error}` }
+
+  const keyTitle = defaultDeployKeyTitle(gp.deployKeyTitle, userId)
+  try {
+    await antcode.addUserKey(pat.trim(), keyTitle, keypair.publicKey)
+  } catch (e: any) {
+    return { ok: false, error: `register account SSH key failed: ${e?.message ?? e}` }
+  }
+
+  const priv = hostDeployKeyPath(userId)
+  if (!existsSync(priv)) return { ok: false, error: "deploy keypair missing on host" }
+  const privateKey = await readFile(priv, "utf8")
+  try {
+    await writeSandboxSshFiles(userId, gp, privateKey, keypair.publicKey)
+  } catch (e: any) {
+    return { ok: false, error: `writeSandboxSshFiles failed: ${e?.message ?? e}` }
+  }
+  try {
+    await writeSandboxGitconfig(userId, gp, validated.name || validated.username || undefined, validated.email)
+  } catch {} // identity seeding is best-effort
+
+  // Commit + push the new (encrypted, via git-crypt filter) SSH material —
+  // same tail as finalizeManagedRepoAfterImport, minus the managed-state gate.
+  const dir = personalDir(userId)
+  try {
+    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
+  } catch {
+    return { ok: false, error: "personal/ has no remote configured — import didn't complete" }
+  }
+  try {
+    const email = validated.email ?? `${userId}@alibaba-inc.com`
+    const name = validated.name || validated.username || userId
+    await execFileP("git", ["-C", dir, "config", "user.email", email])
+    await execFileP("git", ["-C", dir, "config", "user.name", name])
+    await execFileP("git", ["-C", dir, "add", ".loopat/vaults/default/mounts/home/.ssh", ".loopat/vaults/default/mounts/home/.gitconfig"])
+    try {
+      await execFileP("git", ["-C", dir, "diff", "--cached", "--quiet"])
+      // no staged diff → key material already committed; registration above
+      // still ran, so this is a successful no-op.
+      return { ok: true, publicKey: keypair.publicKey }
+    } catch { /* staged diff exists → commit + push */ }
+    await execFileP("git", ["-C", dir, "commit", "-m", "loopat: add vault SSH key + ssh config (team-repo access)"])
+    await execFileP("git", ["-C", dir, "push", "origin", "HEAD"], {
+      env: { ...process.env, GIT_SSH_COMMAND: managedSshCommand(userId) },
+    })
+  } catch (e: any) {
+    const stderr = (e?.stderr ?? "").toString().trim()
+    return { ok: false, error: `commit/push of ssh material failed: ${stderr || e?.message || e}` }
+  }
+  return { ok: true, publicKey: keypair.publicKey }
+}

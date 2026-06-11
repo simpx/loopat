@@ -193,6 +193,20 @@ export async function listPersonalRepos(
   return { ok: j.ok !== false, repos: Array.isArray(j.repos) ? j.repos : [], login: j.login, error: j.error }
 }
 
+// Generate/reuse the host keypair, register it on the caller's Aone account
+// (their PAT, in-request only), write it into the personal vault and push.
+// Gives imported-repo users the vault key that team-repo clones need.
+export async function setupVaultKey(token: string): Promise<{ ok: boolean; publicKey?: string; error?: string }> {
+  const r = await apiFetch("/api/personal/vault-key", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token }),
+  })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { ok: false, error: j.error ?? `HTTP ${r.status}` }
+  return { ok: true, publicKey: j.publicKey }
+}
+
 export async function getPersonalStatus(): Promise<PersonalStatus | null> {
   const r = await apiFetch("/api/personal/status")
   if (!r.ok) return null

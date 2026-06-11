@@ -23,6 +23,7 @@ import {
   workspaceRepoDir,
   workspaceOriginsDir,
   workspaceOriginPath,
+  workspaceContextKeyPath,
   personalDir,
   personalKnowledgeDir,
   personalNotesDir,
@@ -408,10 +409,24 @@ export function ensureUserContext(user: string, vault: string = "default"): Prom
   // race on the same clone targets (see runExclusive).
   return runExclusive(`ctx:${user}:${vault}`, () => _ensureUserContext(user, vault))
 }
+// Keyless users fall back to the workspace team-context key (if ops installed
+// one) for the SHARED context repos. Read-only by convention; never used for
+// user repos or pushes — those still require the user's own vault key.
+function teamContextSshCommand(): string | null {
+  const key = workspaceContextKeyPath()
+  if (!existsSyncBase(key)) return null
+  try { chmodSync(key, 0o600) } catch {}
+  return `ssh -F /dev/null -i ${key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null`
+}
+
 async function _ensureUserContext(user: string, vault: string): Promise<string[]> {
   const errors: string[] = []
   const cfg = await loadPersonalConfig(user, vault)
-  const sshEnv = { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(user, vault) }
+  // knowledge/notes clone with the user's vault key; if the vault has no key
+  // (clone would run keyless and die at host-key verification), fall back to
+  // the workspace team-context key so the shared knowledge base still works.
+  const userSshCmd = userHasSshKey(user, vault) ? sshCommandForUser(user, vault) : (teamContextSshCommand() ?? sshCommandForUser(user, vault))
+  const sshEnv = { ...process.env, GIT_SSH_COMMAND: userSshCmd }
   // Clone-or-sync a PER-USER context main repo from `url` with the vault key.
   // STRICT, per the context model: personal wins even when empty — an empty url
   // means the dir is REMOVED so the loop sees nothing (no fallback to any
