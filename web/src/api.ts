@@ -1937,11 +1937,13 @@ export type A2ASettings = {
   card: { name: string; description: string }
   profiles: string[]
   vault: string
+  repo: string
   cardUrl: string
   endpoint: string
   hasKey: boolean
   availableProfiles: string[]
   availableVaults: string[]
+  availableRepos: string[]
 }
 export async function getA2A(): Promise<A2ASettings | null> {
   const r = await apiFetch("/api/a2a")
@@ -1952,6 +1954,7 @@ export async function saveA2A(patch: {
   card?: { name?: string; description?: string }
   profiles?: string[]
   vault?: string
+  repo?: string
 }): Promise<boolean> {
   const r = await apiFetch("/api/a2a", {
     method: "PUT",

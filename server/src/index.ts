@@ -1964,23 +1964,36 @@ app.get("/api/a2a", requireAuth, async (c) => {
   const cfg = await loadA2AConfig(userId)
   const { listVaults } = await import("./vaults")
   const { listProfiles } = await import("./profiles")
+  const { loadPersonalConfig } = await import("./config")
   const tokens = await listApiTokens(userId)
   const base = a2aPublicBase(c)
+  // Defensive: a malformed personal config or vault-env load failure shouldn't
+  // prevent the user from reading/editing the rest of their A2A settings.
+  // Fall back to an empty repo list and surface the cause in server logs.
+  let availableRepos: string[] = []
+  try {
+    const pcfg = await loadPersonalConfig(userId)
+    availableRepos = (pcfg.repos ?? []).map((r) => r.name)
+  } catch (e: any) {
+    console.warn(`[loopat] /api/a2a: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
+  }
   return c.json({
     card: { name: cfg.card?.name ?? "", description: cfg.card?.description ?? "" },
     profiles: cfg.profiles ?? [],
     vault: cfg.vault ?? "",
+    repo: cfg.repo ?? "",
     cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
     endpoint: `${base}/a2a/${encodeURIComponent(userId)}`,
     hasKey: tokens.some((t) => t.label === A2A_KEY_LABEL),
     availableProfiles: await listProfiles(userId),
     availableVaults: listVaults(userId),
+    availableRepos,
   })
 })
 app.put("/api/a2a", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
-  const patch: { card?: { name?: string; description?: string }; profiles?: string[]; vault?: string } = {}
+  const patch: { card?: { name?: string; description?: string }; profiles?: string[]; vault?: string; repo?: string } = {}
   if (body.card && typeof body.card === "object") {
     patch.card = {
       name: typeof body.card.name === "string" ? body.card.name.slice(0, 200) : undefined,
@@ -1989,6 +2002,7 @@ app.put("/api/a2a", requireAuth, async (c) => {
   }
   if (Array.isArray(body.profiles)) patch.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string")
   if (typeof body.vault === "string") patch.vault = body.vault
+  if (typeof body.repo === "string") patch.repo = body.repo
   await saveA2AConfig(userId, patch)
   return c.json({ ok: true })
 })
