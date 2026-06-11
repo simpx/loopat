@@ -1685,8 +1685,10 @@ export async function syncUiNotes(user: string): Promise<PersonalPushResult> {
 
 /**
  * Refresh = the pull half of the notes UI loop: fetch + ff-only merge
- * origin/main into the user's worktree. Skips silently if the worktree has
- * diverged (committed-but-unpushed local edits) — those reconcile on save.
+ * origin/main into the user's worktree. Tries ff-only first; on failure
+ * falls back to rebase so that kanban's local-only commits (focus/ edits
+ * that haven't been pushed yet) don't block a refresh. Only reports
+ * "diverged" when the rebase itself fails (a real same-file conflict).
  */
 export async function ffUpdateUiNotes(
   user: string,
@@ -1713,8 +1715,18 @@ export async function ffUpdateUiNotes(
     })
     return { ok: true }
   } catch {
-    // Not ff (local unpushed commits). Leave it; the next save rebases.
-    return { ok: false, diverged: true, error: "diverged — save your edits first" }
+    // Not ff — local has unpushed commits (e.g. kanban card added but not
+    // yet saved/pushed). Rebase onto origin so the refresh still succeeds.
+    try { await execFileP("git", ["-C", dir, "rebase", "--abort"]) } catch {}
+    try {
+      await execFileP("git", ["-C", dir, "rebase", `origin/${branch}`], {
+        env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+      })
+      return { ok: true }
+    } catch {
+      try { await execFileP("git", ["-C", dir, "rebase", "--abort"]) } catch {}
+      return { ok: false, diverged: true, error: "diverged — save your edits first" }
+    }
   }
 }
 
