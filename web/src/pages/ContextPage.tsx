@@ -265,7 +265,7 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
     const r = await refreshNotes()
     setBusy(false)
     if (r.ok) { setBehind(0); onRefreshedRef.current() }
-    else if (r.diverged) setMsg("你有未保存的编辑，先保存再刷新")
+    else if (r.diverged) setMsg("本地和远端有冲突，请先保存或丢弃本地改动后再刷新")
     else setMsg(r.error ?? "refresh failed")
   }, [])
 
