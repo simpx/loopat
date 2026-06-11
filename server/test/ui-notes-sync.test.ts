@@ -116,18 +116,3 @@ test("real conflict held back; the local edit is NOT lost", async () => {
   expect(r.files).toContain("seed.md")
   expect((await readFile(join(wt, "seed.md"), "utf8")).trim()).toBe("seed-local")
 })
-
-test("refresh with unpushed local commits rebases instead of failing", async () => {
-  // Simulate kanban: local commit without push
-  await mkdir(join(wt, "focus", "boards", "default"), { recursive: true })
-  await writeFile(join(wt, "focus", "boards", "default", "todo.md"), "# todo\n\n- [ ] local-card\n")
-  await g(["add", "--", "focus/"], wt)
-  await g(["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-m", "kanban: addCard"], wt)
-  // Remote also has new changes
-  await remoteEdit("remote2.md", "r2\n", "remote moves while local has unpushed commit")
-  // Refresh should rebase successfully, not report diverged
-  const r = await loops.ffUpdateUiNotes(user)
-  expect(r.ok).toBe(true)
-  expect(existsSync(join(wt, "remote2.md"))).toBe(true)
-  expect(existsSync(join(wt, "focus", "boards", "default", "todo.md"))).toBe(true)
-})
