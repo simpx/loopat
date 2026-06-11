@@ -59,11 +59,12 @@ import {
   loopDir,
   personalVaultMountsHomeDir,
 } from "./paths"
-import { loadConfig } from "./config"
+import { loadConfig, loadPersonalConfig, pickProvider } from "./config"
 import { DEFAULT_VAULT, ensureVaultSshPerms, listVaultHomeMounts } from "./vaults"
 import { hostExecDir, writeHostShims } from "./host-exec"
 import { resolveSandboxClaudeBinary } from "./claude-binary"
 import { parse as tomlParse, stringify as tomlStringify } from "smol-toml"
+import { withSpan } from "./tracer"
 
 const execFileP = promisify(execFile)
 
@@ -212,7 +213,10 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
   const virtualHome = V_HOME(createdBy)
   const mounts: VolumeMount[] = []
 
-  // /tmp: shared with host (for socat / mktemp / IPC sockets). Same as today.
+  // /tmp: shared with host (for socat / mktemp / IPC sockets). Kept enabled
+  // for the enterprise PTY path — term.ts builds the inner fish shell's
+  // XDG_DATA_HOME / XDG_RUNTIME_DIR under /tmp/loopat-fish-<loopId> host-side
+  // and relies on the container seeing them at the same path.
   mounts.push({ src: "/tmp", dst: "/tmp" })
 
   // $HOME: per-loop upper layer, persistent across container restarts. We
@@ -234,6 +238,10 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
     mounts.push({ src: cache, dst: cache })
   }
   mounts.push({ src: loopClaudeDir(loopId), dst: V_LOOP_CLAUDE(loopId) })
+  // Enterprise: knowledge stays ro unless this loop was explicitly granted
+  // knowledgeRw (meta.config.knowledge_rw → wired through loops/session/term).
+  // Upstream moved the gate to the promote edge; the enterprise build keeps
+  // the per-loop ro mount as the default write barrier.
   mounts.push({
     src: loopContextKnowledge(loopId),
     dst: V_CONTEXT_KNOWLEDGE,
@@ -393,6 +401,43 @@ export async function buildContainerEnv(opts: ContainerOptions): Promise<Record<
 }
 
 /**
+ * Build the unified env for a loop — used by BOTH SDK (session.ts) and PTY
+ * (term.ts). Every process inside the container sees the same env: vault
+ * secrets, provider credentials, CC config dir, compact threshold.
+ *
+ * Callers may layer terminal-only vars (TERM, XDG_*) on top at exec time.
+ */
+export async function buildLoopEnv(opts: {
+  loopId: string
+  driver: string
+  vault?: string
+  providerOverride?: string | null
+  modelIdOverride?: string
+}): Promise<Record<string, string>> {
+  const pCfg = await loadPersonalConfig(opts.driver, opts.vault)
+  const wCfg = await loadConfig()
+  const resolved = pickProvider(pCfg, wCfg, [opts.providerOverride], true)
+
+  const env: Record<string, string> = {
+    ...pCfg.vaultEnvs,
+    CLAUDE_CONFIG_DIR: V_LOOP_CLAUDE(opts.loopId),
+  }
+
+  if (resolved) {
+    env.ANTHROPIC_API_KEY = resolved.provider.apiKey
+    env.ANTHROPIC_BASE_URL = resolved.provider.baseUrl
+    // Per-tier / subagent models: written → pass native CC env; absent → CC defaults.
+    const pv = resolved.provider
+    if (pv.opus_model) env.ANTHROPIC_DEFAULT_OPUS_MODEL = pv.opus_model
+    if (pv.sonnet_model) env.ANTHROPIC_DEFAULT_SONNET_MODEL = pv.sonnet_model
+    if (pv.haiku_model) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = pv.haiku_model
+    if (pv.agent_model) env.CLAUDE_CODE_SUBAGENT_MODEL = pv.agent_model
+  }
+
+  return env
+}
+
+/**
  * Build the `podman create` argv (after "podman create"). The container is
  * named, labeled with the loop id + a config-hash so we can detect spec
  * drift and recreate when needed.
@@ -410,6 +455,9 @@ export async function buildPodmanCreateArgs(opts: ContainerOptions): Promise<str
 
   const args: string[] = [
     "--name", containerName(opts.loopId),
+    // Self-heal a stale name collision (orphan with our name from a crash) so a
+    // recreate doesn't loop on "name already in use" → 137; we own the name.
+    "--replace",
     "--label", `${LABEL_LOOP}=${opts.loopId}`,
     "--label", `${LABEL_WORKSPACE}=${WORKSPACE}`,
     // --userns=keep-id:uid=2000,gid=2000 maps whatever uid is running
@@ -442,6 +490,9 @@ export async function buildPodmanCreateArgs(opts: ContainerOptions): Promise<str
     // Shared bridge network so the serve container can reach loop
     // containers by name (aardvark-dns). Outbound API calls via NAT.
     "--network", LOOPAT_NETWORK,
+    // Reach the host's per-loop egress gateway (ANTHROPIC_BASE_URL) — claude
+    // dials host.containers.internal:<port>. host-gateway maps it to the host.
+    "--add-host", "host.containers.internal:host-gateway",
     "--hostname", `loop-${opts.loopId.slice(0, 8)}`,
     // Container cwd at creation; per-exec we override with -w.
     "--workdir", V_LOOP_WORKDIR(opts.loopId),
@@ -468,8 +519,6 @@ export async function buildPodmanCreateArgs(opts: ContainerOptions): Promise<str
     args.push("-p", `:${ep.internalPort}${proto}`)
   }
 
-  // Config hash. Covers mounts + opts but NOT env — see hashCreateArgs
-  // doc for why.
   const hash = hashCreateArgs(mounts, opts)
   args.push("--label", `${LABEL_CONFIG_HASH}=${hash}`)
 
@@ -482,17 +531,11 @@ export async function buildPodmanCreateArgs(opts: ContainerOptions): Promise<str
 }
 
 /**
- * Config hash: covers everything that, if changed, would require recreating
- * the container — mounts + loop-scoped opts. Deliberately EXCLUDES the env
- * map because different callers (term.ts / session.ts) legitimately pass
- * different extraEnv (PTY doesn't need ANTHROPIC_API_KEY; SDK does). If we
- * hashed env, those callers would force-recreate the container on every
- * activity flip, killing each other's exec'd processes with SIGKILL (the
- * actual bug behind "PTY exits 137 the moment a chat starts").
- *
- * Env still lands in `podman create --env` for convenience (so an exec
- * without explicit env inherits something sane), but the values that
- * actually matter at runtime should be passed at exec time anyway.
+ * Config hash: covers mounts + loop-scoped opts. Deliberately EXCLUDES env
+ * — env changes take effect on next session restart (podman exec --env),
+ * not via container recreation. The container is a long-lived shell; env
+ * is injected per-exec, matching CC's behavior where env changes need an
+ * explicit restart to take effect.
  */
 function hashCreateArgs(
   mounts: VolumeMount[],
@@ -508,8 +551,6 @@ function hashCreateArgs(
   for (const m of [...mounts].sort((a, b) => a.dst.localeCompare(b.dst))) {
     h.update(`vol\t${m.src}\t${m.dst}\t${m.ro ? "ro" : "rw"}\n`)
   }
-  // Ephemeral port set is part of create-args — must invalidate hash so
-  // toggling share rebuilds the container with new `-p` flags.
   for (const ep of [...(opts.ephemeralPorts ?? [])].sort((a, b) => a.internalPort - b.internalPort)) {
     h.update(`epport\t${ep.internalPort}\t${ep.protocol ?? "tcp"}\n`)
   }
@@ -619,7 +660,7 @@ export async function baseContainerfileHash(): Promise<string> {
 let _imageBuildInFlight: Promise<void> | null = null
 export async function ensureSandboxImage(opts?: { onProgress?: (msg: string) => void }): Promise<void> {
   if (_imageBuildInFlight) return _imageBuildInFlight
-  _imageBuildInFlight = (async () => {
+  _imageBuildInFlight = withSpan("ensureSandboxImage", async (span) => {
     const containerfile = join(LOOPAT_INSTALL_DIR, "server", "templates", "sandbox", "Containerfile")
     if (!existsSync(containerfile)) {
       throw new Error(`Cannot build sandbox image: Containerfile not found at ${containerfile}`)
@@ -634,6 +675,7 @@ export async function ensureSandboxImage(opts?: { onProgress?: (msg: string) => 
       // Re-tag so the unversioned SANDBOX_IMAGE name always points at the
       // latest built version.
       await runPodman(["tag", hashTag, SANDBOX_IMAGE], { allowFail: true })
+      span.setAttribute("sandbox.image.source", "cached")
       return
     }
 
@@ -650,6 +692,7 @@ export async function ensureSandboxImage(opts?: { onProgress?: (msg: string) => 
     if (pulled.code === 0) {
       await runPodman(["tag", remoteRef, hashTag], { allowFail: true })
       await runPodman(["tag", remoteRef, SANDBOX_IMAGE], { allowFail: true })
+      span.setAttribute("sandbox.image.source", "pulled")
       console.log(`[podman] sandbox image ready (pulled ${remoteRef})`)
       return
     }
@@ -674,8 +717,9 @@ export async function ensureSandboxImage(opts?: { onProgress?: (msg: string) => 
     if (r.code !== 0) {
       throw new Error(`sandbox image build failed: ${r.stderr || r.stdout}`)
     }
+    span.setAttribute("sandbox.image.source", "built")
     console.log(`[podman] sandbox image ready`)
-  })()
+  })
   try {
     await _imageBuildInFlight
   } finally {
@@ -754,9 +798,11 @@ export async function ensureLoopImage(loopId: string, opts?: { onProgress?: (msg
   const existing = _loopImageInFlight.get(tag)
   if (existing) return existing
 
-  const built = (async () => {
+  const built = withSpan("ensureLoopImage", async (span) => {
+    span.setAttribute("loop.id", loopId.slice(0, 8))
     const present = await runPodman(["image", "exists", tag], { allowFail: true })
     if (present.code === 0) {
+      span.setAttribute("loop.image.source", "cached")
       _loopWarnings.delete(loopId)
       return tag
     }
@@ -826,13 +872,14 @@ export async function ensureLoopImage(loopId: string, opts?: { onProgress?: (msg
         _loopWarnings.set(loopId, msg)
         return SANDBOX_IMAGE
       }
+      span.setAttribute("loop.image.source", "built")
       console.log(`[podman] loop image ${tag} ready`)
       _loopWarnings.delete(loopId)
     } finally {
       await rm(buildDir, { recursive: true, force: true }).catch(() => {})
     }
     return tag
-  })()
+  })
   _loopImageInFlight.set(tag, built)
   try {
     return await built
@@ -1212,6 +1259,8 @@ export async function ensureSandboxSshPerms(user: string, vault: string): Promis
  *   - running, hash drift   → stop + rm + create + start
  */
 export async function ensureContainer(opts: ContainerOptions, progress?: { onProgress?: (msg: string) => void }): Promise<void> {
+  return withSpan("ensureContainer", async (span) => {
+  span.setAttribute("loop.id", opts.loopId.slice(0, 8))
   await ensureLoopatNetwork()
   // Deterministically fix the vault ssh-key perms BEFORE the container that
   // bind-mounts them starts, so the first in-sandbox ssh authenticates reliably
@@ -1246,7 +1295,10 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   const curImageId = (await runPodman(["image", "inspect", "--format", "{{.Id}}", image])).stdout.trim()
 
   const cur = await inspectContainer(opts.loopId)
-  if (cur.running && cur.configHash === desiredHash && cur.imageId === curImageId) return
+  if (cur.running && cur.configHash === desiredHash && cur.imageId === curImageId) {
+    span.setAttribute("container.action", "noop")
+    return
+  }
   const tag = opts.loopId.slice(0, 8)
   if (cur.exists) {
     if (cur.configHash !== desiredHash || cur.imageId !== curImageId) {
@@ -1270,6 +1322,7 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   await runPodman(["create", ...createArgs])
   progress?.onProgress?.("Starting sandbox container…")
   await runPodman(["start", containerName(opts.loopId)])
+  }) // end withSpan("ensureContainer")
 }
 
 export async function stopContainer(loopId: string): Promise<void> {

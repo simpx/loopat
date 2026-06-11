@@ -154,6 +154,7 @@ export function Terminal({
     }
 
     const disposeData = term.onData((data) => {
+      // Enterprise: non-driver viewers may watch the pty but not type into it.
       if (!canWriteRef.current) return
       if (wsRef.current?.readyState === WebSocket.OPEN) {
         wsRef.current.send(JSON.stringify({ type: "data", data }))

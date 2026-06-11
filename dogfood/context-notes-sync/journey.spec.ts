@@ -21,7 +21,7 @@
  * notes.git log via `podman exec`.
  *
  * The harness (dogfood/playwright.config.ts + setup.ts) already booted the real
- * stack and preconfigured the `test` user ALREADY ONBOARDED with the idealab
+ * stack and preconfigured the `test` user ALREADY ONBOARDED with the anthropic
  * provider, roster repo roster1, and a knowledge repo whose `.loopat/config.json`
  * points notes at the fixture notes.git. We arrive logged in via storageState.
  */

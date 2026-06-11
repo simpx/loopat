@@ -67,7 +67,7 @@ async function copyText(text: string): Promise<boolean> {
  * "clean slate" — no git-crypt config and no tracked secrets. Anything else
  * the user has to fix outside loopat (rotate + fresh repo).
  */
-export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
+export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => void; initialToken?: string } = {}) {
   const [status, setStatus] = useState<PersonalStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [repoUrl, setRepoUrl] = useState("")
@@ -117,6 +117,22 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
       })
       .finally(() => setLoading(false))
   }, [])
+
+  // Device-flow hand-off: a token was obtained via GitHub login, so skip the
+  // paste step — prefill it and jump straight to the repo picker.
+  useEffect(() => {
+    if (!initialToken || loading) return
+    setGhToken(initialToken)
+    setGhBusy(true)
+    listPersonalRepos(initialToken)
+      .then((res) => {
+        if (!res.ok) { setGhError(res.error ?? "invalid token"); return }
+        setGhRepos(res.repos)
+        if (res.login) setGhLogin(res.login)
+        setStep("repo")
+      })
+      .finally(() => setGhBusy(false))
+  }, [initialToken, loading])
 
   const copyPub = async () => {
     if (!status?.publicKey) return
@@ -217,8 +233,8 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
   const ghProviderLabel = ghProvider === "github" ? "GitHub" : ghProvider
   const ghRepoExists = ghRepos.some((r) => r.name === ghRepoName.trim())
   const ghRepoWebUrl =
-    status?.gitHost?.baseUrl && ghLogin && ghRepoName.trim()
-      ? `${status.gitHost.baseUrl.replace(/\/+$/, "")}/${ghLogin}/${ghRepoName.trim()}`
+    ghLogin && ghRepoName.trim()
+      ? `${(status?.gitHost?.baseUrl ?? "https://github.com").replace(/\/+$/, "")}/${ghLogin}/${ghRepoName.trim()}`
       : null
 
   if (loading) {
@@ -255,7 +271,7 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
           />
           <button
             type="button"
-            onClick={() => copyBackup()}
+            onClick={copyBackup}
             className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[11px] rounded bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
           >
             {backupCopied ? "copied" : "copy"}
@@ -276,6 +292,16 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
           The deploy/SSH key alone only grants git access; it does not decrypt the
           vault.
         </div>
+        {ghRepoWebUrl && (
+          <a
+            href={ghRepoWebUrl}
+            target="_blank"
+            rel="noreferrer"
+            className="text-[11px] text-blue-600 hover:underline break-all w-fit"
+          >
+            Your personal repo: {ghRepoWebUrl} ↗
+          </a>
+        )}
         <div className="text-[11px] text-emerald-700 leading-relaxed bg-emerald-50 border border-emerald-200 rounded p-2">
           <b>Next:</b> if your providers need API keys, add them in{" "}
           <b>Settings → Providers</b> to start chatting.
@@ -417,8 +443,13 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
         ))}
       </div>
 
-      {/* Step 1: token */}
-      {step === "token" && (
+      {/* Device-flow hand-off: token prefilled, repos loading — skip the paste UI. */}
+      {step === "token" && initialToken && (
+        <div className="text-sm text-gray-400 py-8 text-center">loading your repos…</div>
+      )}
+
+      {/* ── Step 1: token ── */}
+      {step === "token" && !initialToken && (
         <div className="flex flex-col gap-3">
           <div className="text-[11px] text-gray-500 leading-relaxed">
             Paste your {ghProviderLabel} token. Loopat will list your repos so you can
@@ -516,7 +547,7 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
         />
         <button
           type="button"
-          onClick={() => copyPub()}
+          onClick={copyPub}
           className="absolute top-1.5 right-1.5 px-2 py-0.5 text-[11px] rounded bg-white border border-gray-300 text-gray-700 hover:bg-gray-100"
         >
           {copiedPub ? "copied" : "copy"}
@@ -756,7 +787,7 @@ export function PersonalRepoPanel({ onDone }: { onDone?: () => void } = {}) {
             <div className="text-[11px] text-gray-500">
               You'll get a one-time git-crypt key to back up right after.
             </div>
-            {ghRepoWebUrl && (
+            {ghRepoExists && ghRepoWebUrl && (
               <a
                 href={ghRepoWebUrl}
                 target="_blank"

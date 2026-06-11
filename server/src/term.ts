@@ -2,10 +2,10 @@ import { spawn, type IPty } from "bun-pty"
 import type { WSContext } from "hono/ws"
 import { mkdir, chmod } from "node:fs/promises"
 import { join } from "node:path"
-import { ensureContainer, buildPodmanExecArgs, markActive, markInactive, V_LOOP_WORKDIR, getLoopWarning } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, V_LOOP_WORKDIR, getLoopWarning } from "./podman"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
 import { effectiveDriver, getLoop, loopEphemeralPorts } from "./loops"
-import { loadPersonalConfig } from "./config"
+import { withSpan } from "./tracer"
 
 type Term = {
   proc: IPty
@@ -31,11 +31,11 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
   if (inflight) return inflight
 
   const tag = loopId.slice(0, 8)
-  const p = (async () => {
+  const p = withSpan("getOrSpawnTerm", async (span) => {
+    span.setAttribute("loop.id", tag)
     const meta = await getLoop(loopId)
     if (!meta) throw new Error(`loop ${loopId} not found`)
     const driver = effectiveDriver(meta)
-    const personalCfg = await loadPersonalConfig(driver, meta.config?.vault)
 
     // Inner shell: fish, baked into the sandbox image — no per-user override
     // (the base image ships a good interactive shell so users don't configure it).
@@ -60,15 +60,22 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
     // Only flips `preparing` on once a build/pull actually emits progress —
     // a warm loop (image cached) never fires onProgress, so the UI shows no
     // gate. After ensureContainer returns we clear it back to `ready`.
+    const loopEnv = await buildLoopEnv({
+      loopId,
+      driver,
+      vault: meta.config?.vault,
+    })
+
     let building = false
     await ensureContainer({
       loopId,
       createdBy: driver,
       vaultName: meta.config?.vault,
+      // Enterprise: managed-repo knowledge mount may be RW for owners.
       knowledgeRw: meta.config?.knowledge_rw,
       mountAllLoops: meta.config?.mount_all_loops,
       repo: meta.repo,
-      extraEnv: personalCfg.vaultEnvs,
+      extraEnv: loopEnv,
       ephemeralPorts: loopEphemeralPorts(meta),
     }, {
       onProgress: (msg) => {
@@ -85,7 +92,7 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
       command: "/bin/bash",
       args: ["-c", innerCmd],
       env: {
-        ...personalCfg.vaultEnvs,
+        ...loopEnv,
         TERM: "xterm-256color",
         XDG_DATA_HOME: fishData,
         XDG_RUNTIME_DIR: fishRuntime,
@@ -136,7 +143,7 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
     })
 
     return t
-  })()
+  })
 
   pending.set(loopId, p)
   try {

@@ -401,8 +401,8 @@ export default function AssistantMessage() {
   const isLast = useAuiState((s) => s.message.isLast);
   // Show retry on the last completed assistant message — works for both
   // provider errors and "I want a different answer" cases. Re-posts the most
-  // recent user message verbatim.
-  const showRetry = !isRunning && isLast;
+  // recent user message verbatim. Skip on bash echo messages (upstream guard).
+  const showRetry = !isRunning && isLast && !textContent.startsWith("```bash");
 
   const contentRef = useRef<HTMLDivElement | null>(null);
   const getMarkdown = useCallback(() => textContent, [textContent]);
@@ -531,11 +531,9 @@ export default function AssistantMessage() {
                     args={args}
                     result={result}
                     status={status}
-                    messageRunning={isRunning}
                     elapsedSeconds={toolProgress?.elapsed_time_seconds}
                     taskState={taskFromToolUseId}
                     toolCallId={toolCallId}
-                    partialJson={partialJson}
                   />
                 </ErrorBoundary>
               </div>

@@ -96,15 +96,8 @@ describe("buildVolumeMounts — core loop visibility", () => {
     expect(mounts.find((m) => m.dst === HOST_HOME)).toBeUndefined()
   })
 
-  test("knowledge is ro by default", async () => {
+  test("knowledge is rw — the gate moved to the promote edge", async () => {
     const mounts = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER })
-    const m = mounts.find((m) => m.dst === V_CONTEXT_KNOWLEDGE)
-    expect(m).toBeDefined()
-    expect(m!.ro).toBe(true)
-  })
-
-  test("knowledge becomes rw when knowledgeRw=true", async () => {
-    const mounts = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER, knowledgeRw: true })
     const m = mounts.find((m) => m.dst === V_CONTEXT_KNOWLEDGE)
     expect(m).toBeDefined()
     expect(m!.ro).toBeFalsy()
@@ -158,6 +151,11 @@ describe("buildPodmanCreateArgs — container shape", () => {
     expect(nameIdx).toBeGreaterThanOrEqual(0)
     expect(args[nameIdx + 1]).toBe(`loopat-${WORKSPACE}-${LOOP_ID}`)
     expect(containerName(LOOP_ID)).toBe(`loopat-${WORKSPACE}-${LOOP_ID}`)
+  })
+
+  test("creates with --replace so a stale name collision self-heals (no 137 loop)", async () => {
+    const args = await buildPodmanCreateArgs({ loopId: LOOP_ID, createdBy: USER })
+    expect(args).toContain("--replace")
   })
 
   test("uses the content-hash loopat-sandbox image (locally built, no docker hub at runtime)", async () => {

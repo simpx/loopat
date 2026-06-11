@@ -153,20 +153,20 @@ describe("loadPersonalConfig — ${VAR} resolution in provider.apiKey", () => {
   }
 
   test("provider apiKey ${VAR} resolves from vault envs", async () => {
-    await writeVaultEnv(USER, "default", "IDEALAB_API_KEY", "sk-secret-xyz")
+    await writeVaultEnv(USER, "default", "ANTHROPIC_API_KEY", "sk-secret-xyz")
     await writeConfig({
       providers: {
-        default: "idealab",
-        idealab: {
-          baseUrl: "https://idealab.example.com",
+        default: "anthropic",
+        anthropic: {
+          baseUrl: "https://anthropic.example.com",
           model: "claude-opus-4-7",
-          apiKey: "${IDEALAB_API_KEY}",
+          apiKey: "${ANTHROPIC_API_KEY}",
         },
       },
     })
     const cfg = await loadPersonalConfig(USER, "default")
-    expect(cfg.providers.idealab.apiKey).toBe("sk-secret-xyz")
-    expect(cfg.vaultEnvs.IDEALAB_API_KEY).toBe("sk-secret-xyz")
+    expect(cfg.providers.anthropic.apiKey).toBe("sk-secret-xyz")
+    expect(cfg.vaultEnvs.ANTHROPIC_API_KEY).toBe("sk-secret-xyz")
   })
 
   test("missing ${VAR} resolves to empty string (provider effectively disabled)", async () => {
@@ -193,6 +193,28 @@ describe("loadPersonalConfig — ${VAR} resolution in provider.apiKey", () => {
     })
     const cfg = await loadPersonalConfig(USER, "default")
     expect(cfg.providers.anthropic.apiKey).toBe("sk-literal-abc")
+  })
+
+  test("tier/agent models pass through provider config unchanged", async () => {
+    await writeConfig({
+      providers: {
+        default: "idealab/claude-opus-4-6",
+        idealab: {
+          baseUrl: "https://idealab.example.com/api/anthropic",
+          apiKey: "sk-literal-abc",
+          models: [{ id: "claude-opus-4-6", maxContextTokens: 1000000 }],
+          sonnet_model: "claude-opus-4-6",
+          haiku_model: "claude-opus-4-6",
+          agent_model: "claude-opus-4-6",
+        },
+      },
+    })
+    const cfg = await loadPersonalConfig(USER, "default")
+    expect(cfg.default).toBe("idealab/claude-opus-4-6")
+    expect(cfg.providers.idealab.sonnet_model).toBe("claude-opus-4-6")
+    expect(cfg.providers.idealab.haiku_model).toBe("claude-opus-4-6")
+    expect(cfg.providers.idealab.agent_model).toBe("claude-opus-4-6")
+    expect(cfg.providers.idealab.opus_model).toBeUndefined()
   })
 
   test("vaultEnvs exposes the loaded env map on cfg", async () => {

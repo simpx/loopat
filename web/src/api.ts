@@ -180,6 +180,9 @@ export type PersonalStatus = {
   gitHost?: { provider: string; baseUrl: string | null; defaultRepo?: string; tokenHelp?: string | null }
 }
 
+// List the user's repos for the onboarding picker ("personal"-named first).
+// `ok: false` means the token was rejected (or the request failed) — surface
+// `error` instead of treating it as an empty list.
 export async function listPersonalRepos(
   token: string,
 ): Promise<{ ok: boolean; repos: { name: string; path: string }[]; login?: string; error?: string }> {
@@ -234,7 +237,8 @@ export type OnboardingField = {
   type?: "password" | "text"
   help?: string
   placeholder?: string
-  action: "vault-env" | "personal-repo-token"
+  value?: string
+  action: "vault-env" | "personal-repo-token" | "provider-field"
 }
 export type OnboardingForm = {
   title: string
@@ -255,6 +259,7 @@ export type OnboardingShow =
       values?: { label: string; value: string }[]
       help?: { label: string; url: string }[]
     }
+  | { kind: "device"; title: string; description?: string }
 export type OnboardingStatus =
   | { gated: boolean; done: true }
   | { gated: boolean; done: false; show: OnboardingShow }
@@ -277,6 +282,26 @@ export async function submitOnboarding(
   const j = await r.json().catch(() => ({}))
   if (!r.ok) return { error: (j as any).error ?? `submit failed (${r.status})` }
   return j as OnboardingStatus
+}
+
+// GitHub device-flow login: start returns the code to show; poll runs until the
+// user approves and the personal repo is provisioned.
+export async function deviceStart(): Promise<{ device_code: string; user_code: string; verification_uri: string; interval: number } | { error: string }> {
+  const r = await apiFetch("/api/onboarding/device/start", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { error: (j as any).error ?? `device start failed (${r.status})` }
+  return j
+}
+
+export async function devicePoll(deviceCode: string): Promise<
+  { status: "pending" | "slow_down" } | { status: "error"; error: string } | { status: "ok"; token: string }
+> {
+  const r = await apiFetch("/api/onboarding/device/poll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ device_code: deviceCode }),
+  })
+  return (await r.json().catch(() => ({ status: "error", error: "poll failed" }))) as any
 }
 
 export async function exportPersonalCryptKey(
@@ -517,6 +542,9 @@ export async function createLoop(opts: {
    *  Empty/undefined = base + personal CLAUDE.md only, no plugins. */
   profiles?: string[]
   vault?: string
+  /** Context freshness as a git ref: "HEAD" (cached), "origin/HEAD" (latest),
+   *  or a sha/tag (snapshot). Applies to personal/knowledge/notes. */
+  context?: string
   /** Admin-only flags — still go via the internal `/api/loops` endpoint;
    *  v1 doesn't surface them. */
   knowledgeRw?: boolean
@@ -549,6 +577,7 @@ export async function createLoop(opts: {
       profiles: opts.profiles,
       vault: opts.vault,
       repo: opts.repo,
+      context: opts.context,
     }),
   })
   if (!r.ok) throw new Error(`createLoop failed (${r.status})`)
@@ -1577,10 +1606,18 @@ export async function getMemberTokenUsage(): Promise<{ members: MemberTokenUsage
 
 // ── admin presets ──
 
+export type ProviderPresetModel = string | { id: string; tier?: "opus" | "sonnet" | "haiku" }
+
 export type ProviderPreset = {
   name: string
   baseUrl: string
-  models: string[]
+  models: ProviderPresetModel[]
+}
+
+/** Normalize a preset model entry to { id, tier? }. */
+export function normalizePresetModel(m: ProviderPresetModel): { id: string; tier?: "opus" | "sonnet" | "haiku" } {
+  if (typeof m === "string") return { id: m }
+  return m
 }
 
 export type MiseToolPreset = {
@@ -1691,8 +1728,8 @@ export type ServeConfig = {
 export async function getServeConfig(): Promise<ServeConfig> {
   const r = await apiFetch("/api/serve/config")
   if (!r.ok) return {
-    serveEnabled: true, domain: "", ip: "127.0.0.1", baseUrl: "",
-    withPort: false, https: false, displayPort: 5173,
+    serveEnabled: true, domain: "nip.io", ip: "127.0.0.1", baseUrl: ".127.0.0.1.nip.io",
+    withPort: false, https: false, displayPort: 7788,
     serveDynamicEnabled: false, serveDynamicDomain: "", serveDynamicPortRange: "10000-20000",
     serveDynamicUdpEnabled: false, serveDynamicStaticEnabled: false,
     serveEphemeralEnabled: false, serveEphemeralDomain: "",
@@ -2252,6 +2289,34 @@ export async function createApiToken(label: string): Promise<{ tokenId: string; 
 export async function revokeApiToken(tokenId: string): Promise<boolean> {
   const r = await apiFetch(`/api/v1/me/tokens/${encodeURIComponent(tokenId)}`, {
     method: "DELETE",
+  })
+  return r.ok
+}
+
+// ── knowledge proposals (gated promote review&merge) ──────────────────────
+export type KnowledgeProposal = { branch: string; ahead: number; subjects: string[] }
+
+export async function listKnowledgeProposals(): Promise<KnowledgeProposal[]> {
+  const r = await apiFetch("/api/knowledge/proposals")
+  if (!r.ok) return []
+  return ((await r.json()).proposals ?? []) as KnowledgeProposal[]
+}
+
+export async function mergeKnowledgeProposal(branch: string): Promise<{ ok: boolean; error?: string; conflict?: boolean }> {
+  const r = await apiFetch("/api/knowledge/proposals/merge", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ branch }),
+  })
+  const body = await r.json().catch(() => ({}))
+  return r.ok ? { ok: true } : { ok: false, error: body.error, conflict: body.conflict }
+}
+
+export async function discardKnowledgeProposal(branch: string): Promise<boolean> {
+  const r = await apiFetch("/api/knowledge/proposals/discard", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ branch }),
   })
   return r.ok
 }

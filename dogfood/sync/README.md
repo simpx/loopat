@@ -12,7 +12,7 @@ converges. Integration truth = the fixture's bare repos read via `podman exec`;
 B's own server is the cross-check. The notes/personal "UI loop" is no-AI
 (`PUT /api/workspace/file?vault=notes` + `POST /api/notes/save` = ff+rebase
 push); S3 swaps that for a real loop AI. Preconditions FAIL-not-skip: `podman`,
-`IDEALAB_API_KEY`, `FIRST_RUN_AI_BASE_URL`.
+`ANTHROPIC_API_KEY`, `FIRST_RUN_AI_BASE_URL`.
 
 ## Cases
 
@@ -25,13 +25,13 @@ push); S3 swaps that for a real loop AI. Preconditions FAIL-not-skip: `podman`,
 | S5 | same-file conflict outside-loop → first lands, second ff-fails → kept-local + held back, NOT on SoT (the soul case) |
 | S6 | held-back recovery: only `save`/`behind`/`refresh` exist — no discard/force endpoint. take-remote (B rewrites file to origin's content) converges B's view; keep-mine is genuinely impossible (sticky conflicting commit → save always 409); SoT stays "A wins", no buried conflict |
 | S7 | deletion propagation: A deletes+saves a note → deletion commit lands origin → B refresh → gone on B; a delete converges like an edit |
-| S3 | the writer is a real loop AI on A → B converges at LOOP level (B spins a loop, sandbox clones notes from origin, `podman exec cat` shows the file) (runs last; one idealab turn) |
+| S3 | the writer is a real loop AI on A → B converges at LOOP level (B spins a loop, sandbox clones notes from origin, `podman exec cat` shows the file) (runs last; one anthropic turn) |
 
 ## Run
 
 ```sh
-export IDEALAB_API_KEY=$(cat ~/.loopat/personal/<you>/.loopat/vaults/default/envs/IDEALAB_API_KEY)
-export FIRST_RUN_AI_BASE_URL=https://idealab.alibaba-inc.com/api/anthropic
+export ANTHROPIC_API_KEY=$(cat ~/.loopat/personal/<you>/.loopat/vaults/default/envs/ANTHROPIC_API_KEY)
+export FIRST_RUN_AI_BASE_URL=https://api.anthropic.com
 bun run dogfood:sync
 ```
 

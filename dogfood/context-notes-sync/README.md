@@ -82,6 +82,6 @@ Behavioral + integration truth, never screenshots:
 ## Run
 
 ```sh
-export IDEALAB_API_KEY=$(cat ~/.loopat/personal/simpx/.loopat/vaults/default/envs/IDEALAB_API_KEY)
+export ANTHROPIC_API_KEY=$(cat ~/.loopat/personal/simpx/.loopat/vaults/default/envs/ANTHROPIC_API_KEY)
 bunx playwright test --config dogfood/playwright.config.ts dogfood/context-notes-sync/journey.spec.ts
 ```

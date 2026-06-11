@@ -19,12 +19,12 @@
  *   - `anthropic-beta: claude-code-20250219` + `user-agent: claude-code/*`
  *     headers are required for internal gateways (e.g. alibaba idealab) that
  *     UA-fingerprint Claude Code traffic. See team memory
- *     idealab-gateway-claude-code-ua.md.
+ *     idealab-gateway-claude-code-ua.md. (enterprise extension)
  */
 import { readFile } from "node:fs/promises"
 import { getLoop, patchLoopMeta, listLoops } from "./loops"
 import { loopHistoryPath } from "./paths"
-import { loadConfig, loadPersonalConfig, type ProviderConfig } from "./config"
+import { loadConfig, loadPersonalConfig, type ProviderConfig, getModelByTier, inferTier } from "./config"
 import { listTopics } from "./workspace"
 
 const MAX_USER_CHARS = 400
@@ -115,7 +115,7 @@ ${firstUser}${assistantBlock}`
 const AUTH_FAILED = Symbol("auth_failed")
 
 async function callForTitle(provider: ProviderConfig, userPrompt: string): Promise<string | null | typeof AUTH_FAILED> {
-  const activeModel = provider.models.find((m) => m.enabled !== false) ?? provider.models[0]
+  const activeModel = getModelByTier(provider, "haiku") ?? provider.models[0]
   if (!activeModel?.id) return AUTH_FAILED
   const url = provider.baseUrl.replace(/\/+$/, "") + "/v1/messages"
   const ctrl = new AbortController()
@@ -126,14 +126,17 @@ async function callForTitle(provider: ProviderConfig, userPrompt: string): Promi
       headers: {
         "content-type": "application/json",
         "anthropic-version": "2023-06-01",
+        // enterprise: internal gateways (alibaba idealab) UA-fingerprint Claude
+        // Code traffic — see idealab-gateway-claude-code-ua.md
         "anthropic-beta": "claude-code-20250219",
         "x-api-key": provider.apiKey,
         "user-agent": "claude-code/1.0.0",
       },
       body: JSON.stringify({
         model: activeModel.id,
-        max_tokens: 32,
+        max_tokens: 64,
         system: SYSTEM_PROMPT,
+        ...(!inferTier(activeModel.id) ? { thinking: { type: "disabled" } } : {}),
         messages: [{ role: "user", content: userPrompt }],
       }),
       signal: ctrl.signal,
@@ -171,12 +174,12 @@ export async function maybeAutoName(loopId: string): Promise<boolean> {
     const { firstUser, firstAssistant } = await extractFirstTurn(loopId)
     if (!firstUser) return false
 
+    const providers = await resolveProvidersForLoop(meta)
+    if (providers.length === 0) return false
+
     const allLoops = await listLoops()
     const topics = await listTopics(allLoops.map((l) => ({ id: l.id, title: l.title })))
     const candidates = topics.slice(0, MAX_TOPICS).map((t) => t.name)
-
-    const providers = await resolveProvidersForLoop(meta)
-    if (providers.length === 0) return false
 
     const prompt = buildUserPrompt(firstUser, firstAssistant, candidates)
     let title: string | null = null

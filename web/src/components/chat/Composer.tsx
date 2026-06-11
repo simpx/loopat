@@ -33,6 +33,7 @@ import { getChatHistory, appendChatHistory, readFile } from "@/api";
 const FALLBACK_CONTEXT_WINDOW = 200_000;
 const MAX_HISTORY = 500;
 const MAX_IMAGE_BYTES = 10 * 1024 * 1024; // 10MB per image — Anthropic's documented limit
+const MAX_IMAGES = 5; // Must match MAX_IMAGES_PER_MESSAGE in server/src/session.ts
 const ALLOWED_IMAGE_TYPES: ReadonlySet<string> = new Set([
   "image/png",
   "image/jpeg",
@@ -67,8 +68,23 @@ function readFileAsBase64(file: File): Promise<string> {
 
 let pendingImageCounter = 0;
 
+const MOBILE_QUERY = "(max-width: 767px)";
+function useIsMobile() {
+  const [mobile, setMobile] = useState(() =>
+    typeof window !== "undefined" && window.matchMedia(MOBILE_QUERY).matches,
+  );
+  useEffect(() => {
+    const mql = window.matchMedia(MOBILE_QUERY);
+    const handler = (e: MediaQueryListEvent) => setMobile(e.matches);
+    mql.addEventListener("change", handler);
+    return () => mql.removeEventListener("change", handler);
+  }, []);
+  return mobile;
+}
+
 export default function Composer({ pickedFile, editorSelection }: { pickedFile?: string | null; editorSelection?: { from: number; to: number } | null }) {
   const isRunning = useAuiState((s) => s.thread.isRunning);
+  const isMobile = useIsMobile();
   const hasInput = useAuiState(
     (s) => typeof s.composer.text === "string" && s.composer.text.trim().length > 0,
   );
@@ -100,11 +116,24 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
     });
   };
 
+  // Collect preview URLs to revoke after the component re-renders with
+  // pendingImages=[] — revoking synchronously before the re-render would
+  // break thumbnails for one frame.
+  const urlsToRevokeRef = useRef<string[]>([]);
+  useEffect(() => {
+    if (pendingImages.length === 0 && urlsToRevokeRef.current.length > 0) {
+      for (const u of urlsToRevokeRef.current) URL.revokeObjectURL(u);
+      urlsToRevokeRef.current = [];
+    }
+  }, [pendingImages]);
+
   const consumePendingImages = (): ImageInput[] => {
     const snapshot = pendingImages;
     if (snapshot.length === 0) return [];
+    // Schedule revocation for after the re-render (via the useEffect above)
+    // instead of revoking synchronously, which would show broken thumbnails.
+    urlsToRevokeRef.current = snapshot.map((p) => p.previewUrl);
     setPendingImages([]);
-    for (const p of snapshot) URL.revokeObjectURL(p.previewUrl);
     // Strip preview-only fields before sending.
     return snapshot.map((p) => ({
       mediaType: p.mediaType,
@@ -131,8 +160,20 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
     e.preventDefault();
     setPasteError(null);
 
+    // Enforce image count limit (aligned with backend MAX_IMAGES_PER_MESSAGE)
+    const currentCount = pendingImagesRef.current.length;
+    const remaining = MAX_IMAGES - currentCount;
+    if (remaining <= 0) {
+      setPasteError(`Maximum ${MAX_IMAGES} images per message.`);
+      return;
+    }
+    const accepted = files.slice(0, remaining);
+    if (accepted.length < files.length) {
+      setPasteError(`Only ${remaining} more image(s) allowed (max ${MAX_IMAGES}).`);
+    }
+
     const next: PendingImage[] = [];
-    for (const file of files) {
+    for (const file of accepted) {
       if (file.size > MAX_IMAGE_BYTES) {
         setPasteError(
           `Image is too large (${(file.size / (1024 * 1024)).toFixed(1)} MB > 10 MB).`,
@@ -318,7 +359,11 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
     if (e.key !== "ArrowUp" && e.key !== "ArrowDown") {
       suppressSlashRef.current = false;
     }
-    if (e.key === "Enter" && !e.shiftKey) {
+    // Send / enqueue on Enter — covers both pending images (which need our
+    // own handler) and plain text. ComposerPrimitive.Send still works for
+    // mouse clicks on the text-only path.
+    if (e.key === "Enter" && !e.nativeEvent.isComposing && !e.shiftKey) {
+      if (isMobile) return;
       const hasPending = pendingImagesRef.current.length > 0;
       if (isRunning || hasPending) {
         e.preventDefault();
@@ -356,9 +401,6 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
       return;
     }
   };
-
-  const hasPendingImages = pendingImages.length > 0;
-  const showSendButton = hasInput || hasPendingImages;
 
   return (
     <ComposerPrimitive.Root className="relative flex w-full flex-col" onSubmit={handleSubmit}>
@@ -464,7 +506,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
         <AgentMention />
 
         {/* Pasted-image previews */}
-        {hasPendingImages && (
+        {pendingImages.length > 0 && (
           <div className="flex flex-wrap items-center gap-2 px-1.5">
             {pendingImages.map((img) => (
               <div
@@ -502,6 +544,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
             aria-label="Message input"
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
+            submitMode={isMobile ? "none" : "enter"}
           />
 
           {/* Toolbar */}
@@ -560,7 +603,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
               />
 
               {/* Send / Enqueue button */}
-              {showSendButton && (
+              {(hasInput || pendingImages.length > 0) && (
                 isRunning ? (
                   <>
                     {/* "Send now": enqueue then background in-flight Bash /
@@ -590,7 +633,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
                       <ListOrderedIcon className="h-4 w-4" />
                     </Button>
                   </>
-                ) : hasPendingImages ? (
+                ) : pendingImages.length > 0 ? (
                   // Pasted images need to ride alongside text — bypass
                   // ComposerPrimitive.Send so the WS payload includes them.
                   <Button

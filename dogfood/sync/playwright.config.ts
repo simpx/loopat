@@ -5,13 +5,13 @@
  * pair of fully independent loopat installs — server A and server B, each with
  * its own LOOPAT_HOME, backend, and vite — that share ONE fixture sshd as the
  * common git origin. Each side registers its own user, builds its own
- * self-contained vault (fresh ed25519 + IDEALAB_API_KEY from env), and both
+ * self-contained vault (fresh ed25519 + ANTHROPIC_API_KEY from env), and both
  * pubkeys go into the fixture's authorized_keys. The cases drive A, push to
  * origin, and prove the change converges on B — context flow in the flesh.
  *
  * Five host ports: A_back A_vite B_back B_vite sshd (24001+, away from the
  * other tiers: e2e 20001, smoke 22001, first-run 23001). TWO temp LOOPAT_HOMEs.
- * podman / IDEALAB_API_KEY / FIRST_RUN_AI_BASE_URL missing -> FAIL, never skip.
+ * podman / ANTHROPIC_API_KEY / FIRST_RUN_AI_BASE_URL missing -> FAIL, never skip.
  *
  * Ports + dirs are decided here at config-load time and recorded in
  * sync/.test-meta.json; the fixture container + both backends come up in
@@ -64,7 +64,7 @@ function pickPorts(): { aBack: number; aVite: number; bBack: number; bVite: numb
 }
 
 requireCmd("podman", ["--version"], "podman not found — this test runs a real sshd container and must not be skipped");
-requireEnv("IDEALAB_API_KEY", "export it before running (real AI needs a real key; we never read it from disk)");
+requireEnv("ANTHROPIC_API_KEY", "export it before running (real AI needs a real key; we never read it from disk)");
 requireEnv(
   "FIRST_RUN_AI_BASE_URL",
   "set the AI provider base url (seeded into each server's personal config; never bake an internal endpoint into committed files)",

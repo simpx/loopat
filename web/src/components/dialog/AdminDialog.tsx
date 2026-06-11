@@ -10,7 +10,7 @@ const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13
 // OpenAI-compat endpoints (e.g. DashScope /compatible-mode/v1) speak the
 // OpenAI Chat Completions shape, not Anthropic's Messages API — they will
 // fail both the connection test and at runtime. Block client-side before
-// any fetch fires.
+// any fetch fires. (Enterprise constraint: loopat-inner only ships Anthropic.)
 const OPENAI_COMPAT_URL_RE = /\/compatible-mode\/v\d+/
 const OPENAI_COMPAT_WARN = "URL 看起来是 OpenAI 兼容端点，loopat 只支持 Anthropic Messages API"
 import {
@@ -29,6 +29,7 @@ import {
   testGitProviderConnection,
   keyscanGitHost,
   getAdminPresets,
+  normalizePresetModel,
   type AdminUser,
   type WorkspaceSettings,
   type ModelEntry,
@@ -466,7 +467,7 @@ export function WorkspacePanel() {
 
   const save = async () => {
     if (!draft) return
-    // Client-side guard: refuse to save OpenAI-compat URLs.
+    // Client-side guard: refuse to save OpenAI-compat URLs. (Enterprise: Anthropic-only.)
     for (const [name, p] of Object.entries(draft.providers)) {
       if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
         setErr(`${name}: ${OPENAI_COMPAT_WARN}`)
@@ -793,7 +794,7 @@ export function WorkspacePanel() {
                   providers: {
                     ...d.providers,
                     [p.name]: {
-                      models: p.models.map((id) => ({ id, enabled: true })),
+                      models: p.models.map((m) => { const n = normalizePresetModel(m); return { id: n.id, enabled: true } }),
                       baseUrl: p.baseUrl,
                       apiKey: "",
                       keyDirty: false,
@@ -958,9 +959,9 @@ export function ServePanel() {
           <div className="flex flex-col gap-3 pl-1">
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">Domain Suffix</label>
-              <input type="text" value={domain} onChange={(e) => setDomainState(e.target.value)} placeholder="preview.loopat-daily.alibaba-inc.com" className={inputClass} />
+              <input type="text" value={domain} onChange={(e) => setDomainState(e.target.value)} placeholder="nip.io" className={inputClass} />
               <p className="text-[11px] text-gray-400 mt-0.5">
-                URL: <code className="bg-gray-50 px-1 rounded">&lt;alias&gt;{baseUrl || ".&lt;domain&gt;"}</code>
+                URL: <code className="bg-gray-50 px-1 rounded">&lt;alias&gt;{baseUrl}</code>
               </p>
             </div>
             <div className="flex items-center gap-4">
@@ -981,10 +982,65 @@ export function ServePanel() {
         )}
       </section>
 
-      {/* Dynamic Port and Ephemeral Port sections hidden — these modes
-          require direct host port access (10000-20000 / random), which is
-          not available when only port 5173 is externally reachable.
-          Config state is preserved server-side; re-add UI when infra allows. */}
+      {/* ── Dynamic Port ── */}
+      <section className="border-t border-gray-200 pt-5">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-sm font-semibold text-gray-800">Dynamic Port</h3>
+          <Switch checked={dynEnabled} onCheckedChange={setDynEnabled} size="sm" />
+        </div>
+        <p className="text-xs text-gray-400 mb-3">
+          Direct TCP/UDP port forwarding — no domain needed. Access via <code className="bg-gray-50 px-1 rounded">host:port</code>.
+        </p>
+
+        {dynEnabled && (
+          <div className="flex flex-col gap-3 pl-1">
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">Domain / IP (optional)</label>
+              <input type="text" value={dynDomain} onChange={(e) => setDynDomain(e.target.value)} placeholder={ip || "auto-detect IP"} className={inputClass} />
+              <p className="text-[11px] text-gray-400 mt-0.5">
+                Leave empty to auto-detect. Access URL: <code className="bg-gray-50 px-1 rounded">{(dynDomain || ip || "&lt;ip&gt;")}:&lt;external-port&gt;</code>
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">Port Range</label>
+              <input type="text" value={dynPortRange} onChange={(e) => setDynPortRange(e.target.value)} placeholder="10000-20000" className={inputClass} />
+            </div>
+            <div className="flex items-center gap-4">
+              <label className="flex items-center gap-2 text-xs text-gray-700">
+                <Switch checked={dynUdpEnabled} onCheckedChange={setDynUdpEnabled} size="sm" /> Enable UDP
+              </label>
+              <label className="flex items-center gap-2 text-xs text-gray-700">
+                <Switch checked={dynStaticEnabled} onCheckedChange={setDynStaticEnabled} size="sm" /> Enable static file serving
+              </label>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ── Ephemeral Port ── */}
+      <section className="border-t border-gray-200 pt-5">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-sm font-semibold text-gray-800">Ephemeral Port</h3>
+          <Switch checked={ephEnabled} onCheckedChange={setEphEnabled} size="sm" />
+        </div>
+        <p className="text-xs text-gray-400 mb-3">
+          Per-loop random host port via <code className="bg-gray-50 px-1 rounded">podman -p :inner</code>.
+          The kernel picks an unused port on each loop container start — the URL changes after every restart.
+          Recommended when you don't need a stable URL and want zero port-conflict risk.
+        </p>
+
+        {ephEnabled && (
+          <div className="flex flex-col gap-3 pl-1">
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">Domain / IP (optional)</label>
+              <input type="text" value={ephDomain} onChange={(e) => setEphDomain(e.target.value)} placeholder={ip || "auto-detect IP"} className={inputClass} />
+              <p className="text-[11px] text-gray-400 mt-0.5">
+                Leave empty to auto-detect. Access URL: <code className="bg-gray-50 px-1 rounded">{(ephDomain || ip || "&lt;ip&gt;")}:&lt;random&gt;</code>
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
 
       <div className="flex items-center justify-end gap-3 pt-2 border-t border-gray-200">
         {error && <span className="text-xs text-red-500">{error}</span>}
@@ -999,10 +1055,12 @@ export function ServePanel() {
 
 // ── Git Provider panel ──
 //
-// Workspace-wide git provider used to auto-provision a personal repo for each
-// new user under a shared group/org. Single provider per workspace (admin
-// picks antcode OR github). Token field uses the same write-only pattern as
-// AI provider apiKey: GET hides the value, PUT with empty token preserves it.
+// Enterprise (loopat-inner) feature. Workspace-wide git provider used to
+// auto-provision a personal repo for each new user under a shared group/org.
+// Single provider per workspace (admin picks antcode OR github). Token field
+// uses the same write-only pattern as AI provider apiKey: GET hides the value,
+// PUT with empty token preserves it. Wired to server/src/git-providers.ts +
+// managed-repo.ts.
 
 type GitDraft = {
   kind: GitProviderKind

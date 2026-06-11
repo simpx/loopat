@@ -25,12 +25,16 @@ export type OnboardingField = {
   type?: "password" | "text"
   help?: string
   placeholder?: string
+  /** Prefill value (e.g. the seeded baseUrl/model) — user can edit. */
+  value?: string
   /**
    *  - "vault-env":           store the submitted value in the vault under `name`.
    *  - "personal-repo-token": use the submitted value as the git token to
    *                           provision + import the user's personal repo.
+   *  - "provider-field":      write to the default provider's `name` field
+   *                           (e.g. baseUrl, model) in personal config.json.
    */
-  action: "vault-env" | "personal-repo-token"
+  action: "vault-env" | "personal-repo-token" | "provider-field"
 }
 
 export type OnboardingForm = {
@@ -63,6 +67,7 @@ export type OnboardingView =
       show:
         | ({ kind: "form" } & OnboardingForm)
         | { kind: "route"; path: string; title?: string; description?: string }
+        | { kind: "device"; title: string; description?: string }
         | {
             kind: "info"
             title: string
@@ -112,6 +117,10 @@ export interface GitHostProvider {
      *  the provider can run its own "does this file/dir exist?" checks against
      *  e.g. `${repoDir}/.loopat/...`. The provider may import node:fs itself. */
     repoDir: string | null
+    /** Workspace-level provider config (from ~/.loopat/config.json), so the
+     *  provider can skip the "enter an API key" step when the workspace already
+     *  has keys configured for shared use. null when unreadable. */
+    workspaceConfig: Record<string, unknown> | null
   }): Promise<OnboardingView>
 
 

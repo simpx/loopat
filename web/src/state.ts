@@ -24,13 +24,14 @@ export type WorkspaceState = {
   showArchived: boolean
   setShowArchived: (b: boolean) => void
   refresh: () => Promise<void>
-  createLoop: (opts: { title: string; repo?: string; profiles?: string[]; vault?: string; knowledgeRw?: boolean; mountAllLoops?: boolean }) => Promise<LoopMeta>
+  createLoop: (opts: { title: string; repo?: string; profiles?: string[]; vault?: string; context?: string; knowledgeRw?: boolean; mountAllLoops?: boolean }) => Promise<LoopMeta>
   /** Distill a loop into a new child loop and prepend it to the list (so the
    *  sidebar updates without a manual refresh). */
   distillLoop: (id: string) => Promise<LoopMeta | null>
   setLoopArchived: (id: string, archived: boolean) => Promise<void>
   setLoopPublic: (id: string, isPublic: boolean) => Promise<void>
   setLoopTitle: (id: string, title: string) => Promise<LoopMeta | null>
+  updateLoopInPlace: (id: string, patch: Partial<LoopMeta>) => void
   requestDrive: (id: string) => Promise<void>
   takeDrive: (id: string) => Promise<void>
   newLoopDialogOpen: boolean
@@ -87,7 +88,7 @@ export function useWorkspaceState(): WorkspaceState {
     refresh()
   }, [showArchived, currentUser])
 
-  const createLoop = useCallback(async (opts: { title: string; repo?: string; profiles?: string[]; vault?: string; knowledgeRw?: boolean; mountAllLoops?: boolean }) => {
+  const createLoop = useCallback(async (opts: { title: string; repo?: string; profiles?: string[]; vault?: string; context?: string; knowledgeRw?: boolean; mountAllLoops?: boolean }) => {
     const m = await apiCreateLoop(opts)
     setLoops((prev) => [m, ...prev])
     return m
@@ -123,6 +124,10 @@ export function useWorkspaceState(): WorkspaceState {
     if (!updated) return null
     setLoops((prev) => prev.map((l) => (l.id === id ? updated : l)))
     return updated
+  }, [])
+
+  const updateLoopInPlace = useCallback((id: string, patch: Partial<LoopMeta>) => {
+    setLoops((prev) => prev.map((l) => (l.id === id ? { ...l, ...patch } : l)))
   }, [])
 
   // Listen for server-side meta updates (currently fires from auto-name). The
@@ -202,6 +207,7 @@ export function useWorkspaceState(): WorkspaceState {
     setLoopArchived,
     setLoopPublic,
     setLoopTitle,
+    updateLoopInPlace,
     requestDrive,
     takeDrive,
     newLoopDialogOpen,

@@ -10,9 +10,9 @@
  *      the fixture sshd) BEFORE the backend starts so it reads them on boot.
  *   2. Spawn the backend on the picked free port with the isolated LOOPAT_HOME.
  *   3. Register the test user (scaffolds personal/<user>/).
- *   4. Write the user's personal config (idealab provider) and build a
+ *   4. Write the user's personal config (anthropic provider) and build a
  *      SELF-CONTAINED vault: a FRESH ssh keypair (generated here, not copied
- *      from any real vault) + IDEALAB_API_KEY taken from the env. Add a
+ *      from any real vault) + ANTHROPIC_API_KEY taken from the env. Add a
  *      `loopat-fixture` ssh Host alias -> 127.0.0.1:<sshdPort>.
  *   5. Seed the fixture container's authorized_keys with that vault pubkey and
  *      create the bare repos (seed.sh).
@@ -159,10 +159,10 @@ async function globalSetup() {
   chmodSync(join(sshDir, "id_ed25519"), 0o600);
   // (b) the ONE real secret a fixture can't fake — the provider key — comes from
   //     the env, written into this temp (git-ignored, teardown-deleted) vault so
-  //     the loop's ${IDEALAB_API_KEY} resolves. Never read from disk, never committed.
+  //     the loop's ${ANTHROPIC_API_KEY} resolves. Never read from disk, never committed.
   const envsDir = join(vaultDir, "envs");
   mkdirSync(envsDir, { recursive: true });
-  writeFileSync(join(envsDir, "IDEALAB_API_KEY"), (process.env.IDEALAB_API_KEY ?? "") + "\n");
+  writeFileSync(join(envsDir, "ANTHROPIC_API_KEY"), (process.env.ANTHROPIC_API_KEY ?? "") + "\n");
   writeFileSync(
     join(sshDir, "config"),
     [
@@ -200,17 +200,29 @@ async function globalSetup() {
     console.warn(`[dogfood:setup] ssh-keyscan failed (host-key prompt may hang the push): ${e}`);
   }
 
-  // Personal config: idealab provider (apiKey resolved from vault), the roster
+  // Personal config: anthropic provider (apiKey resolved from vault), the roster
   // repo + knowledge pointer at the fixture.
+  // The model is provider-specific: official api.anthropic.com serves all tiers,
+  // but a single-model gateway (idealab opus-4-6) serves only one — and built-in
+  // subagents default to the haiku tier it doesn't have. The subagent-model
+  // suite points these at idealab via env to reproduce that 404 when the per-tier
+  // passthrough is missing; everything else uses the official default.
+  const baseUrl = process.env.LOOPAT_TEST_BASEURL || "https://api.anthropic.com";
+  const mainModel = process.env.LOOPAT_TEST_MODEL || "claude-opus-4-7";
   const personalConfig = {
     providers: {
-      default: "idealab/claude-opus-4-7",
-      idealab: {
-        models: [{ id: "claude-opus-4-7", enabled: true }],
-        baseUrl: "https://idealab.alibaba-inc.com/api/anthropic",
-        apiKey: "${IDEALAB_API_KEY}",
+      default: `anthropic/${mainModel}`,
+      anthropic: {
+        models: [{ id: mainModel, enabled: true }],
+        baseUrl,
+        apiKey: "${ANTHROPIC_API_KEY}",
         maxContextTokens: 1000000,
         enabled: true,
+        // Pin every built-in subagent to the one model this provider serves.
+        // Env passthrough → ANTHROPIC_DEFAULT_*_MODEL + CLAUDE_CODE_SUBAGENT_MODEL.
+        sonnet_model: mainModel,
+        haiku_model: mainModel,
+        agent_model: mainModel,
       },
     },
     knowledge: { git: `ssh://git@${hostIp}:${sshdPort}/srv/git/knowledge.git` },

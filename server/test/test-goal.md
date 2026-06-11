@@ -165,10 +165,10 @@ server/test/
 ### Provider apiKey resolution
 
 **G-PROV-01: ${VAR} in provider.apiKey resolves from vault envs**
-- **Given** `vaults/default/envs/IDEALAB_API_KEY=sk-xxx`, config.json apiKey=`${IDEALAB_API_KEY}`
+- **Given** `vaults/default/envs/ANTHROPIC_API_KEY=sk-xxx`, config.json apiKey=`${ANTHROPIC_API_KEY}`
 - **When** loadPersonalConfig runs
 - **Then**
-  - L1: `cfg.providers.idealab.apiKey === "sk-xxx"`
+  - L1: `cfg.providers.anthropic.apiKey === "sk-xxx"`
   - L3+: bwrap argv has `--setenv ANTHROPIC_API_KEY sk-xxx`
 
 **G-PROV-02: missing ${VAR} → empty apiKey**
@@ -240,11 +240,11 @@ server/test/
 ### Settings UI contract
 
 **G-SET-01: GET /api/settings/personal/disk never leaks resolved apiKey values**
-- **Given** config.json has apiKey=`${IDEALAB_API_KEY}` and vault has actual value "sk-secret"
+- **Given** config.json has apiKey=`${ANTHROPIC_API_KEY}` and vault has actual value "sk-secret"
 - **When** GET /api/settings/personal/disk
 - **Then**
   - L2: response body does NOT contain "sk-secret" anywhere
-  - L2: disk.providers.idealab.apiKey is the template string `"${IDEALAB_API_KEY}"`
+  - L2: disk.providers.anthropic.apiKey is the template string `"${ANTHROPIC_API_KEY}"`
 
 **G-SET-02: POST /api/settings/personal/value writes vault env**
 - **When** POST with `{name, value, vault}`

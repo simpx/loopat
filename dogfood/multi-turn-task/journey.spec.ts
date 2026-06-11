@@ -15,7 +15,7 @@
  * a stable assertion despite AI nondeterminism.
  *
  * The harness (dogfood/playwright.config.ts + setup.ts) already booted the real
- * stack and preconfigured the `test` user ALREADY ONBOARDED with the idealab
+ * stack and preconfigured the `test` user ALREADY ONBOARDED with the anthropic
  * provider and roster repo roster1. We arrive logged in via storageState.
  */
 import { test, expect, type Page } from "@playwright/test";
@@ -158,7 +158,7 @@ test("multi-turn task: AI reads README, writes a deterministic SUMMARY.md, and c
   await expect(preparingOverlay).toBeHidden({ timeout: 240_000 });
 
   // ── Step 4: send ONE instruction that forces several tool actions. This is the
-  //            step that spends idealab tokens. Crisp + deterministic so the AI
+  //            step that spends anthropic tokens. Crisp + deterministic so the AI
   //            completes the full tool chain reliably on the first run. ──
   const composer = page.getByRole("textbox", { name: "Message input" });
   await expect(composer).toBeVisible({ timeout: 15_000 });

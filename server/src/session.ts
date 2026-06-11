@@ -5,15 +5,19 @@ import { createWriteStream, mkdirSync, existsSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
 import { loopClaudeDir, loopDir, loopHistoryPath, personalSkillsDir, workspaceTeamSkillsDir } from "./paths"
+import { appendLoopUsage, appendLoopUsageClear, insertUsageDb, type UsageEntry } from "./usage"
 import { resolveSandboxClaudeBinary } from "./claude-binary"
-import { loadConfig, loadPersonalConfig, parseDefault, type ProviderConfig } from "./config"
+import { loadConfig, loadPersonalConfig, parseDefault, getModelByTier, pickProvider, type ProviderConfig } from "./config"
 import { buildLoopatAppend } from "./system-prompt"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
 import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
-import { ensureContainer, buildPodmanExecArgs, markActive, markInactive, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
+import { startLoopGateway, type LoopGateway } from "./egress-gateway"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
+import { tracer, withSpan } from "./tracer"
+import { SpanStatusCode, type Span } from "@opentelemetry/api"
 import { maybeAutoName } from "./auto-name"
 
 // Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
@@ -46,56 +50,13 @@ async function readSkillDescription(skillsDir: string, skillName: string): Promi
   }
 }
 
-/**
- * Pick a provider from personal + workspace configs given a candidate list,
- * applying the priority order — any personal provider beats any workspace
- * provider, so configuring a personal provider implicitly overrides the
- * workspace default even when no personal `default` is set:
- *   1. explicit candidates (caller-supplied: WS override, loop.meta.config)
- *   2. personal config's `default` field
- *   3. enumeration of personal providers (implicit personal default)
- *   4. workspace config's `default` field
- *   5. enumeration of workspace providers
- *
- * `requireKey=true` skips providers with empty apiKey and keeps walking.
- * Returns null when no match found. Pure function; tests use it directly.
- */
-export function pickProvider(
-  pCfg: { default: string; providers: Record<string, ProviderConfig> },
-  wCfg: { default?: string; providers?: Record<string, ProviderConfig> },
-  candidateNames: (string | null | undefined)[],
-  requireKey: boolean,
-): { name: string; provider: ProviderConfig } | null {
-  const names = [
-    ...candidateNames,
-    pCfg.default ? parseDefault(pCfg.default).providerName : undefined,
-    ...Object.keys(pCfg.providers),
-    wCfg.default ? parseDefault(wCfg.default).providerName : undefined,
-    wCfg.default,
-    ...Object.keys(wCfg.providers ?? {}),
-  ].filter(Boolean) as string[]
-  const seen = new Set<string>()
-  for (const name of names) {
-    if (seen.has(name)) continue
-    seen.add(name)
-    const p = pCfg.providers[name] ?? wCfg.providers?.[name]
-    if (p && p.enabled !== false && (!requireKey || p.apiKey)) return { name, provider: p }
-  }
-  return null
-}
+// pickProvider moved to config.ts to avoid circular deps (podman.ts also needs it).
+// Re-exported here for backward compat with tests that import from session.
+export { pickProvider } from "./config"
 
-/**
- * Mirror cli's ff(): explicit override wins; otherwise [1m] tag → 1M;
- * any claude opus-4-7/4-6/sonnet-4/sonnet-4-6 → still defaults to 200K
- * unless tagged [1m] (1M is opt-in via beta on those). Fallback 200K.
- */
 function resolveContextWindow(p: ProviderConfig, modelId?: string): number {
-  // Per-model override takes precedence
   const model = modelId ? p.models.find(m => m.id === modelId) : undefined
   if (model?.maxContextTokens && model.maxContextTokens > 0) return model.maxContextTokens
-  // Provider-level fallback
-  if (p.maxContextTokens && p.maxContextTokens > 0) return p.maxContextTokens
-  if (/\[1m\]/i.test(model?.id ?? p.models[0]?.id ?? "")) return 1_000_000
   return 200_000
 }
 
@@ -219,11 +180,19 @@ const IDLE_TIMEOUT_MS = Number(process.env.LOOPAT_SESSION_IDLE_MS) || 5 * 60 * 1
 
 /** Image attached to a queued/incoming user message. Mirrors Anthropic's
  *  Base64ImageSource so we can pass it straight to the SDK. */
-type ImageInput = {
+export type ImageInput = {
   mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp"
   data: string
   filename?: string
 }
+
+/** Maximum number of images per user message — shared across v1 API, WS
+ *  handler, and (as a number literal) the frontend Composer. Keep in sync
+ *  with the OpenAPI spec (api-v1-openapi.ts). */
+export const MAX_IMAGES_PER_MESSAGE = 5
+
+/** Regex for validating base64-encoded strings (RFC 4648 alphabet + padding). */
+export const BASE64_RE = /^[A-Za-z0-9+\/]*={0,2}$/
 
 type QueuedMessage = {
   text: string
@@ -255,6 +224,11 @@ class LoopSession {
   private generating = false
   private messageQueue: QueuedMessage[] = []
   private queueProcessing = false
+  private turnSpan: Span | null = null
+  private ttfbSpan: Span | null = null
+  private usageSession = 0
+  private currentDriver: string | null = null
+  private gateway: LoopGateway | null = null
 
   constructor(id: string) {
     this.id = id
@@ -289,21 +263,11 @@ class LoopSession {
   }
 
   /**
-   * Set the active provider. Takes effect on the next user message — the
-   * current claude-binary child (if any) is interrupted and torn down so
-   * `ensureStarted` re-spawns it with the new provider's env (baseUrl /
-   * apiKey / model). Conversation history is preserved via `--continue`,
-   * which reads the existing SDK jsonl on disk, so the swap is transparent
-   * to the user beyond the brief pause.
-   *
-   * Always returns true — provider switching is unconditional. The setter
-   * is fire-and-forget; the interrupt runs in the background, and the next
-   * sendUserText awaits the freshly-null `q` and re-enters ensureStarted.
-   *
-   * The pushIterable is also reset: the old `Query` is still holding the
-   * old iter, so a fresh push would race the dying-but-not-dead loop. The
-   * new query takes a brand-new iter; the orphaned iter is GC'd when the
-   * old Query's internal loop unwinds.
+   * Set the active provider. Takes effect on the next user message — each
+   * turn spawns a fresh claude binary via `ensureStarted`, which calls
+   * `buildLoopEnv` with the current `providerOverride`. No need to
+   * interrupt the running turn; the new provider applies naturally when
+   * the current response finishes and the next message triggers a new spawn.
    */
   setProvider(name: string | null) {
     this.providerOverride = name
@@ -374,7 +338,9 @@ class LoopSession {
       for (const line of raw.split("\n")) {
         if (!line) continue
         try {
-          this.history.push(JSON.parse(line))
+          const msg = JSON.parse(line)
+          this.history.push(msg)
+          if (msg.type === "clear-boundary") this.usageSession++
         } catch {}
       }
     } catch {}
@@ -382,6 +348,8 @@ class LoopSession {
 
   private async ensureStarted() {
     if (this.q) return
+    return withSpan("ensureStarted", async (rootSpan) => {
+    rootSpan.setAttribute("loop.id", this.id.slice(0, 8))
     const shouldContinue = await hasPriorSdkSession(this.id)
     const meta = await getLoop(this.id)
     if (!meta) {
@@ -391,10 +359,14 @@ class LoopSession {
     // all follow this user, not the immutable createdBy. Updated by the
     // /api/loops/:id/drive handoff endpoint; next spawn picks it up here.
     const driver = effectiveDriver(meta)
-    const resolved = await this.resolveProvider(meta, [
-      this.providerOverride,
-      meta.config?.default_model,
-    ], true)
+    this.currentDriver = driver
+
+    const resolved = await withSpan("resolveProvider", async () => {
+      return await this.resolveProvider(meta, [
+        this.providerOverride,
+        meta.config?.default_model,
+      ], true)
+    })
     if (!resolved) {
       throw new Error(`no provider with a valid apiKey for vault "${meta.config?.vault ?? "default"}" — set one in personal/${driver}/.loopat/vaults/${meta.config?.vault ?? "default"}/envs/`)
     }
@@ -407,44 +379,26 @@ class LoopSession {
     // Compose runs ONCE at loop creation (loops.ts:createLoop). At spawn we
     // only re-compose if the snapshot is missing — this happens for loops
     // created before the snapshot model landed, and self-heals on first spawn.
-    //
-    // The "compose once and freeze" semantics is what makes principle 1
-    // (old loops never change) work: subsequent admin pushes to knowledge
-    // don't affect a loop that's already been materialized.
     const composedSettingsPath = join(loopClaudeDir(loopId), "settings.json")
     if (!existsSync(composedSettingsPath)) {
       await composeLoopClaudeConfig(loopId, driver, meta.config?.profiles)
     }
-    // Ensure host CC has every marketplace registered + every enabled plugin
-    // installed. The CC binary resolves enabledPlugins natively at spawn time
-    // when CLAUDE_CODE_SYNC_PLUGIN_INSTALL is set (see extraEnv below).
+
     await ensureLoopPluginsInstalled(loopId)
 
-    // Nuke CC's MCP-related cache files that linger across spawns:
-    //   `.credentials.json`         — CC's ephemeral OAuth state.
-    //   `mcp-needs-auth-cache.json` — CC's "this server needs auth" short-circuit.
-    // Tokens flow through vault envs/MCP_*_TOKEN now, substituted into the
-    // workspace `mcpServers[*].headers.Authorization` template by the spawned
-    // binary at startup. Stale CC cache files would shortcircuit that, so we
-    // clear them every spawn.
+    // Nuke CC's MCP-related cache files that linger across spawns.
+    // Tokens flow through vault envs now; stale cache would shortcircuit that.
     for (const f of [".credentials.json", "mcp-needs-auth-cache.json"]) {
       try {
         await rm(join(loopClaudeDir(loopId), f), { force: true })
       } catch {}
     }
 
-    // mcpServers come straight from the merged settings.json (workspace +
-    // profiles + personal — compose wrote it to loops/<id>/.claude/settings.json
-    // above). Any `${VAR}` references in headers / env are substituted by the
-    // spawned claude binary against its own process env — which inherits the
-    // vault envs we inject into extraEnv below.
     const mergedSettingsPath = join(loopClaudeDir(loopId), "settings.json")
     let mcpServers: Record<string, any> = {}
     if (existsSync(mergedSettingsPath)) {
       try {
         const merged = JSON.parse(await readFile(mergedSettingsPath, "utf8"))
-        // Strip loopat-only inline metadata (e.g. `x-loopat-resource`, used by
-        // the MCP setup UI) so the SDK / CC only sees standard MCP fields.
         mcpServers = Object.fromEntries(
           Object.entries((merged.mcpServers ?? {}) as Record<string, any>).map(([name, srv]) => {
             if (srv && typeof srv === "object") {
@@ -460,33 +414,22 @@ class LoopSession {
       }
     }
 
-    // Build sandbox env. Order matters: vault envs first (so the spawned binary
-    // can substitute ${VAR} in mcpServers headers passed via SDK options),
-    // then platform-controlled vars (which can't be overridden by a stray
-    // vault env file).
-    const personalCfg = await loadPersonalConfig(driver, meta.config?.vault)
-    // Anthropic-compatible gateways (e.g. bailian claude-code-proxy) accept the
-    // key only as Authorization: Bearer; the default Anthropic API uses
-    // x-api-key. The SDK maps ANTHROPIC_AUTH_TOKEN→Bearer and
-    // ANTHROPIC_API_KEY→x-api-key. Set the chosen one and blank the other so an
-    // inherited value can't shadow the active scheme.
-    const authEnv: Record<string, string> = provider.authScheme === "bearer"
-      ? { ANTHROPIC_AUTH_TOKEN: provider.apiKey, ANTHROPIC_API_KEY: "" }
-      : { ANTHROPIC_API_KEY: provider.apiKey, ANTHROPIC_AUTH_TOKEN: "" }
-    const extraEnv: Record<string, string> = {
-      ...personalCfg.vaultEnvs,
-      ...authEnv,
-      ANTHROPIC_BASE_URL: provider.baseUrl,
-      CLAUDE_CONFIG_DIR: V_LOOP_CLAUDE(loopId),
-      CLAUDE_CODE_SYNC_PLUGIN_INSTALL: "1",
-    }
-    // Override cli's hardcoded model→context-window map for gateway-routed
-    // models. Both env vars are required (cli checks DISABLE_COMPACT first
-    // to enable the override path, then reads CLAUDE_CODE_MAX_CONTEXT_TOKENS).
-    // Per-model override takes precedence over provider-level.
-    //
-    // Resolve the active model: loop meta override first, then personal
-    // config default model, then first enabled, then models[0].
+    const extraEnv = await buildLoopEnv({
+      loopId,
+      driver,
+      vault: meta.config?.vault,
+      providerOverride: this.providerOverride ?? meta.config?.default_model,
+      modelIdOverride: meta.config?.default_model_id,
+    })
+
+    // Per-loop egress gateway: claude → gateway (plaintext over bridge) →
+    // provider (https). Records full req/resp to trace.jsonl. Lives with the
+    // session; reachable from the sandbox at host.containers.internal:<port>.
+    // Always route through the gateway (future remap/usage/audit home); trace
+    // to disk only when LOOPAT_EGRESS_TRACE — otherwise pure transparent hop.
+    if (!this.gateway) this.gateway = startLoopGateway(loopId, extraEnv.ANTHROPIC_BASE_URL ?? provider.baseUrl, !!process.env.LOOPAT_EGRESS_TRACE)
+    extraEnv.ANTHROPIC_BASE_URL = `http://host.containers.internal:${this.gateway.port}`
+
     let modelId: string | undefined = meta.config?.default_model_id
     if (!modelId) {
       const pCfg = await loadPersonalConfig(driver, meta.config?.vault)
@@ -496,31 +439,15 @@ class LoopSession {
       }
     }
     const activeModel = (modelId ? provider.models.find(m => m.id === modelId) : undefined)
-      ?? provider.models.find(m => m.enabled !== false)
       ?? provider.models[0]
-    const contextTokenOverride = activeModel?.maxContextTokens ?? provider.maxContextTokens
-    if (contextTokenOverride && contextTokenOverride > 0) {
-      extraEnv.DISABLE_COMPACT = "1"
-      extraEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(contextTokenOverride)
-    }
-    // Mise toolchain: baked into the per-loop image at ensureLoopImage
-    // build time. The image's ENV puts /opt/loopat-mise/shims on PATH, so
-    // every process inside the container (SDK + PTY) finds the right
-    // toolchain — no host-side activation needed here.
-    //
+    const autoCompactWindow = activeModel?.maxContextTokens
     // Ensure the per-loop podman container exists and is running. Idempotent:
-    // if the container is already up with the same config-hash, no-op. Both
-    // this SDK driver AND the PTY (term.ts) call ensureContainer with the
-    // same options, so they end up sharing one container (same PID / Mount /
-    // IPC namespace) — that's the whole point of the podman refactor.
-    // Mirrors term.ts: only raise the `preparing` gate once a build/pull
-    // actually emits progress; clear it to `ready` once the container is up.
+    // if the container is already up with the same config-hash, no-op.
     let building = false
     await ensureContainer({
       loopId,
       createdBy: driver,
       vaultName: meta.config?.vault,
-      knowledgeRw: meta.config?.knowledge_rw,
       mountAllLoops: meta.config?.mount_all_loops,
       repo: meta.repo,
       extraEnv,
@@ -539,7 +466,7 @@ class LoopSession {
     const claudeBinary = getClaudeBinary()
     if (DEBUG) {
       const tag = loopId.slice(0, 8)
-      console.error(`[sdk:${tag}] config: provider=${providerName} model=${activeModel?.id ?? "?"} baseUrl=${provider.baseUrl} auth=${provider.authScheme === "bearer" ? "bearer" : "x-api-key"} apiKey=${provider.apiKey ? `<set len=${provider.apiKey.length}>` : "<empty>"}`)
+      console.error(`[sdk:${tag}] config: provider=${providerName} model=${resolved?.provider.models[0]?.id ?? "?"} baseUrl=${provider.baseUrl} apiKey=${provider.apiKey ? `<set len=${provider.apiKey.length}>` : "<empty>"}`)
       console.error(`[sdk:${tag}] config: continue=${shouldContinue} cwd=${V_LOOP_WORKDIR(loopId)} CLAUDE_CONFIG_DIR=${V_LOOP_CLAUDE(loopId)}`)
       console.error(`[sdk:${tag}] config: binary=${claudeBinary}`)
     }
@@ -550,11 +477,13 @@ class LoopSession {
         cwd: V_LOOP_WORKDIR(loopId),
         env: {
           ...process.env,
-          CLAUDE_CONFIG_DIR: V_LOOP_CLAUDE(loopId),
-          ...authEnv,
-          ANTHROPIC_BASE_URL: provider.baseUrl,
+          ...extraEnv,
         },
         model: activeModel?.id ?? "",
+        thinking: { type: "adaptive" },
+        settings: {
+          ...(autoCompactWindow && autoCompactWindow > 0 ? { autoCompactWindow } : {}),
+        },
         permissionMode: this.currentPermissionMode,
         // Required by SDK when using permissionMode: "bypassPermissions"
         ...(this.currentPermissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
@@ -566,6 +495,12 @@ class LoopSession {
         forwardSubagentText: true,
         agentProgressSummaries: true,
         mcpServers,
+        // External marketplace plugins (enabledPlugins in settings.json) are
+        // resolved natively by the inner SDK now — ~/.claude/plugins/ is
+        // ro-bound wholesale, so installed_plugins.json + each installPath is
+        // reachable inside the sandbox. The only thing we still pass via
+        // `plugins:` is the loopat-shipped builtin, which lives under
+        // LOOPAT_INSTALL_DIR (not in CC's plugin cache).
         plugins: [{ type: "local" as const, path: BUILTIN_LOOPAT_PLUGIN_PATH }],
         stderr: (s) => console.error(`[sdk:${loopId.slice(0, 8)}] ${s.trimEnd()}`),
         pathToClaudeCodeExecutable: claudeBinary,
@@ -789,6 +724,7 @@ class LoopSession {
       },
     })
     this.consume(this.q)
+    }) // end withSpan("ensureStarted")
   }
 
   private async consume(q: Query) {
@@ -807,7 +743,12 @@ class LoopSession {
           const event = (msg as any).event?.type ? ` event=${(msg as any).event.type}` : ""
           console.error(`[sdk:${tag}] msg ${msg.type}${subtype}${event}`)
         }
-        // Track generating state: init → true, result → false
+        // Track generating state: init → true, result → false.
+        // End TTFB span on first assistant content.
+        if (msg.type === "assistant" && this.ttfbSpan) {
+          this.ttfbSpan.end()
+          this.ttfbSpan = null
+        }
         if (msg.type === "system" && (msg as any).subtype === "init") {
           this.generating = true
         } else if (msg.type === "result") {
@@ -816,6 +757,8 @@ class LoopSession {
           this.q = null
           this.processNextInQueue()
           resultReceived = true
+          this.turnSpan?.end()
+          this.turnSpan = null
           // Fire-and-forget: try to auto-name the loop if title is still
           // "untitled". maybeAutoName() is fully idempotent + best-effort
           // (no-ops if title is already set or user has opted out).
@@ -847,6 +790,9 @@ class LoopSession {
           this.history.push(msg)
           this.persist(msg)
         }
+        if (msg.type === "result" && (msg as any).modelUsage) {
+          this.persistUsage(msg as any)
+        }
         this.broadcast(msg)
         this.updateStatus(msg)
       }
@@ -866,6 +812,12 @@ class LoopSession {
         this.history.push(err as any)
         this.persist(err)
         this.broadcast(err)
+        if (this.turnSpan) {
+          this.turnSpan.recordException(e as Error)
+          this.turnSpan.setStatus({ code: SpanStatusCode.ERROR, message: msg })
+          this.turnSpan.end()
+          this.turnSpan = null
+        }
       }
     } finally {
       // If a new Query was started by processNextInQueue() above, skip cleanup —
@@ -882,6 +834,9 @@ class LoopSession {
       this.history.push(result as any)
       this.broadcast(result)
       if (this.subscribers.size === 0) this.scheduleIdleCleanup()
+      // Clean up any dangling trace spans
+      if (this.ttfbSpan) { this.ttfbSpan.end(); this.ttfbSpan = null }
+      if (this.turnSpan) { this.turnSpan.end(); this.turnSpan = null }
     }
   }
 
@@ -890,6 +845,35 @@ class LoopSession {
     appendFile(loopHistoryPath(this.id), JSON.stringify(stamped) + "\n").catch((e) => {
       console.error("[loopat] persist failed", e)
     })
+  }
+
+  private persistUsage(msg: { modelUsage: Record<string, any> }) {
+    const ts = new Date().toISOString()
+    const user = this.currentDriver ?? "unknown"
+    const entries: UsageEntry[] = []
+    for (const [model, u] of Object.entries(msg.modelUsage)) {
+      const input = u?.inputTokens ?? 0
+      const output = u?.outputTokens ?? 0
+      if (input === 0 && output === 0) continue
+      entries.push({
+        ts,
+        loopId: this.id,
+        user,
+        model,
+        input,
+        output,
+        cacheRead: u?.cacheReadInputTokens ?? 0,
+        cacheCreate: u?.cacheCreationInputTokens ?? 0,
+        session: this.usageSession,
+      })
+    }
+    if (entries.length === 0) return
+    appendLoopUsage(this.id, entries).catch((e) => {
+      console.error("[loopat] usage.jsonl write failed", e)
+    })
+    try { insertUsageDb(entries) } catch (e) {
+      console.error("[loopat] usage.db insert failed", e)
+    }
   }
 
   private broadcast(msg: any) {
@@ -1048,16 +1032,6 @@ class LoopSession {
     // and surface as `<plugin>:<skill>`. Best-effort pre-spawn seed so the
     // chip shows useful numbers before CC's init payload arrives; CC's init
     // is the authoritative list.
-    //
-    // ensureLoopPluginsInstalled writes plugins into CC's global
-    // installed_plugins.json so that lookupPluginInstallPath can resolve them.
-    // Without this call the path lookup returns null (spawn-time only), leaving
-    // the slash menu empty for plugin commands until the first message.
-    try {
-      await ensureLoopPluginsInstalled(this.id)
-    } catch (e: any) {
-      console.warn(`[session ${this.id.slice(0,8)}] pre-seed plugin install failed: ${e?.message ?? e}`)
-    }
     try {
       const settingsPath = join(loopClaudeDir(this.id), "settings.json")
       if (existsSync(settingsPath)) {
@@ -1086,6 +1060,8 @@ class LoopSession {
   }
 
   async attach(ws: WSContext) {
+    return withSpan("session.attach", async (span) => {
+    span.setAttribute("loop.id", this.id.slice(0, 8))
     await this.historyLoaded
     const state: SubscriberState = { pending: [] }
     this.subscribers.set(ws, state)
@@ -1110,7 +1086,6 @@ class LoopSession {
             } catch {}
           }
           const activeModel = (attachModelId ? resolved.provider.models.find(m => m.id === attachModelId) : undefined)
-            ?? resolved.provider.models.find(m => m.enabled !== false)
             ?? resolved.provider.models[0]
           const activeModelId = activeModel?.id ?? ""
           ws.send(JSON.stringify({
@@ -1203,7 +1178,10 @@ class LoopSession {
     }
     this.cancelIdleCleanup()
     this.broadcastViewers()
+    span.setAttribute("session.viewers", this.subscribers.size)
+    span.setAttribute("session.history_size", this.history.length)
     console.log(`[loop:${this.id.slice(0, 8)}] attach → viewers=${this.subscribers.size}`)
+    }) // end withSpan("session.attach")
   }
 
   detach(ws: WSContext) {
@@ -1213,6 +1191,13 @@ class LoopSession {
     console.log(`[loop:${this.id.slice(0, 8)}] detach → viewers=${this.subscribers.size}`)
   }
 
+  /** Push an arbitrary message into history + persist (no broadcast — caller
+   *  sends the result via another channel). Used by shell (!) commands. */
+  injectHistory(msg: any) {
+    this.history.push(msg)
+    this.persist(msg)
+  }
+
   async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[]) {
     updateLoopStatus(this.id, `User: ${text.slice(0, 50)}${text.length > 50 ? "..." : ""}`)
     if (this.generating || this.messageQueue.length > 0 || this.queueProcessing) {
@@ -1220,6 +1205,16 @@ class LoopSession {
       this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
       return
     }
+    // Start a turn-level span that covers ensureStarted + SDK handoff.
+    // The TTFB child span (started here, ended in consume on first assistant msg)
+    // measures how long until the user sees the first AI output.
+    const turnSpan = tracer.startSpan("session.turn", {
+      attributes: { "loop.id": this.id.slice(0, 8), "turn.input_len": text.length },
+    })
+    this.turnSpan = turnSpan
+    this.ttfbSpan = tracer.startSpan("session.ttfb", {
+      attributes: { "loop.id": this.id.slice(0, 8) },
+    })
     try {
       await this._pushUserMessage(text, permissionMode, images)
     } catch (e: any) {
@@ -1227,6 +1222,12 @@ class LoopSession {
       const message = e?.message ?? String(e)
       console.error(`[loopat] sendUserText failed for ${this.id}: ${message}`)
       this.broadcast({ type: "error", message })
+      turnSpan.recordException(e as Error)
+      turnSpan.setStatus({ code: SpanStatusCode.ERROR, message })
+      turnSpan.end()
+      this.turnSpan = null
+      this.ttfbSpan?.end()
+      this.ttfbSpan = null
     }
   }
 
@@ -1241,23 +1242,12 @@ class LoopSession {
     }
   }
 
-  /**
-   * Return a snapshot of the persisted SDK message history.
-   *
-   * Read-only — shallow copy to keep callers from mutating internal state.
-   * Excludes ephemeral live-feed events (stream_event / tool_progress) since
-   * those are never pushed into `this.history` (see consume loop ~line 839).
-   *
-   * Awaits `historyLoaded` so first call after restart sees the full
-   * on-disk replay, not an empty array.
-   *
-   * Used by the v1 `GET /loops/:id/messages` endpoint to give SSE clients a
-   * recovery path: after socket-B drops mid-turn, the client can fetch the
-   * full message list (including the consolidated `assistant` text blocks
-   * the SDK emits after a turn completes) instead of relying on the
-   * snapshot's `assistant_text_so_far`, which is in-memory and resets on
-   * each `result` event.
-   */
+  /** Return the full persisted message history for this session. Awaits the
+   *  initial disk load so a freshly-attached session returns its replayed
+   *  history rather than an empty list. Used by the v1 read-only endpoint
+   *  (GET /loops/:id/messages) as a recovery path after a socket drops
+   *  mid-turn — the client fetches the consolidated message list instead of
+   *  relying on the in-memory snapshot. */
   async getHistory(): Promise<SDKMessage[]> {
     await this.historyLoaded
     return [...this.history]
@@ -1433,6 +1423,7 @@ class LoopSession {
     // will be `podman stop`'d after CONTAINER_IDLE_MS unless something else
     // (e.g. PTY subscribers) keeps it active.
     markInactive(this.id, "sdk")
+    if (this.gateway) { try { this.gateway.stop() } catch {}; this.gateway = null }
     if (this.q) {
       try { await this.q.interrupt() } catch {}
       this.q = null
@@ -1556,8 +1547,12 @@ class LoopSession {
     } catch {
       // projects/ doesn't exist yet — nothing to do; SDK state is already empty
     }
-    // 3. Append boundary marker (in-memory + jsonl + broadcast).
-    const marker = { type: "clear-boundary" as const, ts: new Date().toISOString(), by }
+    // 3. Increment usage session counter and record in usage.jsonl.
+    this.usageSession++
+    const ts = new Date().toISOString()
+    appendLoopUsageClear(this.id, this.usageSession, ts).catch(() => {})
+    // 4. Append boundary marker (in-memory + jsonl + broadcast).
+    const marker = { type: "clear-boundary" as const, ts, by }
     this.history.push(marker as any)
     this.persist(marker)
     this.broadcast(marker)

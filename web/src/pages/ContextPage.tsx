@@ -8,7 +8,7 @@
  *   - Header buttons: distill (notes), edit by loop (non-secret), edit (non-knowledge)
  *   - Save → auto-commit (server side)
  */
-import { NavLink, useParams, useNavigate, useSearchParams } from "react-router-dom"
+import { NavLink, useParams, useNavigate, useSearchParams, useOutletContext } from "react-router-dom"
 import {
   vaultList,
   vaultListResult,
@@ -38,6 +38,10 @@ import {
   type SyncResource,
   type RepoSyncStatus,
   type PersonalStatus,
+  listKnowledgeProposals,
+  mergeKnowledgeProposal,
+  discardKnowledgeProposal,
+  type KnowledgeProposal,
 } from "../api"
 import { useEffect, useState, useCallback, useRef, type FormEvent } from "react"
 import { useWorkspace } from "../ctx"
@@ -189,6 +193,10 @@ function SyncWidget({ resource, canPush = true }: { resource: SyncResource; canP
   )
 }
 
+// Enterprise (managed-repo) personal-vault sync widget. Drives the managed
+// personal repo's pull/push via getPersonalStatus / pullPersonalVault /
+// pushPersonalVault — only shown when the personal vault is imported and has a
+// remote. Kept inner-only; upstream has no managed personal repo.
 function PersonalSyncWidget() {
   const [status, setStatus] = useState<PersonalStatus | null>(null)
   const [loaded, setLoaded] = useState(false)
@@ -253,6 +261,58 @@ function PersonalSyncWidget() {
   )
 }
 
+// Knowledge proposals — the review&merge half of the gated promote
+// (docs/context-flow.md "Gates"). Loops commit knowledge onto their local
+// loop/<id> ref and stop; this widget lists those proposals and lets the
+// driver merge (fetch→merge→push with their key) or discard each.
+function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
+  const [proposals, setProposals] = useState<KnowledgeProposal[]>([])
+  const [busy, setBusy] = useState<string | null>(null)
+  const [msg, setMsg] = useState<string | null>(null)
+
+  const refresh = useCallback(async () => {
+    setProposals(await listKnowledgeProposals())
+  }, [])
+  useEffect(() => { void refresh() }, [refresh])
+
+  if (proposals.length === 0) return null
+  return (
+    <div className="px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1 text-[11px]">
+      <div className="text-gray-500 font-medium">proposals (review &amp; merge)</div>
+      {proposals.map((p) => (
+        <div key={p.branch} className="flex items-center gap-1.5">
+          <span className="truncate flex-1 min-w-0 text-gray-700" title={p.subjects.join("\n")}>
+            {p.branch.replace(/^loop\//, "").slice(0, 8)} · {p.subjects[0] ?? ""} {p.ahead > 1 ? `(+${p.ahead - 1})` : ""}
+          </span>
+          <button
+            onClick={async () => {
+              setBusy(p.branch); setMsg(null)
+              const r = await mergeKnowledgeProposal(p.branch)
+              setBusy(null)
+              if (r.ok) { onMerged(); void refresh() } else setMsg(r.error ?? "merge failed")
+            }}
+            disabled={busy !== null}
+            className="px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
+          >{busy === p.branch ? "merging…" : "merge"}</button>
+          <button
+            onClick={async () => {
+              setBusy(p.branch)
+              await discardKnowledgeProposal(p.branch)
+              setBusy(null); void refresh()
+            }}
+            disabled={busy !== null}
+            className="px-1.5 h-5 rounded border border-gray-200 text-gray-500 hover:bg-gray-100 disabled:opacity-40"
+          >discard</button>
+        </div>
+      ))}
+      {msg && <span className="text-red-600 truncate" title={msg}>{msg}</span>}
+    </div>
+  )
+}
+
+// notes is edited through a per-user UI-loop worktree. This bar polls how far
+// behind origin you are (every 5s — a hint, never an auto-refresh) and offers a
+// manual Refresh (ff-pull). On open it pulls once to start from the latest.
 function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
   const [behind, setBehind] = useState(0)
   const [busy, setBusy] = useState(false)
@@ -265,12 +325,14 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
     const r = await refreshNotes()
     setBusy(false)
     if (r.ok) { setBehind(0); onRefreshedRef.current() }
-    else if (r.diverged) setMsg("本地和远端有冲突，请先保存或丢弃本地改动后再刷新")
+    else if (r.diverged) setMsg("你有未保存的编辑，先保存再刷新")
     else setMsg(r.error ?? "refresh failed")
   }, [])
 
+  // On open: pull once to start from the latest.
   useEffect(() => { void doRefresh() }, [doRefresh])
 
+  // Poll how far behind origin we are, every 5s. No auto-refresh — just the hint.
   useEffect(() => {
     const tick = () => notesBehind().then(setBehind).catch(() => {})
     tick()
@@ -336,6 +398,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
   const [creating, setCreating] = useState<{ type: "file" | "folder"; path: string } | null>(null)
   const [newName, setNewName] = useState("")
   const isMobile = useIsMobile()
+  const { mobileChromeVisible } = useOutletContext<{ mobileChromeVisible: boolean }>()
 
   // initialize expansion and file selection from ?file= query param
   const initRef = useRef(false)
@@ -620,6 +683,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
         {VAULT_TAGLINE[vault]}
       </div>
       {vault === "knowledge" && <SyncWidget resource={vault} />}
+      {vault === "knowledge" && <ProposalsWidget onMerged={() => setReloadKey((k) => k + 1)} />}
       {vault === "notes" && <NotesSyncBar onRefreshed={() => setReloadKey((k) => k + 1)} />}
       {vault === "personal" && <PersonalSyncWidget />}
     </aside>
@@ -627,7 +691,8 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
 
   return (
     <div className="flex h-full w-full">
-      {isMobile ? (
+      {/* Rail — hidden on mobile when chrome toggled off */}
+      {isMobile && !mobileChromeVisible ? null : isMobile ? (
         <>
           {sidebarOpen ? (
             <div className="fixed inset-0 z-30" onClick={() => setSidebarOpen(false)}>
@@ -894,7 +959,8 @@ function DocView({
         vaultBacklinks(vault, path).then(setBacklinks)
         // notes + personal live on shared remotes and are UNGATED — push the
         // save right away (ff-only; a real conflict is held back, the local edit
-        // kept). knowledge is GATED (promote via a distill loop), so it only
+        // kept). knowledge is GATED on the promote edge (proposals reviewed
+        // in the sidebar widget), so it only
         // commits locally here and is pushed via its own promote flow.
         if (vault === "notes") {
           const sync = await saveNotes()
@@ -936,6 +1002,8 @@ function DocView({
   }
 
   const startDistill = async () => {
+    // Distill into knowledge runs with knowledge_rw so the loop can write onto
+    // its loop/<id> ref → surfaces as a proposal in the sidebar ProposalsWidget.
     const m = await ws.createLoop({ title: `distill ${path} → knowledge`, knowledgeRw: true })
     navigate(`/loop/${m.id}`)
   }
@@ -1310,9 +1378,10 @@ function NewFileDialog({
 }
 
 // ============================================================================
-// ReposPane: the repo roster — PERSONAL, in personal/<user>/.loopat/config.json.
-// Repos are cloned on demand at loop creation; this page just edits the roster.
-// Saving writes straight to the user's own config.json.
+// ReposPane: the repo roster — declared in the KNOWLEDGE repo's
+// .loopat/config.json (enterprise managed-repo model). Repos are cloned on
+// demand at loop creation; this page edits the roster and "Save + promote"
+// commits + pushes back to the knowledge repo (needs write access to it).
 // ============================================================================
 
 function ReposPane() {

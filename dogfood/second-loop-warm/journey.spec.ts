@@ -29,7 +29,7 @@
  * deterministic signal that cannot pass under the old per-workspace tagging.
  *
  * The harness (dogfood/playwright.config.ts + setup.ts) already booted the real
- * stack and preconfigured the `test` user ALREADY ONBOARDED with the idealab
+ * stack and preconfigured the `test` user ALREADY ONBOARDED with the anthropic
  * provider and roster repos roster1 + roster2. We arrive logged in via
  * storageState.
  */
