@@ -28,6 +28,7 @@ export function A2ASection() {
   const [description, setDescription] = useState("")
   const [profiles, setProfiles] = useState<string[]>([])
   const [vault, setVault] = useState("")
+  const [repo, setRepo] = useState("")
   const [saving, setSaving] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
   const [newKey, setNewKey] = useState<string | null>(null)
@@ -41,6 +42,7 @@ export function A2ASection() {
     setDescription(r.card.description)
     setProfiles(r.profiles)
     setVault(r.vault)
+    setRepo(r.repo ?? "")
   }
   useEffect(() => { load() }, [])
 
@@ -49,9 +51,22 @@ export function A2ASection() {
 
   const save = async () => {
     setSaving(true)
-    const ok = await saveA2A({ card: { name, description }, profiles, vault })
-    setSaving(false)
-    if (ok) { setSavedFlash(true); setTimeout(() => setSavedFlash(false), 1500); load() }
+    try {
+      const ok = await saveA2A({ card: { name, description }, profiles, vault, repo })
+      if (ok) {
+        setSavedFlash(true)
+        setTimeout(() => setSavedFlash(false), 1500)
+        load()
+      } else {
+        // saveA2A returned false on non-OK HTTP — surface a minimal hint
+        // without a global toast (this section is its own self-contained card).
+        console.warn("[A2ASection] saveA2A returned not-ok")
+      }
+    } catch (e) {
+      console.error("[A2ASection] save failed:", e)
+    } finally {
+      setSaving(false)
+    }
   }
 
   const regenKey = async () => {
@@ -62,6 +77,9 @@ export function A2ASection() {
   }
 
   if (!a2a) return null
+
+  // Defensive: tolerate older backends that don't return availableRepos.
+  const availableRepos = a2a.availableRepos ?? []
 
   return (
     <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 space-y-3">
@@ -128,6 +146,19 @@ export function A2ASection() {
             <option value="">default</option>
             {a2a.availableVaults.filter((v) => v !== "default").map((v) => (
               <option key={v} value={v}>{v}</option>
+            ))}
+          </select>
+        </div>
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-gray-500">Repo</span>
+          <select
+            value={repo}
+            onChange={(e) => setRepo(e.target.value)}
+            className="h-7 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500"
+          >
+            <option value="">none</option>
+            {availableRepos.map((r) => (
+              <option key={r} value={r}>{r}</option>
             ))}
           </select>
         </div>

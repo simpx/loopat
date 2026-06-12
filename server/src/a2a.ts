@@ -89,6 +89,10 @@ type ParsedMsg = {
   taskId?: string
   source?: string
   loopTitle?: string
+  /** Per-message override for the loop's repo (name from caller's repo roster).
+   *  Falls through to A2AUserConfig.repo when absent. Only consulted when
+   *  creating a new loop — ignored for sessionId / contextId resumption. */
+  repo?: string
   importParts: ImportPart[]
 }
 
@@ -131,6 +135,7 @@ function parseMessage(params: any): ParsedMsg {
       : (typeof message.taskId === "string" && message.taskId ? message.taskId : undefined),
     source: typeof meta.source === "string" ? meta.source : undefined,
     loopTitle: typeof meta.loopTitle === "string" && meta.loopTitle ? meta.loopTitle : undefined,
+    repo: typeof meta.repo === "string" && meta.repo ? meta.repo : undefined,
     importParts,
   }
 }
@@ -318,6 +323,10 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
   if (!contextId) contextId = `ctx_${randomBytes(8).toString("hex")}`
 
   const title = parsed.loopTitle || parsed.text.slice(0, 60) || "a2a"
+  // Repo selection: per-message metadata.repo wins, otherwise fall back to the
+  // user's A2A default (cfg.repo). Both must name an entry in the caller's
+  // personal repo roster — /api/v1/loops validates and returns 4xx if not.
+  const repo = parsed.repo || cfg.repo || undefined
   const res = await fetch(`${SELF_BASE}/api/v1/loops`, {
     method: "POST",
     headers: { authorization: callerAuth, "content-type": "application/json" },
@@ -325,6 +334,7 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
       title,
       profiles: cfg.profiles && cfg.profiles.length ? cfg.profiles : undefined,
       vault: cfg.vault || undefined,
+      repo,
       metadata: { a2a_context_id: contextId },
     }),
   })

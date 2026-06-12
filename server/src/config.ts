@@ -549,6 +549,9 @@ export type A2AUserConfig = {
   card?: { name?: string; description?: string }
   profiles?: string[]
   vault?: string
+  /** Default repo (name from PersonalConfig.repos) for loops created via A2A.
+   *  Per-message metadata.repo overrides this. */
+  repo?: string
 }
 function a2aConfigPath(user: string): string {
   return join(personalLoopatDir(user), "a2a.json")
@@ -567,6 +570,7 @@ export async function saveA2AConfig(user: string, patch: A2AUserConfig): Promise
     card: patch.card !== undefined ? patch.card : cur.card,
     profiles: patch.profiles !== undefined ? patch.profiles : cur.profiles,
     vault: patch.vault !== undefined ? patch.vault : cur.vault,
+    repo: patch.repo !== undefined ? patch.repo : cur.repo,
   }
   const p = a2aConfigPath(user)
   await mkdir(dirname(p), { recursive: true })
