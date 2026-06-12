@@ -309,6 +309,11 @@ function CitationLink({
         "text-blue-600 underline underline-offset-2 hover:text-blue-500",
         className,
       )}
+      // href/title are destructured out of props above (for the citation
+      // branch), so they are NOT in `rest` — without re-passing them this
+      // anchor rendered with no href at all: looked like a link, didn't click.
+      href={href}
+      title={title}
       target="_blank"
       rel="noopener noreferrer"
       {...rest}
