@@ -739,6 +739,11 @@ export async function savePersonalDisk(
       .filter((r) => r.name && r.git)
   }
 
+  // ① 新增：支持 knowledge 字段
+  if (patch.knowledge !== undefined) {
+    disk.knowledge = patch.knowledge
+  }
+
   await mkdir(personalLoopatDir(user), { recursive: true })
   await writeFile(personalLoopatConfigPath(user), JSON.stringify(disk, null, 2) + "\n")
   clearPersonalCache(user)

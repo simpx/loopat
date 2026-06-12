@@ -419,6 +419,18 @@ function teamContextSshCommand(): string | null {
   return `ssh -F /dev/null -i ${key} -o IdentitiesOnly=yes -o StrictHostKeyChecking=accept-new -o UserKnownHostsFile=/dev/null`
 }
 
+// ── Git URL normalization for repo identity comparison ──
+function normalizeGitUrl(u: string): string {
+  return u
+    .replace(/^git@([^:]+):/, "https://$1/")
+    .replace(/\.git$/, "")
+    .toLowerCase()
+}
+
+function isDifferentRepo(a: string, b: string): boolean {
+  return normalizeGitUrl(a) !== normalizeGitUrl(b)
+}
+
 async function _ensureUserContext(user: string, vault: string): Promise<string[]> {
   const errors: string[] = []
   const cfg = await loadPersonalConfig(user, vault)
@@ -437,8 +449,31 @@ async function _ensureUserContext(user: string, vault: string): Promise<string[]
       return false
     }
     if (existsSyncBase(join(dir, ".git"))) {
-      const has = await execFileP("git", ["-C", dir, "remote", "get-url", "origin"]).then(() => true).catch(() => false)
-      await execFileP("git", ["-C", dir, "remote", has ? "set-url" : "add", "origin", url]).catch(() => {})
+      // ① 获取当前 remote URL
+      const currentUrl = await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
+        .then(r => r.stdout.trim())
+        .catch(() => "")
+
+      // ② 对比配置的 URL
+      if (currentUrl && url && isDifferentRepo(currentUrl, url)) {
+        // 不同仓库 → rm + clone
+        try { await rm(dir, { recursive: true, force: true }) } catch {}
+        await mkdir(join(dir, ".."), { recursive: true })
+        try {
+          await execFileP("git", ["clone", "--", url, dir], { env: sshEnv, timeout: 60_000 })
+          console.log(`[loopat] re-cloned ${label}: ${currentUrl} → ${url}`)
+        } catch (e: any) {
+          const lines = (e?.stderr ?? e?.message ?? String(e)).toString().split("\n").map((s: string) => s.trim()).filter(Boolean)
+          const reason = lines.find((l: string) => /permission denied|fatal:|not found|could not read|access denied|authentication failed|host key/i.test(l)) ?? lines.pop() ?? "clone failed"
+          console.warn(`[loopat] per-user context re-clone failed (${url}): ${e?.stderr ?? e?.message ?? e}`)
+          errors.push(`${label}: couldn't re-clone ${url} — ${reason}`)
+          return false
+        }
+      } else {
+        // 同仓库或 URL 未变 → set-url
+        const has = await execFileP("git", ["-C", dir, "remote", "get-url", "origin"]).then(() => true).catch(() => false)
+        await execFileP("git", ["-C", dir, "remote", has ? "set-url" : "add", "origin", url]).catch(() => {})
+      }
     } else {
       try { await rm(dir, { recursive: true, force: true }) } catch {}
       await mkdir(join(dir, ".."), { recursive: true })
