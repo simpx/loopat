@@ -287,6 +287,7 @@ function TokenRow({
   availableVaults: string[]
   onChanged: () => void
 }) {
+  const [open, setOpen] = useState(false)
   const [profiles, setProfiles] = useState<string[]>(token.profiles ?? [])
   const [vault, setVault] = useState(token.vault ?? "")
   const [busy, setBusy] = useState(false)
@@ -296,36 +297,61 @@ function TokenRow({
   const save = async () => { setBusy(true); await updateA2AToken(token.tokenId, { profiles, vault }); setBusy(false); onChanged() }
   const remove = async () => { if (!confirm(`Delete token「${token.label}」?`)) return; setBusy(true); await deleteA2AToken(token.tokenId); setBusy(false); onChanged() }
 
+  // Collapsed summary of the saved (not in-progress) config.
+  const summary =
+    (token.profiles && token.profiles.length ? token.profiles.join(", ") : "default profile") +
+    (token.vault ? ` · vault ${token.vault}` : "")
+
   return (
-    <div className="rounded border border-gray-200 px-2.5 py-2 space-y-1.5">
-      <div className="flex items-center justify-between">
-        <span className="text-[12px] font-medium text-gray-700">{token.label}</span>
-        <div className="flex items-center gap-2">
-          {dirty && <button onClick={save} disabled={busy} className="text-[11px] px-2 h-6 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{busy ? "..." : "save"}</button>}
-          <button onClick={remove} disabled={busy} className="text-[11px] text-red-600 hover:text-red-700">delete</button>
+    <div className="rounded border border-gray-200">
+      {/* Header row — click to expand */}
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="w-full flex items-center justify-between px-2.5 py-1.5 hover:bg-gray-50 text-left"
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <span className={`text-gray-400 text-[10px] transition-transform ${open ? "rotate-90" : ""}`}>▶</span>
+          <span className="text-[12px] font-medium text-gray-700 shrink-0">{token.label}</span>
+          <span className="text-[10px] text-gray-400 truncate">{summary}</span>
+        </span>
+        <span className="flex items-center gap-2 shrink-0">
+          {dirty && <span className="text-[10px] text-amber-600">未保存</span>}
+          <span className="text-[10px] text-gray-400">{open ? "收起" : "配置"}</span>
+        </span>
+      </button>
+
+      {open && (
+        <div className="px-2.5 pb-2 pt-1 space-y-1.5 border-t border-gray-100">
+          <div className="flex flex-wrap gap-1">
+            {availableProfiles.length === 0 ? (
+              <span className="text-[11px] text-gray-400 italic">no profiles in knowledge repo</span>
+            ) : availableProfiles.map((p) => (
+              <button key={p} onClick={() => toggle(p)}
+                className={profiles.includes(p)
+                  ? "text-[11px] px-2 h-6 rounded border border-gray-800 bg-gray-800 text-white"
+                  : "text-[11px] px-2 h-6 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"}>
+                {p}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-gray-400">vault</span>
+              <select value={vault} onChange={(e) => setVault(e.target.value)}
+                className="text-[11px] px-1.5 h-6 rounded border border-gray-200">
+                <option value="">(default)</option>
+                {availableVaults.map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+              <span className="text-[10px] text-gray-400">{profiles.length === 0 ? "用默认 profile" : `${profiles.length} profile`}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {dirty && <button onClick={save} disabled={busy} className="text-[11px] px-2 h-6 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{busy ? "..." : "save"}</button>}
+              <button onClick={remove} disabled={busy} className="text-[11px] text-red-600 hover:text-red-700">delete</button>
+            </div>
+          </div>
         </div>
-      </div>
-      <div className="flex flex-wrap gap-1">
-        {availableProfiles.length === 0 ? (
-          <span className="text-[11px] text-gray-400 italic">no profiles in knowledge repo</span>
-        ) : availableProfiles.map((p) => (
-          <button key={p} onClick={() => toggle(p)}
-            className={profiles.includes(p)
-              ? "text-[11px] px-2 h-6 rounded border border-gray-800 bg-gray-800 text-white"
-              : "text-[11px] px-2 h-6 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"}>
-            {p}
-          </button>
-        ))}
-      </div>
-      <div className="flex items-center gap-2">
-        <span className="text-[11px] text-gray-400">vault</span>
-        <select value={vault} onChange={(e) => setVault(e.target.value)}
-          className="text-[11px] px-1.5 h-6 rounded border border-gray-200">
-          <option value="">(default)</option>
-          {availableVaults.map((v) => <option key={v} value={v}>{v}</option>)}
-        </select>
-        <span className="text-[10px] text-gray-400">{profiles.length === 0 ? "用默认 profile" : `${profiles.length} profile`}</span>
-      </div>
+      )}
     </div>
   )
 }
