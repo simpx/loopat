@@ -1597,6 +1597,8 @@ function syncDirFor(user: string, resource: string, name?: string): string | nul
 app.get("/api/sync/knowledge/status", requireAuth, async (c) => { const u = c.get("userId") as string; return c.json(await inspectRepoSync(personalKnowledgeDir(u), u)) })
 app.post("/api/sync/knowledge/pull", requireAuth, async (c) => {
   const u = c.get("userId") as string
+  // ① pull 前重新加载 personal config，触发 URL 对比
+  await ensureUserContext(u).catch(() => {})
   const r = await pullRepoFromRemote(personalKnowledgeDir(u), u)
   return r.ok ? c.json(r) : c.json({ error: r.error }, 400)
 })
@@ -2964,7 +2966,7 @@ app.post("/api/schedules/:id/run", requireAuth, async (c) => {
 app.get("/api/context/repos", requireAuth, async (c) => {
   const u = c.get("userId") as string
   const pcfg = await loadPersonalConfig(u)
-  return c.json({ repos: pcfg.repos ?? [] })
+  return c.json({ repos: pcfg.repos ?? [], knowledge: pcfg.knowledge })
 })
 
 app.put("/api/context/repos", requireAuth, async (c) => {
@@ -2973,9 +2975,16 @@ app.put("/api/context/repos", requireAuth, async (c) => {
   const repos = Array.isArray(body.repos)
     ? body.repos.filter((r: any) => r?.name && r?.git).map((r: any) => ({ name: String(r.name).trim(), git: String(r.git).trim() }))
     : []
-  const sp = await savePersonalDisk(u, { repos })
+  // ① 解析 knowledge 字段
+  const knowledge = body.knowledge?.git
+    ? { git: String(body.knowledge.git).trim() }
+    : undefined
+  // ② 保存到 personal config
+  const sp = await savePersonalDisk(u, { repos, knowledge })
   if (!sp.ok) return c.json({ error: sp.error }, 400)
-  return c.json({ ok: true, repos })
+  // ③ 立即触发 ensureUserContext，对比 URL 并执行 set-url 或 rm+clone
+  await ensureUserContext(u).catch(() => {})
+  return c.json({ ok: true, repos, knowledge })
 })
 
 // ── topics ──

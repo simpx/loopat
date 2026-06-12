@@ -805,6 +805,7 @@ function VaultPane({
       node: TreeNodeData,
       ctx: { children: TreeNodeData[] | null },
     ): TreeContextAction[] => {
+      if (vault === "knowledge") return [];
       if (node.type === "dir") {
         if (isSecretsFolder(vault, node.path)) {
           // Encrypted dir (vaults container, vault root, or any dir inside one):
@@ -947,13 +948,15 @@ function VaultPane({
           placeholder={i18nT("auto.pages.ContextPage.search_files")}
           className="flex-1 min-w-0 bg-transparent outline-none text-[12px] text-gray-700 placeholder:text-gray-400"
         />
-        <button
-          onClick={() => setShowNewFile({ initialPath: "" })}
-          className="text-gray-500 hover:text-gray-900 px-1.5 rounded hover:bg-gray-100 text-xs"
-          title={i18nT("auto.pages.ContextPage.new_file_2")}
-        >
-          +
-        </button>
+        {vault !== "knowledge" && (
+          <button
+            onClick={() => setShowNewFile({ initialPath: "" })}
+            className="text-gray-500 hover:text-gray-900 px-1.5 rounded hover:bg-gray-100 text-xs"
+            title={i18nT("auto.pages.ContextPage.new_file_2")}
+          >
+            +
+          </button>
+        )}
         <button
           onClick={() => setReloadKey((k) => k + 1)}
           className="text-gray-500 hover:text-gray-900 px-1.5 rounded hover:bg-gray-100 text-xs"
@@ -1005,7 +1008,7 @@ function VaultPane({
               onAction={handleAction}
               nodeClassName={getNodeClassName}
               reloadKey={reloadKey}
-              onAddInDir={handleAddInDir}
+              onAddInDir={vault === "knowledge" ? undefined : handleAddInDir}
             />
             {tree.length === 0 && cloneError && (
               <div className="mx-3 my-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900">
@@ -1948,6 +1951,7 @@ function ReposPane() {
   const { t: i18nT } = useTranslation();
   const [roster, setRoster] = useState<ContextRepoRoster | null>(null);
   const [repos, setRepos] = useState<ContextRepoSpec[]>([]);
+  const [knowledgeUrl, setKnowledgeUrl] = useState("");
   const [saving, setSaving] = useState(false);
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
 
@@ -1955,13 +1959,16 @@ function ReposPane() {
     const r = await getContextRepos();
     setRoster(r);
     setRepos(r.repos);
+    setKnowledgeUrl(r.knowledge?.git ?? "");
   }, []);
   useEffect(() => {
     load();
   }, [load]);
 
   const dirty =
-    roster !== null && JSON.stringify(repos) !== JSON.stringify(roster.repos);
+    roster !== null &&
+    (JSON.stringify(repos) !== JSON.stringify(roster.repos) ||
+      knowledgeUrl !== (roster.knowledge?.git ?? ""));
 
   const addRow = () => setRepos((rs) => [{ name: "", git: "" }, ...rs]);
   const setRow = (i: number, k: "name" | "git", v: string) =>
@@ -1975,7 +1982,10 @@ function ReposPane() {
     const cleaned = repos
       .map((r) => ({ name: r.name.trim(), git: r.git.trim() }))
       .filter((r) => r.name && r.git);
-    const r = await putContextRepos({ repos: cleaned });
+    const r = await putContextRepos({
+      repos: cleaned,
+      knowledge: knowledgeUrl ? { git: knowledgeUrl } : undefined,
+    });
     setSaving(false);
     if (r.ok) {
       setMsg({ ok: true, text: "Saved." });
@@ -2020,6 +2030,21 @@ function ReposPane() {
 
       <article className="flex-1 min-h-0 overflow-auto p-5">
         <div className="max-w-2xl flex flex-col gap-5">
+          {/* Knowledge URL input */}
+          <div>
+            <h2 className="text-sm font-semibold text-gray-900">Knowledge</h2>
+            <p className="text-[12px] text-gray-500 leading-relaxed mt-1">
+              {i18nT("auto.pages.ContextPage.knowledge_repo_url")}
+            </p>
+            <input
+              value={knowledgeUrl}
+              onChange={(e) => setKnowledgeUrl(e.target.value)}
+              placeholder="git@gitlab.com:team/knowledge.git"
+              className="w-full mt-2 px-2 py-1.5 text-sm font-mono border border-gray-300 rounded outline-none focus:border-gray-500"
+            />
+          </div>
+
+          {/* Repos roster */}
           <div>
             <h2 className="text-sm font-semibold text-gray-900">
               {i18nT("auto.pages.ContextPage.repo_roster")}

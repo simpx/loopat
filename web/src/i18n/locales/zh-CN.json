@@ -1238,6 +1238,7 @@
         "no_documents_link_here_yet": "暂无文档链接到这里。",
         "close_backlinks": "关闭反向链接",
         "new_file_in": "新建文件于",
+        "knowledge_repo_url": "Knowledge 仓库 URL。保存后如果 URL 指向不同仓库，会自动重新 clone。",
         "save_promote": "保存并提升",
         "unsaved_changes": "未保存变更",
         "repo_roster": "仓库清单",

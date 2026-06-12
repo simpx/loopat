@@ -1238,6 +1238,7 @@
         "no_documents_link_here_yet": "No documents link here yet.",
         "close_backlinks": "close backlinks",
         "new_file_in": "new file in",
+        "knowledge_repo_url": "Knowledge repo URL. Saving will automatically re-clone if the URL points to a different repo.",
         "save_promote": "Save + promote",
         "unsaved_changes": "unsaved changes",
         "repo_roster": "Repo roster",
