@@ -71,8 +71,6 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
       loopId,
       createdBy: driver,
       vaultName: meta.config?.vault,
-      // Enterprise: managed-repo knowledge mount may be RW for owners.
-      knowledgeRw: meta.config?.knowledge_rw,
       mountAllLoops: meta.config?.mount_all_loops,
       repo: meta.repo,
       extraEnv: loopEnv,

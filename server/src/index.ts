@@ -1933,7 +1933,6 @@ app.post("/api/loops", requireAuth, async (c) => {
     ? body.profiles.filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
     : undefined
   const vault = typeof body.vault === "string" && body.vault.trim() ? body.vault.trim() : undefined
-  const knowledgeRw = body.knowledge_rw === true
   const mountAllLoops = body.mount_all_loops === true
   if (mountAllLoops) {
     // Cross-loop view exposes every other loop's chats / workdir / meta.
@@ -1945,7 +1944,7 @@ app.post("/api/loops", requireAuth, async (c) => {
     }
   }
   try {
-    const meta = await createLoop({ title, repo, createdBy: userId, profiles, vault, knowledgeRw, mountAllLoops })
+    const meta = await createLoop({ title, repo, createdBy: userId, profiles, vault, mountAllLoops })
     return c.json(meta)
   } catch (e: any) {
     return c.json({ error: e?.message ?? "create failed" }, 400)

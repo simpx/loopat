@@ -186,11 +186,6 @@ export type LoopMeta = {
      */
     vault?: string
     /**
-     * If true, /loopat/context/knowledge/ is bound rw instead of ro. Set
-     * for loops that exist to distill notes into knowledge.
-     */
-    knowledge_rw?: boolean
-    /**
      * Admin-only flag: bind the entire LOOPAT_HOME/loops/ tree read-only
      * at /loopat/loops/ so this loop can read every other loop's chat
      * history, workdir, meta, etc. — for cross-loop distill. Granted only
@@ -2394,7 +2389,6 @@ export async function createLoop(opts: {
   profiles?: string[]
   vault?: string
   mountAllLoops?: boolean
-  knowledgeRw?: boolean
   /** Per-component git ref for context freshness; default "HEAD" (cached, fast). */
   context?: ContextRefs
 }): Promise<LoopMeta> {
@@ -2422,9 +2416,6 @@ export async function createLoop(opts: {
   }
   if (opts.mountAllLoops) {
     meta.config = { ...(meta.config ?? {}), mount_all_loops: true }
-  }
-  if (opts.knowledgeRw) {
-    meta.config = { ...(meta.config ?? {}), knowledge_rw: true }
   }
   return withSpan("createLoop", async (rootSpan) => {
     rootSpan.setAttribute("loop.repo", opts.repo ?? "none")
@@ -2583,7 +2574,6 @@ export async function distillLoop(sourceId: string, byUser: string): Promise<Loo
   const child = await createLoop({
     title: `distill: ${shortId} ${source.title}`,
     createdBy: byUser,
-    knowledgeRw: true,
   })
 
   // Snapshot the source's conversation into the child's workdir.
