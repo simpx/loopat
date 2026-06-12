@@ -1990,26 +1990,6 @@ export async function pushRepoToRemote(dir: string, user?: string): Promise<Repo
 }
 
 /**
- * Promote a just-written knowledge `.loopat/config.json` (repos/notes roster)
- * back to the knowledge repo's origin: stage + commit + push with the vault key.
- * The config was written by saveKnowledgeConfig(user, …) into the per-user
- * knowledge clone. "nothing to commit" is success (idempotent save).
- */
-export async function promoteKnowledgeConfig(user: string): Promise<RepoSyncResult> {
-  const dir = personalKnowledgeDir(user)
-  if (!existsSyncBase(join(dir, ".git"))) return { ok: false, error: "knowledge repo not cloned" }
-  await execFileP("git", ["-C", dir, "add", ".loopat/config.json"]).catch(() => {})
-  try {
-    await execFileP("git", ["-C", dir, "-c", "user.email=loopat@local", "-c", "user.name=loopat",
-      "commit", "-m", "chore(loopat): update .loopat/config.json (repos/notes roster)"])
-  } catch (e: any) {
-    if (/nothing to commit/i.test((e?.stdout ?? e?.stderr ?? "").toString())) return { ok: true, message: "no change" }
-    return { ok: false, error: `commit failed: ${e?.stderr ?? e?.message ?? e}` }
-  }
-  return await pushRepoToRemote(dir, user)
-}
-
-/**
  * The user's per-vault SSH public keys — the keys a loop authenticates to TEAM
  * repos with (knowledge / notes / repos), one per vault. This is what the user
  * must register on the team git host. Distinct from the deploy key (host-

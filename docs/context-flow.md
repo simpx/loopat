@@ -114,9 +114,11 @@ So a gated context (knowledge by default) works like this:
   whose CLAUDE.md carries the distill instructions and a snapshot of the
   source — what makes it special is its prompt, not its mounts.
 
-> *Status: implemented — worktrees are rw everywhere, proposals wait on
-> `loop/<id>`, and the Context UI's knowledge sidebar carries review & merge
-> (`/api/knowledge/proposals`).*
+> *Status: self-review implemented — worktrees are rw everywhere, proposals
+> wait on `loop/<id>`, and the Context UI's knowledge sidebar carries local
+> review & merge (`/api/knowledge/proposals`). Cross-review (pushing a proposal
+> to `origin/loop/<id>` and opening a PR/MR via the platform integration) is
+> not yet wired — see the cross-review work in the phase-2 tracker.*
 
 ---
 
