@@ -1941,9 +1941,18 @@ export type A2ASettings = {
   cardUrl: string
   endpoint: string
   hasKey: boolean
+  tokens: A2ATokenView[]
   availableProfiles: string[]
   availableVaults: string[]
   availableRepos: string[]
+}
+export type A2ATokenView = {
+  tokenId: string
+  label: string
+  createdAt: string
+  lastUsedAt?: string
+  profiles: string[]
+  vault: string
 }
 export async function getA2A(): Promise<A2ASettings | null> {
   const r = await apiFetch("/api/a2a")
@@ -1968,6 +1977,20 @@ export async function regenA2AKey(): Promise<string | null> {
   if (!r.ok) return null
   const j = await r.json().catch(() => ({}))
   return (j as any).token ?? null
+}
+
+export async function createA2AToken(input: { label: string; profiles?: string[]; vault?: string }): Promise<{ token: string; tokenId: string } | null> {
+  const r = await apiFetch("/api/a2a/tokens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) })
+  if (!r.ok) return null
+  return await r.json().catch(() => null)
+}
+export async function updateA2AToken(tokenId: string, patch: { label?: string; profiles?: string[]; vault?: string }): Promise<boolean> {
+  const r = await apiFetch(`/api/a2a/tokens/${encodeURIComponent(tokenId)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) })
+  return r.ok
+}
+export async function deleteA2AToken(tokenId: string): Promise<boolean> {
+  const r = await apiFetch(`/api/a2a/tokens/${encodeURIComponent(tokenId)}`, { method: "DELETE" })
+  return r.ok
 }
 
 export type McpServerInventory = { servers: McpServerEntry[] }
