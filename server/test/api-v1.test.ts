@@ -24,6 +24,7 @@ await writeFile(join(HOME, "config.json"), JSON.stringify({
 const { app } = await import("../src/index")
 const { createUser, createSession, COOKIE_NAME } = await import("../src/auth")
 const { _resetCache } = await import("../src/api-tokens")
+const { dismissOnboarding } = await import("../src/loops")
 
 const USER_A = "alice"
 const USER_B = "bob"
@@ -38,6 +39,12 @@ async function ensureUser(id: string, opts: { password: string, role: string, st
 beforeAll(async () => {
   await ensureUser(USER_A, { password: "pw", role: "admin", status: "active" })
   await ensureUser(USER_B, { password: "pw", role: "member", status: "active" })
+  // The loop-CRUD tests exercise CRUD mechanics, not onboarding. Mark both test
+  // users as onboarded so the (provider-driven) onboarding gate on POST /loops
+  // doesn't 403 every create — real interactive users complete onboarding first;
+  // token clients are exempt (see requireApiAuth/apiAuthVia in api-v1.ts).
+  await dismissOnboarding(USER_A)
+  await dismissOnboarding(USER_B)
   SESSION_A = createSession(USER_A)
   SESSION_B = createSession(USER_B)
   _resetCache()

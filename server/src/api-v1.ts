@@ -57,22 +57,25 @@ function choiceIdFromApi(apiId: string): string {
 
 // ── Auth: cookie OR Bearer ───────────────────────────────────────────────
 
-async function resolveCaller(c: Context): Promise<string | null> {
+async function resolveCaller(c: Context): Promise<{ userId: string; via: "session" | "token" } | null> {
   // Try cookie session first (web same-origin), then Bearer token.
   const sessionUser = getRequestUserId(c)
-  if (sessionUser) return sessionUser
+  if (sessionUser) return { userId: sessionUser, via: "session" }
   const auth = c.req.header("authorization") ?? null
-  return await resolveApiToken(auth)
+  const tokenUser = await resolveApiToken(auth)
+  if (tokenUser) return { userId: tokenUser, via: "token" }
+  return null
 }
 
 const requireApiAuth: MiddlewareHandler = async (c, next) => {
-  const userId = await resolveCaller(c)
-  if (!userId) {
+  const caller = await resolveCaller(c)
+  if (!caller) {
     return c.json({
       error: { type: "authentication_error", code: "missing_credentials", message: "missing or invalid credentials" },
     }, 401)
   }
-  c.set("userId", userId)
+  c.set("userId", caller.userId)
+  c.set("apiAuthVia", caller.via)
   await next()
 }
 
@@ -321,7 +324,7 @@ function hashRequest(content: string): string {
 
 // ── App ──────────────────────────────────────────────────────────────────
 
-type Variables = { userId: string }
+type Variables = { userId: string; apiAuthVia: "session" | "token" }
 
 export function buildApiV1(): Hono<{ Variables: Variables }> {
   const v1 = new Hono<{ Variables: Variables }>()
@@ -368,12 +371,17 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
   v1.post("/loops", requireApiAuth, async (c) => {
     const userId = c.get("userId") as string
-    // Onboarding gate: when the active provider requires onboarding, block loop
-    // creation until it's complete — same gate as the legacy POST /api/loops.
-    // (Without this, the UI's v1 create path bypasses the onboarding gate.)
-    const ob = await userOnboarding(userId)
-    if (ob.gated && !ob.done) {
-      return apiError(c, 403, "permission_error", "onboarding_incomplete", "onboarding incomplete")
+    // Onboarding gate applies only to INTERACTIVE (cookie-session) new users —
+    // the UI's v1 create path would otherwise bypass the same gate as the legacy
+    // POST /api/loops. Programmatic API-token clients are exempt (D1): a token
+    // implies an already-set-up account, and headless callers have no onboarding
+    // UI to satisfy. Already-onboarded session users pass naturally (!ob.done).
+    const authVia = c.get("apiAuthVia") as "session" | "token" | undefined
+    if (authVia === "session") {
+      const ob = await userOnboarding(userId)
+      if (ob.gated && !ob.done) {
+        return apiError(c, 403, "permission_error", "onboarding_incomplete", "onboarding incomplete")
+      }
     }
     const body = await c.req.json().catch(() => ({}))
     const title = typeof body.title === "string" ? body.title.trim() : ""
@@ -398,10 +406,10 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
         ? { personal: ctxRaw.personal, knowledge: ctxRaw.knowledge, notes: ctxRaw.notes }
         : undefined
 
-    // Enterprise (managed-repo): createLoop throws on bad inputs the caller can
-    // fix — most commonly a managed repo that isn't in the user's roster or
-    // can't be cloned (no access / wrong url / host-key). Return a structured
-    // 4xx instead of letting it bubble to a bare 500 Internal Server Error.
+    // createLoop throws on bad inputs the caller can fix — most commonly a repo
+    // that isn't in the user's roster or can't be cloned (no access / wrong url
+    // / host-key). Return a structured 4xx instead of letting it bubble to a
+    // bare 500 Internal Server Error.
     let meta
     try {
       meta = await internalCreateLoop({
