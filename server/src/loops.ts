@@ -45,6 +45,7 @@ import {
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
 import { loadConfig, loadPersonalConfig, loadKnowledgeConfig, writeVaultEnv } from "./config"
+import { findUser } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { getProvider, type OnboardingView } from "./git-host"
@@ -708,6 +709,10 @@ export async function setupPersonalViaProvider(opts: {
           vaultDir: join(repoDir, ".loopat", "vaults", "default"),
           userId: opts.userId,
           login,
+          // A5: pass the provisioning token so the provider can do host-side
+          // registration (e.g. register an ssh public key). loopat does not
+          // interpret the token — it just threads it through.
+          token: opts.token,
         })
     : undefined
   const imp = await importPersonalFromRepo(opts.userId, cloneUrl, opts.cryptKey, { name: login, email }, seed)
@@ -798,8 +803,12 @@ async function onboardingView(userId: string, vault: string): Promise<Onboarding
   // step when the workspace already has provider keys configured.
   let workspaceConfig: Record<string, unknown> | null = null
   try { workspaceConfig = (await loadConfig()) as unknown as Record<string, unknown> } catch { /* leave null */ }
+  // login/email let the provider seed git identity + show who's onboarding.
+  // login is the loopat username (single-workspace = the git-host login); email
+  // is known for SSO users (set at createOAuthUser) and absent otherwise.
+  const me = await findUser(userId)
   try {
-    const view = await provider.onboarding({ userId, vaultEnvs, config, personalRepoImported, repoDir, workspaceConfig })
+    const view = await provider.onboarding({ userId, login: userId, email: me?.email, vaultEnvs, config, personalRepoImported, repoDir, workspaceConfig })
     return { gated: true, ...view }
   } catch (e: any) {
     // Fail OPEN: a broken onboarding impl must not lock the user out.
