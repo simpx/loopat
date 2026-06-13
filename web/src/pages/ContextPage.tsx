@@ -1002,9 +1002,10 @@ function DocView({
   }
 
   const startDistill = async () => {
-    // Distill into knowledge runs with knowledge_rw so the loop can write onto
-    // its loop/<id> ref → surfaces as a proposal in the sidebar ProposalsWidget.
-    const m = await ws.createLoop({ title: `distill ${path} → knowledge`, knowledgeRw: true })
+    // Distill into knowledge: the loop writes onto its loop/<id> ref → surfaces
+    // as a proposal in the sidebar ProposalsWidget. (knowledge is rw by default;
+    // the gate is on the promote edge, not the mount.)
+    const m = await ws.createLoop({ title: `distill ${path} → knowledge` })
     navigate(`/loop/${m.id}`)
   }
 

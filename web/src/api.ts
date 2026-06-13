@@ -108,9 +108,6 @@ export type RegisterResult = {
   /** True iff user supplied a personalRepo AND publicKey was generated. The
    *  UI should walk them through the deploy-key + import step. */
   needsImport?: boolean
-  /** True iff the user opted into managed provisioning and the worker has
-   *  been enqueued. UI should poll /api/personal/status for ready/failed. */
-  managedQueued?: boolean
   error?: string
 }
 
@@ -118,11 +115,6 @@ export async function register(input: {
   username: string
   password: string
   personalRepo?: string
-  provisionManaged?: boolean
-  /** Required when provisionManaged && availability.kind === "antcode" — the
-   *  server uses this PAT once to register the user's SSH key as PERSONAL_KEY
-   *  on their antcode account. Never stored. */
-  antcodePat?: string
 }): Promise<RegisterResult> {
   const r = await apiFetch("/api/auth/register", {
     method: "POST",
@@ -136,35 +128,10 @@ export async function register(input: {
     publicKey: j.publicKey,
     personalRepo: j.personalRepo ?? null,
     needsImport: !!j.needsImport,
-    managedQueued: !!j.managedQueued,
   }
 }
 
-/** Public pre-auth probe: does the workspace have a configured git provider
- *  the register form can offer as "loopat creates a repo for me"? Returns
- *  the kind so the toggle can be labeled. `requiresUserToken` is true for
- *  antcode (push depends on a PERSONAL_KEY registered via user PAT).
- *  `firstUser` is true iff this would be the very first registration on the
- *  workspace (the bootstrap admin — auto-active, so PAT is needed inline).
- *  Everyone else lands in pending status and supplies PAT post-activation. */
-export async function getManagedRepoAvailability(): Promise<{ available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean; firstUser?: boolean }> {
-  const r = await apiFetch("/api/auth/managed-available")
-  if (!r.ok) return { available: false }
-  return (await r.json()) as { available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean; firstUser?: boolean }
-}
-
 // ── personal repo bootstrap ──
-
-export type ManagedRepoState = "none" | "queued" | "provisioning" | "ready" | "failed"
-
-export type ManagedRepoInfo = {
-  state: ManagedRepoState
-  url?: string
-  error?: string
-  deployKeyId?: string
-  attempt: number
-  updatedAt: string
-}
 
 export type PersonalStatus = {
   userId: string
@@ -176,7 +143,6 @@ export type PersonalStatus = {
    *  the team git host. */
   vaultKeys?: { vault: string; publicKey: string }[]
   imported: boolean
-  managedRepo: ManagedRepoInfo | null
   gitHost?: { provider: string; baseUrl: string | null; defaultRepo?: string; tokenHelp?: string | null }
 }
 
@@ -196,35 +162,10 @@ export async function listPersonalRepos(
   return { ok: j.ok !== false, repos: Array.isArray(j.repos) ? j.repos : [], login: j.login, error: j.error }
 }
 
-// Generate/reuse the host keypair, register it on the caller's Aone account
-// (their PAT, in-request only), write it into the personal vault and push.
-// Gives imported-repo users the vault key that team-repo clones need.
-export async function setupVaultKey(token: string): Promise<{ ok: boolean; publicKey?: string; error?: string }> {
-  const r = await apiFetch("/api/personal/vault-key", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token }),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `HTTP ${r.status}` }
-  return { ok: true, publicKey: j.publicKey }
-}
-
 export async function getPersonalStatus(): Promise<PersonalStatus | null> {
   const r = await apiFetch("/api/personal/status")
   if (!r.ok) return null
   return (await r.json()) as PersonalStatus
-}
-
-export async function retryManagedRepo(antcodePat?: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  const r = await apiFetch("/api/personal/managed/retry", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(antcodePat ? { antcodePat } : {}),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (j?.ok === true) return { ok: true }
-  return { ok: false, error: j?.error ?? `retry failed (${r.status})` }
 }
 
 // Provider-driven onboarding. `gated:false` → no gate. Otherwise the app blocks
@@ -408,41 +349,6 @@ export async function pushPersonalVault(): Promise<{
   return { ok: true, message: j.message }
 }
 
-export async function continueMergePersonal(): Promise<{ ok: boolean; error?: string; message?: string }> {
-  const r = await apiFetch("/api/personal/merge-continue", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `continue merge failed (${r.status})` }
-  return { ok: true, message: j.message }
-}
-
-export async function forcePushPersonalVault(): Promise<{ ok: boolean; error?: string; message?: string }> {
-  const r = await apiFetch("/api/personal/push-force", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `force push failed (${r.status})` }
-  return { ok: true, message: j.message }
-}
-
-export async function resetPersonalVault(): Promise<{ ok: boolean; error?: string; message?: string }> {
-  const r = await apiFetch("/api/personal/reset", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `reset failed (${r.status})` }
-  return { ok: true, message: j.message }
-}
-
-export async function cancelManagedRepo(): Promise<{ ok: boolean; error?: string }> {
-  const r = await apiFetch("/api/personal/managed-cancel", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `cancel failed (${r.status})` }
-  return { ok: true }
-}
-
-export async function repairManagedRepo(): Promise<{ ok: boolean; error?: string }> {
-  const r = await apiFetch("/api/personal/managed-repair", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `repair failed (${r.status})` }
-  return { ok: true }
-}
-
 export async function importPersonal(
   repoUrl?: string,
   cryptKey?: string,
@@ -545,20 +451,18 @@ export async function createLoop(opts: {
   /** Context freshness as a git ref: "HEAD" (cached), "origin/HEAD" (latest),
    *  or a sha/tag (snapshot). Applies to personal/knowledge/notes. */
   context?: string
-  /** Admin-only flags — still go via the internal `/api/loops` endpoint;
-   *  v1 doesn't surface them. */
-  knowledgeRw?: boolean
+  /** Admin-only flag — still goes via the internal `/api/loops` endpoint;
+   *  v1 doesn't surface it. */
   mountAllLoops?: boolean
 }): Promise<LoopMeta> {
-  // Admin-flag path keeps using the internal endpoint (those flags aren't in v1).
-  if (opts.knowledgeRw || opts.mountAllLoops) {
+  // Admin-flag path keeps using the internal endpoint (that flag isn't in v1).
+  if (opts.mountAllLoops) {
     const body: Record<string, unknown> = {
       title: opts.title,
       repo: opts.repo,
       profiles: opts.profiles,
       vault: opts.vault,
     }
-    if (opts.knowledgeRw) body.knowledge_rw = true
     if (opts.mountAllLoops) body.mount_all_loops = true
     const r = await apiFetch("/api/loops", {
       method: "POST",
@@ -1496,63 +1400,6 @@ export async function updateWorkspaceSettings(patch: {
     body: JSON.stringify(patch),
   })
   return r.ok
-}
-
-// ── git provider (admin) ──
-
-export type GitProviderKind = "antcode" | "github"
-
-/** Wire shape from GET — token is never sent down; `hasToken` is the only
- *  signal. PUT accepts a `token` field with these semantics:
- *    - non-empty string → replace token
- *    - empty string     → keep existing token (so the UI can save other
- *                         fields without re-typing the token) */
-export type GitProviderSettings = {
-  kind: GitProviderKind
-  apiBase: string
-  groupPath: string
-  repoNameTemplate: string
-  deployKeyTitle: string
-  sshHost: string
-  sshUser: string
-  knownHostsEntry?: string
-  hasToken: boolean
-}
-
-export async function getGitProvider(): Promise<GitProviderSettings | null> {
-  const r = await apiFetch("/api/admin/git-provider")
-  if (!r.ok) return null
-  const j = await r.json() as { provider: GitProviderSettings | null }
-  return j.provider
-}
-
-export async function saveGitProvider(p: Omit<GitProviderSettings, "hasToken"> & { token: string }): Promise<{ ok: boolean; error?: string }> {
-  const r = await apiFetch("/api/admin/git-provider", {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(p),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `save failed (${r.status})` }
-  return { ok: true }
-}
-
-export async function testGitProviderConnection(): Promise<{ ok: boolean; error?: string }> {
-  const r = await apiFetch("/api/admin/git-provider/test", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (j.ok === true) return { ok: true }
-  return { ok: false, error: j.error ?? `test failed (${r.status})` }
-}
-
-export async function keyscanGitHost(host: string): Promise<{ ok: true; entry: string } | { ok: false; error: string }> {
-  const r = await apiFetch("/api/admin/git-provider/keyscan", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ host }),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (j.ok === true && typeof j.entry === "string") return { ok: true, entry: j.entry }
-  return { ok: false, error: j.error ?? `keyscan failed (${r.status})` }
 }
 
 export type DailyUsage = Record<string, Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens?: number; cacheCreationInputTokens?: number }>>

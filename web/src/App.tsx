@@ -332,7 +332,6 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                           title: "cross-loop distill",
                           profiles: ["default"],
                           mountAllLoops: true,
-                          knowledgeRw: true,
                         })
                         navigate(`/loop/${m.id}`)
                       } catch (e: any) {
