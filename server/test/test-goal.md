@@ -257,6 +257,16 @@ server/test/
 - **Then**
   - L2: 400 with error message; config.json unchanged
 
+**G-SET-04: refreshing tiers pulls the knowledge mirror to its latest profiles**
+- **Given** the workspace knowledge repo has an `origin`, and another writer pushes
+  a new profile dir (`.loopat/profiles/<name>/.claude/CLAUDE.md`) to that origin
+- **When** `refreshWorkspaceKnowledge()` runs (the explicit Settings "refresh")
+- **Then**
+  - L2: the workspace knowledge worktree gains the new profile; `getTiers()` lists `profile:<name>`
+  - L2: when the mirror is already up to date, the result reports `updated:false` / `behind:0`
+  - L2: uncommitted local profile edits are preserved — ff-only is held back, never reset/rebased
+  - L2: a missing origin / non-git mirror is a no-op success (local-only backend unaffected)
+
 ### CLI usability (relies on G-VAULT-02)
 
 **G-CLI-01: gh CLI reads its config from sandbox $HOME/.config/gh/**

@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { useWorkspace } from "@/ctx"
-import { getTiers, saveTierSettings, createProfile, deleteProfile, type TierInfo, type TiersResponse } from "@/api"
+import { getTiers, refreshTiers, saveTierSettings, createProfile, deleteProfile, type TierInfo, type TiersResponse } from "@/api"
 import { Tooltip, TooltipTrigger, TooltipContent } from "@/components/ui/tooltip"
 import { McpServerEditor, mcpServersFromJson } from "./McpServerEditor"
 import { PluginToggleList } from "./PluginToggleList"
@@ -84,6 +84,25 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
     setLoading(false)
   }, [])
 
+  // Explicit "pull latest": sync the workspace knowledge mirror from its origin
+  // (best-effort) so profiles added elsewhere show up, then re-read tiers.
+  const [syncing, setSyncing] = useState(false)
+  const [syncNote, setSyncNote] = useState<string | null>(null)
+  const refreshFromRemote = useCallback(async () => {
+    setSyncing(true)
+    setSyncNote(null)
+    const r = await refreshTiers()
+    await refresh()
+    setSyncing(false)
+    setSyncNote(
+      !r ? "刷新失败"
+        : r.updated ? `已拉取最新 (+${r.behind})`
+        : r.note ? r.note
+        : "已是最新",
+    )
+    setTimeout(() => setSyncNote(null), 3000)
+  }, [refresh])
+
   useEffect(() => { refresh() }, [refresh])
 
   const toggleExpand = (id: string) => {
@@ -128,8 +147,9 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
             </span>
           </div>
           <div className="flex-1" />
-          <button onClick={refresh} disabled={loading} className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-700 transition-colors">
-            <RefreshCw size={13} className={loading ? "animate-spin" : ""} />
+          {syncNote && <span className="text-[11px] text-gray-400">{syncNote}</span>}
+          <button onClick={refreshFromRemote} disabled={loading || syncing} title="从 knowledge 远程拉取最新 profiles" className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-700 transition-colors">
+            <RefreshCw size={13} className={(loading || syncing) ? "animate-spin" : ""} />
           </button>
         </div>
 
