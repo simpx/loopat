@@ -47,9 +47,9 @@ deterministic signal.
 ## Run
 
 ```sh
-export IDEALAB_API_KEY=$(cat ~/.loopat/personal/simpx/.loopat/vaults/default/envs/IDEALAB_API_KEY)
+export ANTHROPIC_API_KEY=$(cat ~/.loopat/personal/simpx/.loopat/vaults/default/envs/ANTHROPIC_API_KEY)
 bunx playwright test --config dogfood/playwright.config.ts dogfood/second-loop-warm/journey.spec.ts
 ```
 
-Real podman + a real `IDEALAB_API_KEY` are required (the config fails, never
+Real podman + a real `ANTHROPIC_API_KEY` are required (the config fails, never
 skips, without them) — though this case sends no chat turn and spends no tokens.

@@ -108,9 +108,6 @@ export type RegisterResult = {
   /** True iff user supplied a personalRepo AND publicKey was generated. The
    *  UI should walk them through the deploy-key + import step. */
   needsImport?: boolean
-  /** True iff the user opted into managed provisioning and the worker has
-   *  been enqueued. UI should poll /api/personal/status for ready/failed. */
-  managedQueued?: boolean
   error?: string
 }
 
@@ -118,11 +115,6 @@ export async function register(input: {
   username: string
   password: string
   personalRepo?: string
-  provisionManaged?: boolean
-  /** Required when provisionManaged && availability.kind === "antcode" — the
-   *  server uses this PAT once to register the user's SSH key as PERSONAL_KEY
-   *  on their antcode account. Never stored. */
-  antcodePat?: string
 }): Promise<RegisterResult> {
   const r = await apiFetch("/api/auth/register", {
     method: "POST",
@@ -136,35 +128,10 @@ export async function register(input: {
     publicKey: j.publicKey,
     personalRepo: j.personalRepo ?? null,
     needsImport: !!j.needsImport,
-    managedQueued: !!j.managedQueued,
   }
 }
 
-/** Public pre-auth probe: does the workspace have a configured git provider
- *  the register form can offer as "loopat creates a repo for me"? Returns
- *  the kind so the toggle can be labeled. `requiresUserToken` is true for
- *  antcode (push depends on a PERSONAL_KEY registered via user PAT).
- *  `firstUser` is true iff this would be the very first registration on the
- *  workspace (the bootstrap admin — auto-active, so PAT is needed inline).
- *  Everyone else lands in pending status and supplies PAT post-activation. */
-export async function getManagedRepoAvailability(): Promise<{ available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean; firstUser?: boolean }> {
-  const r = await apiFetch("/api/auth/managed-available")
-  if (!r.ok) return { available: false }
-  return (await r.json()) as { available: boolean; kind?: "antcode" | "github"; requiresUserToken?: boolean; firstUser?: boolean }
-}
-
 // ── personal repo bootstrap ──
-
-export type ManagedRepoState = "none" | "queued" | "provisioning" | "ready" | "failed"
-
-export type ManagedRepoInfo = {
-  state: ManagedRepoState
-  url?: string
-  error?: string
-  deployKeyId?: string
-  attempt: number
-  updatedAt: string
-}
 
 export type PersonalStatus = {
   userId: string
@@ -176,10 +143,12 @@ export type PersonalStatus = {
    *  the team git host. */
   vaultKeys?: { vault: string; publicKey: string }[]
   imported: boolean
-  managedRepo: ManagedRepoInfo | null
   gitHost?: { provider: string; baseUrl: string | null; defaultRepo?: string; tokenHelp?: string | null }
 }
 
+// List the user's repos for the onboarding picker ("personal"-named first).
+// `ok: false` means the token was rejected (or the request failed) — surface
+// `error` instead of treating it as an empty list.
 export async function listPersonalRepos(
   token: string,
 ): Promise<{ ok: boolean; repos: { name: string; path: string }[]; login?: string; error?: string }> {
@@ -193,35 +162,10 @@ export async function listPersonalRepos(
   return { ok: j.ok !== false, repos: Array.isArray(j.repos) ? j.repos : [], login: j.login, error: j.error }
 }
 
-// Generate/reuse the host keypair, register it on the caller's Aone account
-// (their PAT, in-request only), write it into the personal vault and push.
-// Gives imported-repo users the vault key that team-repo clones need.
-export async function setupVaultKey(token: string): Promise<{ ok: boolean; publicKey?: string; error?: string }> {
-  const r = await apiFetch("/api/personal/vault-key", {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ token }),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `HTTP ${r.status}` }
-  return { ok: true, publicKey: j.publicKey }
-}
-
 export async function getPersonalStatus(): Promise<PersonalStatus | null> {
   const r = await apiFetch("/api/personal/status")
   if (!r.ok) return null
   return (await r.json()) as PersonalStatus
-}
-
-export async function retryManagedRepo(antcodePat?: string): Promise<{ ok: true } | { ok: false; error: string }> {
-  const r = await apiFetch("/api/personal/managed/retry", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(antcodePat ? { antcodePat } : {}),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (j?.ok === true) return { ok: true }
-  return { ok: false, error: j?.error ?? `retry failed (${r.status})` }
 }
 
 // Provider-driven onboarding. `gated:false` → no gate. Otherwise the app blocks
@@ -234,7 +178,8 @@ export type OnboardingField = {
   type?: "password" | "text"
   help?: string
   placeholder?: string
-  action: "vault-env" | "personal-repo-token"
+  value?: string
+  action: "vault-env" | "personal-repo-token" | "provider-field"
 }
 export type OnboardingForm = {
   title: string
@@ -244,7 +189,8 @@ export type OnboardingForm = {
   fields: OnboardingField[]
 }
 // The provider either reports done, or tells the UI what to show next: a form,
-// or an existing loopat page (route) to send the user to.
+// an existing loopat page (route), instructions (info), device-flow, or an
+// embed iframe (the provider supplies HTML rendered same-origin via srcdoc).
 export type OnboardingShow =
   | ({ kind: "form" } & OnboardingForm)
   | { kind: "route"; path: string; title?: string; description?: string }
@@ -255,6 +201,25 @@ export type OnboardingShow =
       values?: { label: string; value: string }[]
       help?: { label: string; url: string }[]
     }
+  | { kind: "device"; title: string; description?: string }
+  | {
+      /** Provider-supplied HTML rendered as a same-origin srcdoc iframe.
+       *  iframe has no sandbox attribute so cookies + relative /api fetches work. */
+      kind: "embed"
+      html: string
+      title?: string
+    }
+
+/** External auth status returned by /api/auth/external/status. */
+export type ExternalAuthStatus =
+  | { enabled: false }
+  | { enabled: true; label: string; startUrl: string }
+
+export async function getExternalAuthStatus(): Promise<ExternalAuthStatus> {
+  const r = await apiFetch("/api/auth/external/status")
+  if (!r.ok) return { enabled: false }
+  return (await r.json()) as ExternalAuthStatus
+}
 export type OnboardingStatus =
   | { gated: boolean; done: true }
   | { gated: boolean; done: false; show: OnboardingShow }
@@ -277,6 +242,26 @@ export async function submitOnboarding(
   const j = await r.json().catch(() => ({}))
   if (!r.ok) return { error: (j as any).error ?? `submit failed (${r.status})` }
   return j as OnboardingStatus
+}
+
+// GitHub device-flow login: start returns the code to show; poll runs until the
+// user approves and the personal repo is provisioned.
+export async function deviceStart(): Promise<{ device_code: string; user_code: string; verification_uri: string; interval: number } | { error: string }> {
+  const r = await apiFetch("/api/onboarding/device/start", { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  if (!r.ok) return { error: (j as any).error ?? `device start failed (${r.status})` }
+  return j
+}
+
+export async function devicePoll(deviceCode: string): Promise<
+  { status: "pending" | "slow_down" } | { status: "error"; error: string } | { status: "ok"; token: string }
+> {
+  const r = await apiFetch("/api/onboarding/device/poll", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ device_code: deviceCode }),
+  })
+  return (await r.json().catch(() => ({ status: "error", error: "poll failed" }))) as any
 }
 
 export async function exportPersonalCryptKey(
@@ -383,41 +368,6 @@ export async function pushPersonalVault(): Promise<{
   return { ok: true, message: j.message }
 }
 
-export async function continueMergePersonal(): Promise<{ ok: boolean; error?: string; message?: string }> {
-  const r = await apiFetch("/api/personal/merge-continue", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `continue merge failed (${r.status})` }
-  return { ok: true, message: j.message }
-}
-
-export async function forcePushPersonalVault(): Promise<{ ok: boolean; error?: string; message?: string }> {
-  const r = await apiFetch("/api/personal/push-force", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `force push failed (${r.status})` }
-  return { ok: true, message: j.message }
-}
-
-export async function resetPersonalVault(): Promise<{ ok: boolean; error?: string; message?: string }> {
-  const r = await apiFetch("/api/personal/reset", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `reset failed (${r.status})` }
-  return { ok: true, message: j.message }
-}
-
-export async function cancelManagedRepo(): Promise<{ ok: boolean; error?: string }> {
-  const r = await apiFetch("/api/personal/managed-cancel", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `cancel failed (${r.status})` }
-  return { ok: true }
-}
-
-export async function repairManagedRepo(): Promise<{ ok: boolean; error?: string }> {
-  const r = await apiFetch("/api/personal/managed-repair", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `repair failed (${r.status})` }
-  return { ok: true }
-}
-
 export async function importPersonal(
   repoUrl?: string,
   cryptKey?: string,
@@ -517,20 +467,21 @@ export async function createLoop(opts: {
    *  Empty/undefined = base + personal CLAUDE.md only, no plugins. */
   profiles?: string[]
   vault?: string
-  /** Admin-only flags — still go via the internal `/api/loops` endpoint;
-   *  v1 doesn't surface them. */
-  knowledgeRw?: boolean
+  /** Context freshness as a git ref: "HEAD" (cached), "origin/HEAD" (latest),
+   *  or a sha/tag (snapshot). Applies to personal/knowledge/notes. */
+  context?: string
+  /** Admin-only flag — still goes via the internal `/api/loops` endpoint;
+   *  v1 doesn't surface it. */
   mountAllLoops?: boolean
 }): Promise<LoopMeta> {
-  // Admin-flag path keeps using the internal endpoint (those flags aren't in v1).
-  if (opts.knowledgeRw || opts.mountAllLoops) {
+  // Admin-flag path keeps using the internal endpoint (that flag isn't in v1).
+  if (opts.mountAllLoops) {
     const body: Record<string, unknown> = {
       title: opts.title,
       repo: opts.repo,
       profiles: opts.profiles,
       vault: opts.vault,
     }
-    if (opts.knowledgeRw) body.knowledge_rw = true
     if (opts.mountAllLoops) body.mount_all_loops = true
     const r = await apiFetch("/api/loops", {
       method: "POST",
@@ -549,6 +500,7 @@ export async function createLoop(opts: {
       profiles: opts.profiles,
       vault: opts.vault,
       repo: opts.repo,
+      context: opts.context,
     }),
   })
   if (!r.ok) throw new Error(`createLoop failed (${r.status})`)
@@ -1469,63 +1421,6 @@ export async function updateWorkspaceSettings(patch: {
   return r.ok
 }
 
-// ── git provider (admin) ──
-
-export type GitProviderKind = "antcode" | "github"
-
-/** Wire shape from GET — token is never sent down; `hasToken` is the only
- *  signal. PUT accepts a `token` field with these semantics:
- *    - non-empty string → replace token
- *    - empty string     → keep existing token (so the UI can save other
- *                         fields without re-typing the token) */
-export type GitProviderSettings = {
-  kind: GitProviderKind
-  apiBase: string
-  groupPath: string
-  repoNameTemplate: string
-  deployKeyTitle: string
-  sshHost: string
-  sshUser: string
-  knownHostsEntry?: string
-  hasToken: boolean
-}
-
-export async function getGitProvider(): Promise<GitProviderSettings | null> {
-  const r = await apiFetch("/api/admin/git-provider")
-  if (!r.ok) return null
-  const j = await r.json() as { provider: GitProviderSettings | null }
-  return j.provider
-}
-
-export async function saveGitProvider(p: Omit<GitProviderSettings, "hasToken"> & { token: string }): Promise<{ ok: boolean; error?: string }> {
-  const r = await apiFetch("/api/admin/git-provider", {
-    method: "PUT",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify(p),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `save failed (${r.status})` }
-  return { ok: true }
-}
-
-export async function testGitProviderConnection(): Promise<{ ok: boolean; error?: string }> {
-  const r = await apiFetch("/api/admin/git-provider/test", { method: "POST" })
-  const j = await r.json().catch(() => ({}))
-  if (j.ok === true) return { ok: true }
-  return { ok: false, error: j.error ?? `test failed (${r.status})` }
-}
-
-export async function keyscanGitHost(host: string): Promise<{ ok: true; entry: string } | { ok: false; error: string }> {
-  const r = await apiFetch("/api/admin/git-provider/keyscan", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ host }),
-  })
-  const j = await r.json().catch(() => ({}))
-  if (j.ok === true && typeof j.entry === "string") return { ok: true, entry: j.entry }
-  return { ok: false, error: j.error ?? `keyscan failed (${r.status})` }
-}
-
 export type DailyUsage = Record<string, Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens?: number; cacheCreationInputTokens?: number }>>
 
 export async function getDailyTokenUsage(): Promise<DailyUsage> {
@@ -1577,10 +1472,18 @@ export async function getMemberTokenUsage(): Promise<{ members: MemberTokenUsage
 
 // ── admin presets ──
 
+export type ProviderPresetModel = string | { id: string; tier?: "opus" | "sonnet" | "haiku" }
+
 export type ProviderPreset = {
   name: string
   baseUrl: string
-  models: string[]
+  models: ProviderPresetModel[]
+}
+
+/** Normalize a preset model entry to { id, tier? }. */
+export function normalizePresetModel(m: ProviderPresetModel): { id: string; tier?: "opus" | "sonnet" | "haiku" } {
+  if (typeof m === "string") return { id: m }
+  return m
 }
 
 export type MiseToolPreset = {
@@ -1691,8 +1594,8 @@ export type ServeConfig = {
 export async function getServeConfig(): Promise<ServeConfig> {
   const r = await apiFetch("/api/serve/config")
   if (!r.ok) return {
-    serveEnabled: true, domain: "", ip: "127.0.0.1", baseUrl: "",
-    withPort: false, https: false, displayPort: 5173,
+    serveEnabled: true, domain: "nip.io", ip: "127.0.0.1", baseUrl: ".127.0.0.1.nip.io",
+    withPort: false, https: false, displayPort: 7788,
     serveDynamicEnabled: false, serveDynamicDomain: "", serveDynamicPortRange: "10000-20000",
     serveDynamicUdpEnabled: false, serveDynamicStaticEnabled: false,
     serveEphemeralEnabled: false, serveEphemeralDomain: "",
@@ -2287,4 +2190,46 @@ export async function revokeApiToken(tokenId: string): Promise<boolean> {
     method: "DELETE",
   })
   return r.ok
+}
+
+// ── knowledge proposals (gated promote review&merge) ──────────────────────
+export type KnowledgeProposal = { branch: string; ahead: number; subjects: string[]; remote?: boolean }
+
+export async function listKnowledgeProposals(): Promise<KnowledgeProposal[]> {
+  const r = await apiFetch("/api/knowledge/proposals")
+  if (!r.ok) return []
+  return ((await r.json()).proposals ?? []) as KnowledgeProposal[]
+}
+
+export async function mergeKnowledgeProposal(branch: string): Promise<{ ok: boolean; error?: string; conflict?: boolean; needsReview?: boolean }> {
+  const r = await apiFetch("/api/knowledge/proposals/merge", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ branch }),
+  })
+  const body = await r.json().catch(() => ({}))
+  return r.ok ? { ok: true } : { ok: false, error: body.error, conflict: body.conflict, needsReview: body.needsReview }
+}
+
+// Cross-review: push the proposal branch + open a PR/MR. `url` is the review URL
+// (null when the provider can't open one → `manual`); `needsAuth` means the user
+// lacks the access to push the branch or open the review (request access first).
+export async function requestKnowledgeReview(branch: string): Promise<{ ok: boolean; url?: string | null; manual?: boolean; error?: string; needsAuth?: boolean }> {
+  const r = await apiFetch("/api/knowledge/proposals/review", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ branch }),
+  })
+  const body = await r.json().catch(() => ({}))
+  return r.ok ? { ok: true, url: body.url ?? null, manual: body.manual } : { ok: false, error: body.error, needsAuth: body.needsAuth }
+}
+
+export async function discardKnowledgeProposal(branch: string): Promise<{ ok: boolean; error?: string; needsAdmin?: boolean }> {
+  const r = await apiFetch("/api/knowledge/proposals/discard", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ branch }),
+  })
+  const body = await r.json().catch(() => ({}))
+  return r.ok && body.ok !== false ? { ok: true } : { ok: false, error: body.error, needsAdmin: body.needsAdmin }
 }

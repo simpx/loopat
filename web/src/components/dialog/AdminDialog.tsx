@@ -10,7 +10,7 @@ const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13
 // OpenAI-compat endpoints (e.g. DashScope /compatible-mode/v1) speak the
 // OpenAI Chat Completions shape, not Anthropic's Messages API — they will
 // fail both the connection test and at runtime. Block client-side before
-// any fetch fires.
+// any fetch fires. (Enterprise constraint: loopat-inner only ships Anthropic.)
 const OPENAI_COMPAT_URL_RE = /\/compatible-mode\/v\d+/
 const OPENAI_COMPAT_WARN = "URL 看起来是 OpenAI 兼容端点，loopat 只支持 Anthropic Messages API"
 import {
@@ -24,20 +24,15 @@ import {
   getServeConfig,
   setServeConfig,
   testProviderConnection,
-  getGitProvider,
-  saveGitProvider,
-  testGitProviderConnection,
-  keyscanGitHost,
   getAdminPresets,
+  normalizePresetModel,
   type AdminUser,
   type WorkspaceSettings,
   type ModelEntry,
-  type GitProviderSettings,
-  type GitProviderKind,
   type ProviderPreset,
 } from "@/api"
 
-type Tab = "users" | "workspace" | "serve" | "git"
+type Tab = "users" | "workspace" | "serve"
 
 export function AdminDialog({
   open,
@@ -69,7 +64,6 @@ export function AdminDialog({
           <TabButton active={tab === "users"} onClick={() => setTab("users")}>Users</TabButton>
           <TabButton active={tab === "workspace"} onClick={() => setTab("workspace")}>Workspace</TabButton>
           <TabButton active={tab === "serve"} onClick={() => setTab("serve")}>Workspace Serve</TabButton>
-          <TabButton active={tab === "git"} onClick={() => setTab("git")}>Git Provider</TabButton>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5">
@@ -77,10 +71,8 @@ export function AdminDialog({
             <UsersPanel currentUserId={currentUserId} />
           ) : tab === "workspace" ? (
             <WorkspacePanel />
-          ) : tab === "serve" ? (
-            <ServePanel />
           ) : (
-            <GitProviderPanel />
+            <ServePanel />
           )}
         </div>
       </DialogContent>
@@ -466,7 +458,7 @@ export function WorkspacePanel() {
 
   const save = async () => {
     if (!draft) return
-    // Client-side guard: refuse to save OpenAI-compat URLs.
+    // Client-side guard: refuse to save OpenAI-compat URLs. (Enterprise: Anthropic-only.)
     for (const [name, p] of Object.entries(draft.providers)) {
       if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
         setErr(`${name}: ${OPENAI_COMPAT_WARN}`)
@@ -793,7 +785,7 @@ export function WorkspacePanel() {
                   providers: {
                     ...d.providers,
                     [p.name]: {
-                      models: p.models.map((id) => ({ id, enabled: true })),
+                      models: p.models.map((m) => { const n = normalizePresetModel(m); return { id: n.id, enabled: true } }),
                       baseUrl: p.baseUrl,
                       apiKey: "",
                       keyDirty: false,
@@ -958,9 +950,9 @@ export function ServePanel() {
           <div className="flex flex-col gap-3 pl-1">
             <div>
               <label className="block text-xs font-medium text-gray-600 mb-1">Domain Suffix</label>
-              <input type="text" value={domain} onChange={(e) => setDomainState(e.target.value)} placeholder="preview.loopat-daily.alibaba-inc.com" className={inputClass} />
+              <input type="text" value={domain} onChange={(e) => setDomainState(e.target.value)} placeholder="nip.io" className={inputClass} />
               <p className="text-[11px] text-gray-400 mt-0.5">
-                URL: <code className="bg-gray-50 px-1 rounded">&lt;alias&gt;{baseUrl || ".&lt;domain&gt;"}</code>
+                URL: <code className="bg-gray-50 px-1 rounded">&lt;alias&gt;{baseUrl}</code>
               </p>
             </div>
             <div className="flex items-center gap-4">
@@ -981,10 +973,65 @@ export function ServePanel() {
         )}
       </section>
 
-      {/* Dynamic Port and Ephemeral Port sections hidden — these modes
-          require direct host port access (10000-20000 / random), which is
-          not available when only port 5173 is externally reachable.
-          Config state is preserved server-side; re-add UI when infra allows. */}
+      {/* ── Dynamic Port ── */}
+      <section className="border-t border-gray-200 pt-5">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-sm font-semibold text-gray-800">Dynamic Port</h3>
+          <Switch checked={dynEnabled} onCheckedChange={setDynEnabled} size="sm" />
+        </div>
+        <p className="text-xs text-gray-400 mb-3">
+          Direct TCP/UDP port forwarding — no domain needed. Access via <code className="bg-gray-50 px-1 rounded">host:port</code>.
+        </p>
+
+        {dynEnabled && (
+          <div className="flex flex-col gap-3 pl-1">
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">Domain / IP (optional)</label>
+              <input type="text" value={dynDomain} onChange={(e) => setDynDomain(e.target.value)} placeholder={ip || "auto-detect IP"} className={inputClass} />
+              <p className="text-[11px] text-gray-400 mt-0.5">
+                Leave empty to auto-detect. Access URL: <code className="bg-gray-50 px-1 rounded">{(dynDomain || ip || "&lt;ip&gt;")}:&lt;external-port&gt;</code>
+              </p>
+            </div>
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">Port Range</label>
+              <input type="text" value={dynPortRange} onChange={(e) => setDynPortRange(e.target.value)} placeholder="10000-20000" className={inputClass} />
+            </div>
+            <div className="flex items-center gap-4">
+              <label className="flex items-center gap-2 text-xs text-gray-700">
+                <Switch checked={dynUdpEnabled} onCheckedChange={setDynUdpEnabled} size="sm" /> Enable UDP
+              </label>
+              <label className="flex items-center gap-2 text-xs text-gray-700">
+                <Switch checked={dynStaticEnabled} onCheckedChange={setDynStaticEnabled} size="sm" /> Enable static file serving
+              </label>
+            </div>
+          </div>
+        )}
+      </section>
+
+      {/* ── Ephemeral Port ── */}
+      <section className="border-t border-gray-200 pt-5">
+        <div className="flex items-center justify-between mb-3">
+          <h3 className="text-sm font-semibold text-gray-800">Ephemeral Port</h3>
+          <Switch checked={ephEnabled} onCheckedChange={setEphEnabled} size="sm" />
+        </div>
+        <p className="text-xs text-gray-400 mb-3">
+          Per-loop random host port via <code className="bg-gray-50 px-1 rounded">podman -p :inner</code>.
+          The kernel picks an unused port on each loop container start — the URL changes after every restart.
+          Recommended when you don't need a stable URL and want zero port-conflict risk.
+        </p>
+
+        {ephEnabled && (
+          <div className="flex flex-col gap-3 pl-1">
+            <div>
+              <label className="block text-xs font-medium text-gray-600 mb-1">Domain / IP (optional)</label>
+              <input type="text" value={ephDomain} onChange={(e) => setEphDomain(e.target.value)} placeholder={ip || "auto-detect IP"} className={inputClass} />
+              <p className="text-[11px] text-gray-400 mt-0.5">
+                Leave empty to auto-detect. Access URL: <code className="bg-gray-50 px-1 rounded">{(ephDomain || ip || "&lt;ip&gt;")}:&lt;random&gt;</code>
+              </p>
+            </div>
+          </div>
+        )}
+      </section>
 
       <div className="flex items-center justify-end gap-3 pt-2 border-t border-gray-200">
         {error && <span className="text-xs text-red-500">{error}</span>}
@@ -992,278 +1039,6 @@ export function ServePanel() {
         <Button onClick={handleSave} disabled={saving}>
           {saving ? "Saving…" : "Save"}
         </Button>
-      </div>
-    </div>
-  )
-}
-
-// ── Git Provider panel ──
-//
-// Workspace-wide git provider used to auto-provision a personal repo for each
-// new user under a shared group/org. Single provider per workspace (admin
-// picks antcode OR github). Token field uses the same write-only pattern as
-// AI provider apiKey: GET hides the value, PUT with empty token preserves it.
-
-type GitDraft = {
-  kind: GitProviderKind
-  apiBase: string
-  groupPath: string
-  token: string                 // freshly typed; "" means "don't change"
-  tokenDirty: boolean
-  hasToken: boolean             // server reports — drives placeholder
-  repoNameTemplate: string
-  deployKeyTitle: string
-  sshHost: string
-  sshUser: string
-  knownHostsEntry: string
-}
-
-const ANTCODE_DEFAULTS = {
-  apiBase: "https://code.alibaba-inc.com/api",
-  // SSH host is a different alias than the API host — antcode returns clone
-  // URLs like `git@gitlab.alibaba-inc.com:...`, so this must match.
-  sshHost: "gitlab.alibaba-inc.com",
-  sshUser: "git",
-}
-
-function emptyDraft(kind: GitProviderKind): GitDraft {
-  return {
-    kind,
-    apiBase: ANTCODE_DEFAULTS.apiBase,
-    groupPath: "",
-    token: "",
-    tokenDirty: false,
-    hasToken: false,
-    repoNameTemplate: "{username}",
-    deployKeyTitle: "loopat-{username}",
-    sshHost: ANTCODE_DEFAULTS.sshHost,
-    sshUser: ANTCODE_DEFAULTS.sshUser,
-    knownHostsEntry: "",
-  }
-}
-
-export function GitProviderPanel() {
-  const [draft, setDraft] = useState<GitDraft | null>(null)
-  const [saved, setSaved] = useState(false)
-  const [loading, setLoading] = useState(true)
-  const [saving, setSaving] = useState(false)
-  const [testing, setTesting] = useState(false)
-  const [keyscanning, setKeyscanning] = useState(false)
-  const [error, setError] = useState("")
-  const [info, setInfo] = useState("")
-
-  useEffect(() => {
-    setLoading(true)
-    setError("")
-    getGitProvider().then((p) => {
-      if (!p) {
-        setDraft(emptyDraft("antcode"))
-        setSaved(false)
-      } else {
-        setSaved(true)
-        setDraft({
-          kind: p.kind,
-          apiBase: p.apiBase,
-          groupPath: p.groupPath,
-          token: "",
-          tokenDirty: false,
-          hasToken: p.hasToken,
-          repoNameTemplate: p.repoNameTemplate,
-          deployKeyTitle: p.deployKeyTitle,
-          sshHost: p.sshHost,
-          sshUser: p.sshUser,
-          knownHostsEntry: p.knownHostsEntry ?? "",
-        })
-      }
-    }).catch((e) => {
-      setError(e?.message ?? "load failed")
-    }).finally(() => setLoading(false))
-  }, [])
-
-  const patch = (p: Partial<GitDraft>) => setDraft((d) => d ? { ...d, ...p } : d)
-
-  async function handleSave() {
-    if (!draft) return
-    setSaving(true); setError(""); setInfo("")
-    try {
-      const { tokenDirty, hasToken, ...rest } = draft
-      const r = await saveGitProvider({
-        ...rest,
-        token: tokenDirty ? draft.token : "",   // empty = preserve existing
-        knownHostsEntry: draft.knownHostsEntry.trim() || undefined,
-      })
-      if (!r.ok) { setError(r.error ?? "save failed"); return }
-      patch({ token: "", tokenDirty: false, hasToken: hasToken || tokenDirty })
-      setSaved(true)
-      setInfo("Saved.")
-    } catch (e: any) {
-      setError(e?.message ?? "save failed")
-    } finally {
-      setSaving(false)
-    }
-  }
-
-  async function handleTest() {
-    setTesting(true); setError(""); setInfo("")
-    try {
-      const r = await testGitProviderConnection()
-      if (r.ok) setInfo("Connection OK — token authenticates and group is visible.")
-      else setError(r.error ?? "test failed")
-    } catch (e: any) {
-      setError(e?.message ?? "test failed")
-    } finally {
-      setTesting(false)
-    }
-  }
-
-  async function handleKeyscan() {
-    if (!draft) return
-    const host = draft.sshHost.trim()
-    if (!host) { setError("Set SSH host first"); return }
-    setKeyscanning(true); setError(""); setInfo("")
-    try {
-      const r = await keyscanGitHost(host)
-      if (r.ok) {
-        patch({ knownHostsEntry: r.entry })
-        setInfo(`Fetched ${r.entry.split("\n").length} key(s) from ${host}.`)
-      } else {
-        setError(r.error)
-      }
-    } catch (e: any) {
-      setError(e?.message ?? "keyscan failed")
-    } finally {
-      setKeyscanning(false)
-    }
-  }
-
-  if (loading || !draft) return <div className="text-sm text-gray-500">Loading…</div>
-
-  return (
-    <div className="flex flex-col gap-4 min-h-full">
-      <p className="text-xs text-gray-500">
-        When set, registering users can opt into a managed personal repo under{" "}
-        <code className="bg-gray-50 px-1 rounded">{draft.groupPath || "<group>"}</code>.
-        The server uses the token to create the repo and attach a deploy key
-        with push access. Token is stored on the host and never shown to non-admins.
-      </p>
-      {saved ? (
-        <p className="text-xs text-amber-600 bg-amber-50 border border-amber-200 rounded px-3 py-1.5">
-          Git Provider 配置保存后不可移除。如需更换，请修改各字段后重新保存。
-        </p>
-      ) : (
-        <p className="text-xs text-blue-600 bg-blue-50 border border-blue-200 rounded px-3 py-1.5">
-          首次保存后该配置将不可移除，请确认各字段填写正确。
-        </p>
-      )}
-
-      <Labeled label="Kind">
-        <div className="px-3 py-1.5 text-[13px] rounded border bg-gray-50 text-gray-700 border-gray-200 inline-block">
-          Aone Code
-        </div>
-      </Labeled>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Labeled label="API base">
-          <input
-            type="text"
-            className={inputClass}
-            value={draft.apiBase}
-            onChange={(e) => patch({ apiBase: e.target.value })}
-          />
-        </Labeled>
-        <Labeled label="Group path">
-          <input
-            type="text"
-            className={inputClass}
-            placeholder="dashscope/loopat-users"
-            value={draft.groupPath}
-            onChange={(e) => patch({ groupPath: e.target.value })}
-          />
-        </Labeled>
-      </div>
-
-      <Labeled label={`Service-account token ${draft.hasToken ? "(configured — leave blank to keep)" : ""}`}>
-        <input
-          type="password"
-          className={inputClass}
-          placeholder={draft.hasToken ? "•••••••• (saved)" : "paste token"}
-          value={draft.token}
-          onChange={(e) => patch({ token: e.target.value, tokenDirty: true })}
-        />
-      </Labeled>
-
-      <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-        <Labeled label="Repo name template">
-          <input
-            type="text"
-            className={inputClass}
-            value={draft.repoNameTemplate}
-            onChange={(e) => patch({ repoNameTemplate: e.target.value })}
-          />
-        </Labeled>
-        <Labeled label="Deploy key title template">
-          <input
-            type="text"
-            className={inputClass}
-            value={draft.deployKeyTitle}
-            onChange={(e) => patch({ deployKeyTitle: e.target.value })}
-          />
-        </Labeled>
-      </div>
-
-      <div className="grid grid-cols-2 gap-3">
-        <Labeled label="SSH host">
-          <input
-            type="text"
-            className={inputClass}
-            value={draft.sshHost}
-            onChange={(e) => patch({ sshHost: e.target.value })}
-          />
-        </Labeled>
-        <Labeled label="SSH user">
-          <input
-            type="text"
-            className={inputClass}
-            value={draft.sshUser}
-            onChange={(e) => patch({ sshUser: e.target.value })}
-          />
-        </Labeled>
-      </div>
-
-      <div className="flex flex-col gap-1">
-        <div className="flex items-center justify-between">
-          <span className="text-[11px] font-medium text-gray-500">known_hosts entry (one ssh-keyscan line)</span>
-          <button
-            type="button"
-            onClick={handleKeyscan}
-            disabled={keyscanning || !draft.sshHost.trim()}
-            className="text-[11px] px-2 py-0.5 rounded border border-gray-300 bg-white text-gray-700 hover:border-gray-500 disabled:opacity-50 disabled:cursor-not-allowed"
-            title={!draft.sshHost.trim() ? "Set SSH host first" : `Run ssh-keyscan against ${draft.sshHost}`}
-          >
-            {keyscanning ? "Fetching…" : "Fetch from host"}
-          </button>
-        </div>
-        <textarea
-          className={`${inputClass} font-mono text-[11px] min-h-[60px]`}
-          placeholder={`${draft.sshHost} ssh-ed25519 AAAA...`}
-          value={draft.knownHostsEntry}
-          onChange={(e) => patch({ knownHostsEntry: e.target.value })}
-        />
-      </div>
-
-      <div className="flex items-center justify-between gap-3 pt-2 border-t border-gray-200">
-        <div className="text-xs">
-          {error && <span className="text-red-500">{error}</span>}
-          {info && !error && <span className="text-gray-600">{info}</span>}
-        </div>
-        <div className="flex gap-2">
-          <Button variant="outline" onClick={handleTest} disabled={testing || !draft.hasToken} title={!draft.hasToken ? "Save the token first, then test" : undefined}>
-            {testing ? "Testing…" : "Test Connection"}
-          </Button>
-          <Button onClick={handleSave} disabled={saving}>
-            {saving ? "Saving…" : "Save"}
-          </Button>
-        </div>
       </div>
     </div>
   )

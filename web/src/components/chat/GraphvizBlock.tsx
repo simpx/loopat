@@ -1,158 +1,113 @@
-import { memo, useEffect, useRef, useState } from "react";
-import { CodeIcon, ImageIcon } from "lucide-react";
+"use client";
+
+import { type SyntaxHighlighterProps } from "@assistant-ui/react-markdown";
+import { CodeIcon, EyeIcon } from "lucide-react";
+import { useEffect, useState } from "react";
+import { cn } from "@/lib/utils";
+import { sanitizeSvg } from "@/lib/sanitizeSvg";
 import { useDebouncedRender } from "@/lib/useDebouncedRender";
 
-/* ─── Lazy-loaded Viz instance ─── */
-
-interface VizLike {
-  renderSVGElement: (src: string) => SVGSVGElement;
+interface VizInstance {
+  renderSVGElement(input: string): SVGSVGElement;
 }
 
-function useVizInstance() {
-  const vizRef = useRef<VizLike | null>(null);
-  const [ready, setReady] = useState(false);
-  const [loadError, setLoadError] = useState<string | null>(null);
+// The Graphviz WASM bundle is heavy, so it is imported on demand and the
+// instance is created once and shared across every diagram block.
+let vizPromise: Promise<VizInstance> | null = null;
+function loadViz(): Promise<VizInstance> {
+  if (!vizPromise) {
+    vizPromise = import("@viz-js/viz").then((mod) => mod.instance());
+  }
+  return vizPromise;
+}
+
+async function renderDot(source: string): Promise<string> {
+  let viz: VizInstance;
+  try {
+    viz = await loadViz();
+  } catch {
+    throw new Error("Graphviz failed to load");
+  }
+  try {
+    const svg = viz.renderSVGElement(source);
+    return sanitizeSvg(new XMLSerializer().serializeToString(svg));
+  } catch {
+    throw new Error("Graphviz render error");
+  }
+}
+
+const headerButton =
+  "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-gray-400 transition-colors hover:bg-gray-700 hover:text-gray-200";
+
+export const GraphvizBlock = ({ code }: SyntaxHighlighterProps) => {
+  const [showSource, setShowSource] = useState(false);
+  const [vizReady, setVizReady] = useState(false);
 
   useEffect(() => {
-    let cancelled = false;
-    (async () => {
-      try {
-        const mod = await import("@viz-js/viz");
-        if (cancelled) return;
-        // @viz-js/viz exports a named `instance()` async factory.
-        const factory =
-          (mod as unknown as { instance?: () => Promise<VizLike> }).instance ??
-          (mod as unknown as { default?: () => Promise<VizLike> }).default;
-        if (typeof factory !== "function") {
-          throw new Error("@viz-js/viz: no `instance` export found");
-        }
-        vizRef.current = await factory();
-        if (!cancelled) setReady(true);
-      } catch (err) {
-        if (!cancelled) {
-          setLoadError(err instanceof Error ? err.message : String(err));
-        }
-      }
-    })();
+    let active = true;
+    loadViz().then(
+      () => {
+        if (active) setVizReady(true);
+      },
+      () => {
+        /* surfaced as a render error on the next attempt */
+      },
+    );
     return () => {
-      cancelled = true;
+      active = false;
     };
   }, []);
 
-  return { vizRef, ready, loadError };
-}
-
-/* ─── Renderer ─── */
-
-function makeRenderGraphviz(vizRef: React.RefObject<VizLike | null>) {
-  return async (code: string): Promise<string> => {
-    const viz = vizRef.current;
-    if (!viz) throw new Error("Graphviz runtime not loaded");
-    // renderSVGElement is synchronous; wrap in async for the hook contract.
-    const svgEl = viz.renderSVGElement(code);
-    const tmp = document.createElement("div");
-    tmp.appendChild(svgEl);
-    return tmp.innerHTML;
-  };
-}
-
-/* ─── Exported components ─── */
-
-export const graphvizLanguageComponents = {
-  SyntaxHighlighter: ({ code }: { code: string }) => (
-    <GraphvizBlock code={code} />
-  ),
-  CodeHeader: () => null,
-};
-
-export const GraphvizBlock = memo(function GraphvizBlock({
-  code,
-}: {
-  code: string;
-}) {
-  const [showSource, setShowSource] = useState(false);
-  const { vizRef, ready, loadError } = useVizInstance();
-
-  const render = makeRenderGraphviz(vizRef);
-  const { html, error, isLoading } = useDebouncedRender(
-    // Don't attempt to render until the WASM module has loaded.
-    ready ? code : "",
-    render,
-    300,
-  );
-
-  if (loadError) {
-    return (
-      <div className="my-2 rounded-lg border border-red-300 bg-red-50 p-3 dark:border-red-900 dark:bg-red-950/30">
-        <p className="mb-1 text-xs font-medium text-red-600 dark:text-red-400">
-          Failed to load Graphviz runtime
-        </p>
-        <pre className="overflow-x-auto text-xs text-gray-700 whitespace-pre-wrap dark:text-gray-300">
-          {code}
-        </pre>
-      </div>
-    );
-  }
-
-  if (error) {
-    return (
-      <div className="my-2 rounded-lg border border-red-300 bg-red-50 p-3 dark:border-red-900 dark:bg-red-950/30">
-        <p className="mb-1 text-xs font-medium text-red-600 dark:text-red-400">
-          Graphviz error
-        </p>
-        <pre className="overflow-x-auto text-xs text-gray-700 whitespace-pre-wrap dark:text-gray-300">
-          {code}
-        </pre>
-      </div>
-    );
-  }
+  const { html, error, isLoading } = useDebouncedRender(code, renderDot, 300);
+  const sourceVisible = showSource || error !== null;
 
   return (
-    <div className="my-2 rounded-lg border border-gray-200 dark:border-gray-700">
-      <div className="flex items-center justify-between border-b border-gray-200 px-3 py-1.5 dark:border-gray-700">
-        <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-          graphviz
-        </span>
+    <div className="my-2 overflow-hidden rounded-lg border border-gray-700 bg-gray-900">
+      <div
+        data-copy-ignore
+        className="flex select-none items-center justify-between gap-2 border-gray-700 border-b bg-gray-800 px-3 py-1.5 text-xs"
+      >
+        <span className="font-medium text-gray-400 lowercase">graphviz</span>
         <button
           type="button"
           onClick={() => setShowSource((v) => !v)}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+          aria-pressed={showSource}
+          className={cn(headerButton, showSource && "text-gray-200")}
         >
-          {showSource ? (
-            <>
-              <ImageIcon className="h-3 w-3" />
-              <span>Preview</span>
-            </>
+          {sourceVisible ? (
+            <EyeIcon className="h-3 w-3" />
           ) : (
-            <>
-              <CodeIcon className="h-3 w-3" />
-              <span>Source</span>
-            </>
+            <CodeIcon className="h-3 w-3" />
           )}
+          <span>{sourceVisible ? "Preview" : "Source"}</span>
         </button>
       </div>
-      {showSource ? (
-        <pre className="overflow-x-auto bg-gray-900 p-3 text-xs leading-relaxed text-gray-200 rounded-b-lg">
-          <code>{code}</code>
-        </pre>
+
+      {sourceVisible ? (
+        <div>
+          {error !== null && (
+            <div className="border-red-500/40 border-b bg-red-500/10 px-3 py-1.5 text-[11px] text-red-300">
+              {error}
+            </div>
+          )}
+          <pre className="overflow-x-auto p-3 text-gray-200 text-xs leading-relaxed">
+            {code}
+          </pre>
+        </div>
       ) : (
-        <div className="flex min-h-[40px] justify-center overflow-x-auto p-3">
-          {!ready ? (
-            <span className="text-xs text-gray-400 dark:text-gray-500">
-              Loading Graphviz…
-            </span>
+        <div className="p-3">
+          {!html && !vizReady ? (
+            <div className="text-gray-500 text-xs">Loading Graphviz…</div>
           ) : isLoading && !html ? (
-            <span className="text-xs text-gray-400 dark:text-gray-500">
-              Rendering…
-            </span>
-          ) : html ? (
+            <div className="text-gray-500 text-xs">Rendering diagram…</div>
+          ) : (
             <div
-              className="[&>svg]:max-w-full"
+              className="flex justify-center [&>svg]:h-auto [&>svg]:max-w-full"
               dangerouslySetInnerHTML={{ __html: html }}
             />
-          ) : null}
+          )}
         </div>
       )}
     </div>
   );
-});
+};

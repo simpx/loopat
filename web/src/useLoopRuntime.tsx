@@ -59,6 +59,8 @@ type RawMsg = {
   role: "user" | "assistant"
   content: any[]
   parent_tool_use_id?: string | null
+  /** Marker for shell (!) output — suppresses retry button. */
+  _shell?: boolean
 }
 
 function asContentArray(c: any): any[] {
@@ -76,10 +78,10 @@ function freshId(prefix: string) {
 /**
  * Squash consecutive assistant turns into one virtual message so that long
  * tool-call chains (e.g. 5 successive single-tool assistant messages) render
- * as a single "Used 5 tools" group instead of five stacked "Used 1 tool"
- * pills. The grouping logic in AssistantMessage operates on a single
- * message's parts list, so concatenating the content arrays lets the
- * existing group-toolCalls / group-reasoning collapsing kick in for free.
+ * inside one bubble instead of five stacked bubbles. The grouping logic in
+ * AssistantMessage operates on a single message's parts list, so
+ * concatenating the content arrays lets reasoning/tool-call groups coalesce
+ * naturally.
  *
  * Keeps the first message's id so partial updates and scroll-anchors that
  * reference the head id keep working. Never merges across user messages,
@@ -245,7 +247,11 @@ export function convertMessage(raw: RawMsg) {
       if (src.type === "base64" && src.data && src.media_type) {
         url = `data:${src.media_type};base64,${src.data}`
       } else if (src.type === "url" && typeof src.url === "string") {
-        url = src.url
+        // Protocol whitelist: reject javascript: and other dangerous schemes
+        try {
+          const u = new URL(src.url)
+          if (u.protocol === "https:" || u.protocol === "http:" || u.protocol === "data:") url = src.url
+        } catch {}
       }
       if (url) parts.push({ type: "image", image: url })
     } else if (b?.type === "clear-divider") {
@@ -270,15 +276,11 @@ export function convertMessage(raw: RawMsg) {
       // Don't mark as complete until input JSON has actually arrived —
       // content_block_start fires with input={} before input_json_deltas.
       const hasArgs = Object.keys(args).length > 0
-      // Pass raw partial JSON through so ToolRenderer can use parsePartialJson
-      // to show a streaming preview before the full JSON is parseable.
-      const partialJson: string | undefined = b._partial_json || undefined
       parts.push({
         type: "tool-call",
         toolCallId: b.id,
         toolName: b.name,
         args,
-        _partialJson: partialJson,
         result: r ? r.content : undefined,
         isError: r ? r.isError : undefined,
         status: r
@@ -363,15 +365,6 @@ export interface ContextUsage {
   model: string
 }
 
-/** Image attached to an outgoing user message. `data` is base64 *without* the
- *  `data:<mime>;base64,` prefix — the wire format mirrors Anthropic's
- *  Base64ImageSource so the server can pass it straight to the SDK. */
-export interface ImageInput {
-  mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp"
-  data: string
-  filename?: string
-}
-
 /** Aggregated stats for one chat turn (one user message + all the assistant
  *  messages that follow it). Live-session only; not persisted or recovered on
  *  reconnect. */
@@ -384,6 +377,15 @@ export interface TurnStats {
   ttftMs: number | null
   /** Sum of result.duration_ms across the turn's result events. */
   totalMs: number
+}
+
+/** Image attached to an outgoing user message. `data` is base64 *without* the
+ *  `data:<mime>;base64,` prefix — the wire format mirrors Anthropic's
+ *  Base64ImageSource so the server can pass it straight to the SDK. */
+export interface ImageInput {
+  mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+  data: string
+  filename?: string
 }
 
 export interface LoopRuntimeExtra {
@@ -491,8 +493,7 @@ export interface LoopRuntimeExtra {
   /** Mark the current goal as completed. */
   completeGoal: () => void
   /** Re-send the most recent user message verbatim. Used by the retry
-   *  button on an errored assistant message so the user doesn't have to
-   *  retype after a provider error. */
+   *  button on the last completed assistant message. */
   retryLastUser: () => void
   /** Background in-flight foreground tasks (Bash + subagents) so the
    *  current turn finalizes and the queue can drain. Used by the
@@ -638,10 +639,9 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
   const tokenUsageRef = useRef(0)
   const [tokenUsageVersion, setTokenUsageVersion] = useState(0)
   // Live token tracking from stream events during the current model turn.
-  // input: from message_start, output: estimated from content_block_delta chars
-  // or precise from message_delta usage. Reset when result arrives.
+  // input: from message_start (precise), output: from message_delta (precise).
+  // No chars/3.5 estimation — only API-reported values.
   const streamingInputRef = useRef(0)
-  const streamingOutputCharsRef = useRef(0)
   const streamingTokensRef = useRef(0)
   const [streamingTokensVersion, setStreamingTokensVersion] = useState(0)
   // Context-window token count for the pie chart. Set from API input_tokens
@@ -649,17 +649,13 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
   // authoritative measure of context usage (SDK may compress/summarize).
   const contextTokensRef = useRef(0)
   const [contextTokensVersion, setContextTokensVersion] = useState(0)
-  // Output token count for ClaudeStatus display. Updated on content_block_delta
-  // (chars/3.5 estimate) and message_delta (precise). Reset on message_start.
-  // ClaudeStatus reads it directly via rAF — no setState on the hot path.
+  // Output token count for ClaudeStatus display. Updated on message_delta
+  // (precise API value only). ClaudeStatus reads it via rAF.
   const streamingOutputRef = useRef(0)
-  // Cumulative output chars across all sub-turns within a single user request.
-  // Only reset on new user message (onNew) and reconnect — never on
-  // message_start, because tool-use / thinking continuations emit additional
-  // message_start events that would incorrectly drop the display counter.
-  // Mirrors the official TUI's responseLengthRef which is scoped to the full
-  // query lifecycle, not individual sub-turns.
-  const displayOutputCharsRef = useRef(0)
+  // Cumulative precise output tokens across all sub-turns within a single user
+  // request. Only updated on message_delta (precise API value). Reset on new
+  // user message (onNew) and reconnect — never on message_start.
+  const cumulativeOutputTokensRef = useRef(0)
   // Arrow-up (true) until the first token arrives for the current (sub-)turn.
   // Set true on message_start / onNew, false on content_block_delta.
   const waitingForResponseRef = useRef(true)
@@ -931,7 +927,11 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     if (idx < 0) return true // unknown id — nothing to do
     const neededFromEnd = agg.length - idx
     if (neededFromEnd <= renderCountRef.current) return true
-    const next = Math.ceil(neededFromEnd / RENDER_WINDOW_BATCH) * RENDER_WINDOW_BATCH
+    // Cap at 200 to avoid rendering all messages at once when jumping
+    // to an early message in a very long conversation. The user can still
+    // scroll to load intermediate messages.
+    const MAX_EXPAND = 200
+    const next = Math.min(Math.ceil(neededFromEnd / RENDER_WINDOW_BATCH) * RENDER_WINDOW_BATCH, MAX_EXPAND)
     setRenderCount(prev => Math.max(prev, next))
     return false
   }, [])
@@ -957,8 +957,20 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     ws.send(JSON.stringify({ type: "queue_remove", index }))
   }, [])
 
-  const enqueueMessage = useCallback((text: string, images?: ImageInput[]) => {
+  const enqueueMessage = useCallback((text: string, images?: ImageInput[], files?: { path: string; content: string }[]) => {
     const ws = wsRef.current
+
+    // ! shell command (CC "!" bang mode). !! escapes to literal "!".
+    if (text.startsWith("!") && !text.startsWith("!!")) {
+      const cmd = text.slice(1).trim()
+      if (cmd && ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "shell", command: cmd, id: `shell_${Date.now()}_${Math.random().toString(36).slice(2, 10)}` }))
+      }
+      return
+    }
+    // !! escapes to literal "!"
+    if (text.startsWith("!!")) text = text.slice(1)
+
     if (!running) {
       setRunning(true)
       setTurnGeneration((v) => v + 1)
@@ -966,24 +978,17 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       setTurnStartedAt(now)
       try { sessionStorage.setItem(TURN_START_KEY, String(now)) } catch {}
     }
-    const sendUserWS = (payloadText: string) => {
-      const payload: Record<string, unknown> = {
-        type: "user",
-        text: payloadText,
-        permissionMode: permissionModeRef.current,
-      }
-      if (images && images.length > 0) payload.images = images
-      ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(payload))
-    }
 
-    // v1: POST /loops/{id}/messages. image attachments still go via WS until
+    // v1: POST /loops/{id}/messages. files attachments still go via WS until
     // v1 supports them (rare path: user pastes a screenshot or similar).
-    const postV1 = (content: string) => {
+    const postV1 = (content: string, imgs?: ImageInput[]) => {
       fetch(`/api/v1/loops/loop_${loopId}/messages`, {
         method: "POST",
         headers: { "content-type": "application/json" },
         credentials: "include",
-        body: JSON.stringify({ content, permission_mode: permissionModeRef.current }),
+        body: JSON.stringify({ content, permission_mode: permissionModeRef.current, ...(imgs && imgs.length > 0 ? { images: imgs } : {}) }),
+        // Don't consume the SSE response body — the parallel /events listener
+        // (or WS) already delivers all SDK messages from this turn.
       }).catch(() => {})
     }
 
@@ -1001,16 +1006,22 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
         return
       }
       ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: arg }))
-      if (images && images.length > 0) {
-        sendUserWS(`My goal is: ${arg}`)
+      if (files?.length || images?.length) {
+        const payload: Record<string, unknown> = { type: "user", text: `My goal is: ${arg}`, permissionMode: permissionModeRef.current }
+        if (files?.length) payload.files = files
+        if (images?.length) payload.images = images
+        ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(payload))
       } else {
         postV1(`My goal is: ${arg}`)
       }
     } else if (bareGoal) {
       ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: null }))
-    } else if (images && images.length > 0) {
-      // Images attachment: still WS (v1 doesn't support image blocks yet).
-      sendUserWS(text)
+    } else if (files?.length || images?.length) {
+      // Files/images attachment: send via WS so images ride alongside text.
+      const payload: Record<string, unknown> = { type: "user", text, permissionMode: permissionModeRef.current }
+      if (files?.length) payload.files = files
+      if (images?.length) payload.images = images
+      ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(payload))
     } else {
       postV1(text)
     }
@@ -1044,7 +1055,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
   }, [tokenUsageVersion, taskVersion, streamingTokensVersion])
 
   // On each new turn (turnStartedAt changes), point the accumulator at it and
-  // reset the head-id capture. Covers all three turn-start paths (onNew,
+  // reset the head-id capture. Covers all turn-start paths (onNew,
   // enqueueMessage, retryLastUser) since they all setTurnStartedAt(now).
   useEffect(() => {
     if (turnStartedAt == null) return
@@ -1083,7 +1094,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
         .trim()
       if (!text) return
       setRunning(true)
-      displayOutputCharsRef.current = 0
+      cumulativeOutputTokensRef.current = 0
       streamingOutputRef.current = 0
       waitingForResponseRef.current = true
       setTurnGeneration((v) => v + 1)
@@ -1132,10 +1143,9 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       tokenUsageRef.current = 0
       setTokenUsageVersion((v) => v + 1)
       streamingInputRef.current = 0
-      streamingOutputCharsRef.current = 0
       streamingTokensRef.current = 0
       setStreamingTokensVersion((v) => v + 1)
-      displayOutputCharsRef.current = 0
+      cumulativeOutputTokensRef.current = 0
       streamingOutputRef.current = 0
       waitingForResponseRef.current = true
       contextTokensRef.current = 0
@@ -1211,7 +1221,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
           return
         }
         if (m?.type === "provider") {
-          const models: ModelEntry[] = Array.isArray(m.models) ? m.models : (m.model ? [{ id: String(m.model), enabled: true }] : [])
+          const models: ModelEntry[] = Array.isArray(m.models) ? m.models : []
           setProvider({
             name: String(m.name ?? "?"),
             model: String(m.model ?? models[0]?.id ?? ""),
@@ -1429,13 +1439,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
           }
           try {
             setRaw((prev) => {
-              // Normalize content to an array. SDK + history-import allow
-              // either a string or an array of content blocks; downstream
-              // code (.filter / .some on blocks) assumes array. Without
-              // this, a history-imported assistant message with string
-              // content crashes the entire LoopMain via useState initializer.
-              const normalized = asContentArray(content)
-              const full: RawMsg = { id: uuid, role: "assistant", content: normalized, parent_tool_use_id: parentId }
+              const full: RawMsg = { id: uuid, role: "assistant", content, parent_tool_use_id: parentId }
               const idx = prev.findIndex((x) => x.id === uuid)
               if (idx >= 0) {
                 const out = prev.slice()
@@ -1445,7 +1449,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
               // No uuid match — try to find a streaming partial that shares
               // at least one tool_use id with the full message.
               const fullToolIds = new Set(
-                normalized.filter((b: any) => b?.type === "tool_use").map((b: any) => b.id)
+                (content as any[]).filter((b: any) => b?.type === "tool_use").map((b: any) => b.id)
               )
               if (fullToolIds.size > 0) {
                 const dupIdx = prev.findIndex((x) =>
@@ -1478,7 +1482,6 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
           if (ev?.type === "message_start") {
             if (!loadingHistoryRef.current) setRunning(true)
             streamingInputRef.current = ev?.message?.usage?.input_tokens ?? 0
-            streamingOutputCharsRef.current = 0
             streamingTokensRef.current = streamingInputRef.current
             contextTokensRef.current = streamingInputRef.current
             waitingForResponseRef.current = true
@@ -1487,26 +1490,13 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
           } else if (ev?.type === "message_delta") {
             const u = ev?.usage
             if (u && typeof u.output_tokens === "number") {
+              cumulativeOutputTokensRef.current += u.output_tokens
               streamingTokensRef.current = streamingInputRef.current + u.output_tokens
+              streamingOutputRef.current = cumulativeOutputTokensRef.current
               setStreamingTokensVersion((v) => v + 1)
-              // Keep the chars/3.5 estimate for consistency across sub-turns.
-              // The API's output_tokens is per-sub-turn and would cause a drop.
-              streamingOutputRef.current = Math.round(displayOutputCharsRef.current / 3.5)
             }
           } else if (ev?.type === "content_block_delta") {
-            const d = ev?.delta
-            let deltaLen = 0
-            if (d?.type === "text_delta" && typeof d.text === "string") {
-              deltaLen = d.text.length
-            } else if (d?.type === "thinking_delta" && typeof d.thinking === "string") {
-              deltaLen = d.thinking.length
-            } else if (d?.type === "input_json_delta" && typeof d.partial_json === "string") {
-              deltaLen = d.partial_json.length
-            }
             waitingForResponseRef.current = false
-            // TTFT: first content delta of the turn = first token. turnId IS
-            // turnStartedAt, so (now - turnId) is the time-to-first-token.
-            // Set once per turn (ttftMs starts null, reset at turn start).
             const ttftTurnId = currentTurnIdRef.current
             if (ttftTurnId != null) {
               const e = turnStatsRef.current.get(ttftTurnId)
@@ -1515,25 +1505,6 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
                 setTurnStatsVersion((v) => v + 1)
               }
             }
-            // Per-sub-turn accumulator (resets on message_start) — used for
-            // context-window math (streamingTokens, contextTokens).
-            streamingOutputCharsRef.current += deltaLen
-            const estimated = Math.round(streamingOutputCharsRef.current / 3.5)
-            streamingTokensRef.current = streamingInputRef.current + estimated
-            setStreamingTokensVersion((v) => v + 1)
-            // contextTokensRef intentionally NOT updated here. input_tokens
-            // from message_start is the accurate context-window usage; adding
-            // chars/3.5 output estimate inflates it (especially with verbose
-            // thinking / tool-use JSON), making the pie show "full" when the
-            // real context is much lower. The context growth from this turn's
-            // output is captured at message_delta / result via precise API
-            // token counts.
-            // Cumulative accumulator (never resets mid-turn) — used for the
-            // ClaudeStatus display. Survives tool-use / thinking sub-turn
-            // boundaries so the counter never drops.
-            displayOutputCharsRef.current += deltaLen
-            streamingOutputRef.current = Math.round(displayOutputCharsRef.current / 3.5)
-            // No setState here — ClaudeStatus reads the ref directly via rAF
           }
         } else if (m?.type === "error") {
           setRaw((prev) => [
@@ -1558,6 +1529,28 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
               content: [{ type: "clear-divider", ts: m.ts ?? "", by: m.by ?? "" } as any],
             },
           ])
+        } else if (m?.type === "shell_result" && typeof m.id === "string") {
+          // One-shot shell command result (CC "!" bang mode).
+          const stdout = typeof m.stdout === "string" ? m.stdout.replace(/\x1b\[\d+(;\d+)*m/g, "") : ""
+          const stderr = typeof m.stderr === "string" ? m.stderr.replace(/\x1b\[\d+(;\d+)*m/g, "") : ""
+          const exitCode = typeof m.exitCode === "number" ? m.exitCode : (m.error ? null : 0)
+          const error = typeof m.error === "string" ? m.error : null
+          const parts: string[] = []
+          if (stdout) parts.push(stdout)
+          if (stderr) parts.push(stderr)
+          if (error) parts.push(`error: ${error}`)
+          const text = parts.join("\n").trim() || (error ?? "bash completed with no output")
+          const suffix = exitCode != null && exitCode !== 0 ? `\n[exit ${exitCode}]` : ""
+          setRaw((prev) => {
+            // Guard: skip if we already have a message with this shell id
+            // (prevents duplicates from history replay vs live insert).
+            if (prev.some((r) => r.id === m.id || r.id === ("sh_" + m.id))) return prev
+            return [
+              ...prev,
+              { id: m.id, role: "user", content: [{ type: "text", text: "$ " + (m._cmd || "shell") }], _shell: true },
+              { id: "sh_" + m.id, role: "assistant", content: [{ type: "text", text: "```bash\n" + text + suffix + "\n```" }], _shell: true },
+            ]
+          })
         }
       }
       ws.onmessage = (e) => {
@@ -1591,35 +1584,8 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
               contextTokensRef.current = Math.round(chars / 3.5)
               setContextTokensVersion((v) => v + 1)
             }
-            // Restore the ClaudeStatus display counter from assistant message
-            // content in the buffer. displayOutputCharsRef is zeroed in connect()
-            // and result messages don't rebuild it, so a resumed active turn
-            // would otherwise start the counter at 0.
-            if (displayOutputCharsRef.current === 0 && replayBufRef.current.length > 0) {
-              let outputChars = 0
-              for (const bufMsg of replayBufRef.current) {
-                if (bufMsg?.type === "assistant" && bufMsg.message?.content) {
-                  for (const block of bufMsg.message.content) {
-                    if (block?.type === "text" && typeof block.text === "string") {
-                      outputChars += block.text.length
-                    } else if (block?.type === "tool_use") {
-                      outputChars += JSON.stringify(block.input ?? {}).length
-                    }
-                  }
-                } else if (bufMsg?.type === "stream_event") {
-                  const d = bufMsg?.event?.delta
-                  if (d?.type === "text_delta" && typeof d.text === "string") {
-                    outputChars += d.text.length
-                  } else if (d?.type === "thinking_delta" && typeof d.thinking === "string") {
-                    outputChars += d.thinking.length
-                  } else if (d?.type === "input_json_delta" && typeof d.partial_json === "string") {
-                    outputChars += d.partial_json.length
-                  }
-                }
-              }
-              displayOutputCharsRef.current = outputChars
-              streamingOutputRef.current = Math.round(outputChars / 3.5)
-            }
+            // On reconnect, output token counter starts at 0 — precise value
+            // arrives with the next message_delta. No chars/3.5 estimation.
             // Detect whether a main-model turn was in-flight when we
             // disconnected (message_start with no result after it). If so,
             // keep running=true so ClaudeStatus stays visible and the
@@ -1703,10 +1669,20 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     } catch {}
     if (!text) return
     const ws = wsRef.current
+
+    // ! shell command (CC "!" bang mode). !! escapes to literal "!".
+    if (text.startsWith("!") && !text.startsWith("!!")) {
+      const cmd = text.slice(1).trim()
+      if (cmd && ws?.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: "shell", command: cmd, id: `shell_${Date.now()}_${Math.random().toString(36).slice(2, 10)}` }))
+      }
+      return
+    }
+    // !! escapes to literal "!"
+    if (text.startsWith("!!")) text = text.slice(1)
+
     setRunning(true)
-    // Reset per-turn output counter only on fresh user requests, not on
-    // tool-use continuations (which trigger message_start within the same turn).
-    displayOutputCharsRef.current = 0
+    cumulativeOutputTokensRef.current = 0
     streamingOutputRef.current = 0
     waitingForResponseRef.current = true
     setTurnGeneration((v) => v + 1)

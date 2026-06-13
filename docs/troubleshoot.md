@@ -18,7 +18,7 @@ Whatever's wrong, look at the banner `bun run dev` prints first:
   ✓  config: /home/alice/.loopat/config.json
   ✓  bwrap (sandbox)
   ✓  claude binary (@anthropic-ai/claude-agent-sdk-linux-x64/claude)
-  ✓  apiKey (bailian)
+  ✓  apiKey (openai)
 ```
 
 Any `✗` line tells you exactly what to fix. Hint after the bar gives the command/path.
@@ -105,9 +105,9 @@ Edit `~/.loopat/config.json`:
 
 ```json
 {
-  "default": "bailian",
+  "default": "openai",
   "providers": {
-    "bailian": { "model": "...", "baseUrl": "...", "apiKey": "PASTE_HERE" }
+    "openai": { "model": "...", "baseUrl": "...", "apiKey": "PASTE_HERE" }
   }
 }
 ```

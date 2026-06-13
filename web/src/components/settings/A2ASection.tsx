@@ -170,7 +170,7 @@ export function A2ASection() {
           disabled={saving}
           className="text-[12px] px-3 h-8 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
         >
-          {saving ? "Saving..." : "Save"}
+          {saving ? "Saving…" : "Save"}
         </button>
         {savedFlash && <span className="text-[11px] text-green-700">saved</span>}
       </div>
@@ -186,11 +186,11 @@ export function A2ASection() {
             disabled={keyBusy}
             className="text-[11px] px-2 h-6 rounded border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40"
           >
-            {keyBusy ? "..." : a2a.hasKey ? "regenerate" : "generate"}
+            {keyBusy ? "…" : a2a.hasKey ? "regenerate" : "generate"}
           </button>
         </div>
         <p className="text-[11px] text-gray-500 leading-relaxed">
-          The orchestrator presents this token (<code className="bg-gray-100 px-1 rounded text-[10px]">Authorization: Bearer ...</code>) to call your agent. Calls run as you, with your providers/keys.
+          The orchestrator presents this token (<code className="bg-gray-100 px-1 rounded text-[10px]">Authorization: Bearer …</code>) to call your agent. Calls run as you, with your providers/keys.
         </p>
         {newKey && (
           <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 space-y-1">

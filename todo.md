@@ -6,7 +6,7 @@
 ## 已知问题
 
 ### 凭证 / onboarding
-- [ ] **per-user vault key 要能访问 team git 平台**:simpx 的 vault key 没注册到 gitlab → 新建 loop `clone dashscope/knowledge` Permission denied,knowledge 空。已优雅处理(loop 顶部 contextWarnings banner),但缺"把 vault 公钥注册到 git 平台"的引导。并入 onboarding。
+- [ ] **per-user vault key 要能访问 team git 平台**:simpx 的 vault key 没注册到 gitlab → 新建 loop `clone example/knowledge` Permission denied,knowledge 空。已优雅处理(loop 顶部 contextWarnings banner),但缺"把 vault 公钥注册到 git 平台"的引导。并入 onboarding。
 - [ ] **UI 两把 key 易混**:deploy key(personal repo 用,comment `loopat:<user>`)vs vault key(team repos 用,comment `loopat:<provider-login>`)。personal-repo 页要同时显示 vault key 并验证能 `git ls-remote`。
 - [ ] **onboarding 后续 check**:code.ts 的 `onboarding()` 现有两步(personal repo + AI key)。可加:vault key 注册验证、mcp 认证、git/api 权限探测(都在 code.ts 里加,平台不动)。
 

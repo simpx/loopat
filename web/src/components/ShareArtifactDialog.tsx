@@ -206,7 +206,6 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
     }
   }
 
-
   const canSave =
     !saving && !portError && !portChecking &&
     (isEphTab
@@ -418,7 +417,9 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
                   </button>
                 </div>
                 <p className="text-[10px] text-gray-400 mt-1">
-                  Domain suffix configured in Settings → Workspace → Workspace Serve
+                  {isDirectTab
+                    ? "Direct TCP/UDP access — no domain needed"
+                    : "Domain suffix configured in Settings → Workspace → Workspace Serve"}
                 </p>
               </div>
             </>

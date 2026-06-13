@@ -165,10 +165,10 @@ server/test/
 ### Provider apiKey resolution
 
 **G-PROV-01: ${VAR} in provider.apiKey resolves from vault envs**
-- **Given** `vaults/default/envs/IDEALAB_API_KEY=sk-xxx`, config.json apiKey=`${IDEALAB_API_KEY}`
+- **Given** `vaults/default/envs/ANTHROPIC_API_KEY=sk-xxx`, config.json apiKey=`${ANTHROPIC_API_KEY}`
 - **When** loadPersonalConfig runs
 - **Then**
-  - L1: `cfg.providers.idealab.apiKey === "sk-xxx"`
+  - L1: `cfg.providers.anthropic.apiKey === "sk-xxx"`
   - L3+: bwrap argv has `--setenv ANTHROPIC_API_KEY sk-xxx`
 
 **G-PROV-02: missing ${VAR} → empty apiKey**
@@ -240,11 +240,11 @@ server/test/
 ### Settings UI contract
 
 **G-SET-01: GET /api/settings/personal/disk never leaks resolved apiKey values**
-- **Given** config.json has apiKey=`${IDEALAB_API_KEY}` and vault has actual value "sk-secret"
+- **Given** config.json has apiKey=`${ANTHROPIC_API_KEY}` and vault has actual value "sk-secret"
 - **When** GET /api/settings/personal/disk
 - **Then**
   - L2: response body does NOT contain "sk-secret" anywhere
-  - L2: disk.providers.idealab.apiKey is the template string `"${IDEALAB_API_KEY}"`
+  - L2: disk.providers.anthropic.apiKey is the template string `"${ANTHROPIC_API_KEY}"`
 
 **G-SET-02: POST /api/settings/personal/value writes vault env**
 - **When** POST with `{name, value, vault}`
@@ -474,6 +474,26 @@ server/test/
 **G-MCPSH-05: team-only server survives compose intact**
 - **Given** only team defines "linear"
 - **Then** L3: composed has team's full linear object
+
+### Cross-review — open a PR/MR for a proposal branch
+
+**G-REVIEW-01: GitHostProvider.createReview opens a PR (GitHub), idempotently**
+- **Given** a pushed proposal branch `head` and a base branch on a repo
+- **When** the GitHub provider's `createReview(cred, repo, {head, base, title, body?})` runs
+- **Then**
+  - L1: a `POST /repos/{owner}/{repo}/pulls` returning 201 → `{ url, number }` from the created PR
+  - L1: a 422 ("a PR already exists for head→base") → the open PR is looked up via `GET /pulls?head=owner:branch&base=…&state=open` and returned (idempotent, no error)
+  - L1: a 422 with no matching open PR, or any other non-2xx → throws
+- **Notes**
+  - The interface method is optional; providers that can't open reviews (or self-hosted bare remotes) omit it and the UI degrades to "push branch + merge by hand".
+  - Internal code-platform (GitLab v3) MR creation lives in the `id:"code"` extension, NOT in core.
+
+**G-XREVIEW-01: parseRepoRef derives {owner,name} from a knowledge repo git URL**
+- **Given** a knowledge repo URL (ssh `git@host:owner/name.git`, https, with/without `.git`, GitLab nested `group/subgroup/project`, or token-embedded https)
+- **When** the cross-review path needs the host repo ref and no structured `{owner,name}` is stored (D8 fallback)
+- **Then** L1: owner = full namespace path (keeps slashes for nested groups), name = last segment; single-segment / garbage → null
+- **Notes**
+  - The full cross-review flow (push `loop/<id>` via vault ssh → extract PAT from personal repo .git/config → provider.createReview; merge push-reject → `needsReview`; cross-machine `origin/loop/*` visibility; remote-discard admin gate) is integration-level (L2/L4) — covered manually for now.
 
 ---
 

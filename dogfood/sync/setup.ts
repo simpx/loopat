@@ -6,7 +6,7 @@
  *   0. build + run ONE fixture sshd = the shared origin; seed kn/notes/roster1.
  *   1. For EACH server (A, B): isolated LOOPAT_HOME, workspace config -> the
  *      shared fixture, a backend on its own port, a registered user, a SELF-
- *      CONTAINED vault (fresh ed25519 + IDEALAB_API_KEY from env) pointing at
+ *      CONTAINED vault (fresh ed25519 + ANTHROPIC_API_KEY from env) pointing at
  *      the SAME team kn/notes/roster repos. BOTH pubkeys are appended to the
  *      fixture authorized_keys so either server can push.
  *   2. Save two storageStates (.authA.json / .authB.json) for the spec.
@@ -16,7 +16,7 @@
  * isolation (S2 personal) write their own per-server bits at runtime.
  *
  * Preconditions are FAIL-not-skip (enforced in the config): podman,
- * IDEALAB_API_KEY, FIRST_RUN_AI_BASE_URL.
+ * ANTHROPIC_API_KEY, FIRST_RUN_AI_BASE_URL.
  */
 import { request } from "@playwright/test";
 import { spawn, execSync, execFileSync } from "node:child_process";
@@ -89,7 +89,7 @@ async function bringUpServer(opts: {
   const userId = regBody.user.id as string;
   console.log(`[dogfood:sync] ${tag} user ${userId} (${regBody.user.role}/${regBody.user.status})`);
 
-  // self-contained onboarded vault: fresh ssh keypair + IDEALAB_API_KEY
+  // self-contained onboarded vault: fresh ssh keypair + ANTHROPIC_API_KEY
   const personalLoopat = join(home, "personal", userId, ".loopat");
   const vaultDir = join(personalLoopat, "vaults", "default");
   const sshDir = join(vaultDir, "mounts", "home", ".ssh");
@@ -98,7 +98,7 @@ async function bringUpServer(opts: {
   chmodSync(join(sshDir, "id_ed25519"), 0o600);
   const envsDir = join(vaultDir, "envs");
   mkdirSync(envsDir, { recursive: true });
-  writeFileSync(join(envsDir, "IDEALAB_API_KEY"), (process.env.IDEALAB_API_KEY ?? "") + "\n");
+  writeFileSync(join(envsDir, "ANTHROPIC_API_KEY"), (process.env.ANTHROPIC_API_KEY ?? "") + "\n");
   writeFileSync(join(sshDir, "config"), [
     "Host loopat-fixture", `    HostName ${hostIp}`, `    Port ${sshdPort}`, "    User git",
     "    IdentityFile ~/.ssh/id_ed25519", "    IdentitiesOnly yes",
@@ -112,14 +112,14 @@ async function bringUpServer(opts: {
     chmodSync(join(sshDir, "known_hosts"), 0o644);
   } catch (e) { console.warn(`[dogfood:sync] ${tag} ssh-keyscan failed: ${e}`); }
 
-  // personal config: idealab provider + shared kn/notes/roster pointers
+  // personal config: anthropic provider + shared kn/notes/roster pointers
   writeFileSync(join(personalLoopat, "config.json"), JSON.stringify({
     providers: {
-      default: "idealab/claude-opus-4-7",
-      idealab: {
+      default: "anthropic/claude-opus-4-7",
+      anthropic: {
         models: [{ id: "claude-opus-4-7", enabled: true }],
         baseUrl: process.env.FIRST_RUN_AI_BASE_URL,
-        apiKey: "${IDEALAB_API_KEY}",
+        apiKey: "${ANTHROPIC_API_KEY}",
         maxContextTokens: 1000000, enabled: true,
       },
     },

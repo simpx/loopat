@@ -1,7 +1,7 @@
 /**
  * S3 — AI loop edits context on A, pushes to origin, B sees it. Same convergence
  * as S1 but the writer is a real loop AI instead of the no-AI UI loop, proving
- * the two are isomorphic across servers. Costs one idealab turn → runs last.
+ * the two are isomorphic across servers. Costs one anthropic turn → runs last.
  */
 import { test, expect } from "@playwright/test";
 import { execFileSync } from "node:child_process";

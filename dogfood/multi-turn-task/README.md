@@ -41,6 +41,6 @@ labelled `loopat.loop-id=<id>`, the same id the loop URL carries.
 
 ## Cost
 
-This case spends REAL idealab tokens (one multi-step AI turn). Keep iterations
+This case spends REAL anthropic tokens (one multi-step AI turn). Keep iterations
 lean. The instruction is crisp and deterministic so the AI completes the tool use
 reliably on the first green run.
