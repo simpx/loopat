@@ -465,6 +465,19 @@ server/test/
 - **Given** only team defines "linear"
 - **Then** L3: composed has team's full linear object
 
+### Cross-review — open a PR/MR for a proposal branch
+
+**G-REVIEW-01: GitHostProvider.createReview opens a PR (GitHub), idempotently**
+- **Given** a pushed proposal branch `head` and a base branch on a repo
+- **When** the GitHub provider's `createReview(cred, repo, {head, base, title, body?})` runs
+- **Then**
+  - L1: a `POST /repos/{owner}/{repo}/pulls` returning 201 → `{ url, number }` from the created PR
+  - L1: a 422 ("a PR already exists for head→base") → the open PR is looked up via `GET /pulls?head=owner:branch&base=…&state=open` and returned (idempotent, no error)
+  - L1: a 422 with no matching open PR, or any other non-2xx → throws
+- **Notes**
+  - The interface method is optional; providers that can't open reviews (or self-hosted bare remotes) omit it and the UI degrades to "push branch + merge by hand".
+  - Internal code-platform (GitLab v3) MR creation lives in the `id:"code"` extension, NOT in core.
+
 ---
 
 ## Adding goals — workflow

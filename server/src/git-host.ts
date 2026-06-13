@@ -193,6 +193,23 @@ export interface GitHostProvider {
     userId: string
     login: string
   }): Promise<void>
+
+  /**
+   * Open a review (PR/MR) from `head` into `base` on `repo`, and return its
+   * URL (+ number where the platform has one). Used by the cross-review path:
+   * a contributor without write access pushes their proposal branch, then the
+   * server opens a review for a human to merge.
+   *
+   * Optional — a provider that can't open reviews (or a self-hosted bare
+   * remote) omits it, and the UI degrades to "push the branch, merge by hand".
+   * Idempotent: if a review for the same head→base already exists, return it
+   * rather than erroring.
+   */
+  createReview?(
+    cred: HostCred,
+    repo: RepoRef,
+    opts: { head: string; base: string; title: string; body?: string },
+  ): Promise<{ url: string; number?: number }>
 }
 
 const providers = new Map<string, GitHostProvider>()

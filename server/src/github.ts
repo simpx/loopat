@@ -171,6 +171,34 @@ export async function ensureCollaborator(
   if (r.status !== 201 && r.status !== 204) fail("add collaborator", r)
 }
 
+/**
+ * Open a PR from `head` into `base`. Idempotent: GitHub 422s when a PR for the
+ * same head→base already exists, in which case we look the open one up and
+ * return it instead of failing. `head` is a branch name in the same repo (the
+ * proposal was pushed to origin), so we query with `owner:branch`.
+ */
+export async function createPullRequest(
+  c: GithubClient,
+  owner: string,
+  repo: string,
+  opts: { head: string; base: string; title: string; body?: string },
+): Promise<{ url: string; number: number }> {
+  const r = await gh(c, "POST", `/repos/${owner}/${repo}/pulls`, {
+    title: opts.title,
+    head: opts.head,
+    base: opts.base,
+    body: opts.body ?? "",
+  })
+  if (r.status === 201) return { url: r.data.html_url, number: r.data.number }
+  if (r.status === 422) {
+    const q = `head=${encodeURIComponent(`${owner}:${opts.head}`)}&base=${encodeURIComponent(opts.base)}&state=open`
+    const list = await gh(c, "GET", `/repos/${owner}/${repo}/pulls?${q}`)
+    const existing = Array.isArray(list.data) ? list.data[0] : null
+    if (existing?.html_url) return { url: existing.html_url, number: existing.number }
+  }
+  fail("create pull request", r)
+}
+
 /** The built-in GitHub provider — adapts the functions above onto GitHostProvider. */
 export const githubProvider: GitHostProvider = {
   id: "github",
@@ -247,6 +275,9 @@ export const githubProvider: GitHostProvider = {
       login,
       level === "write" ? "push" : "pull",
     )
+  },
+  async createReview(cred, repo, opts) {
+    return await createPullRequest(githubClient(cred.token, cred.baseUrl), repo.owner, repo.name, opts)
   },
 
   // Seed a freshly-created personal repo: one provider default (key goes in the
