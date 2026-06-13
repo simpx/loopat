@@ -58,7 +58,7 @@ import {
   personalReposDir,
   loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry } from "./config"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
 import { createApiToken, listApiTokens, revokeApiToken, updateApiToken } from "./api-tokens"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
@@ -815,51 +815,6 @@ app.post("/api/settings/personal/value", requireAuth, async (c) => {
   return c.json({ ok: true })
 })
 
-// Write a file into the user's vault mounts directory.
-// Body: { path, contentBase64, vault? }
-// `path` is relative (no leading slash, no `..` segments) and is placed under
-// `vaults/<vault>/mounts/<path>`. Designed for onboarding flows (embed iframe)
-// that need to provision config files or SSH keys into the vault before loops
-// exist. Persists the same way as /value (commit + push).
-app.post("/api/settings/personal/mount", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const body = await c.req.json().catch(() => ({}))
-  const relPath = typeof body.path === "string" ? body.path : ""
-  const contentBase64 = typeof body.contentBase64 === "string" ? body.contentBase64 : ""
-  const vault = typeof body.vault === "string" && body.vault ? body.vault : "default"
-  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault" }, 400)
-  if (!relPath) return c.json({ error: "path required" }, 400)
-  // Security: reject absolute paths and any path component that is ".." to
-  // prevent escape outside the vault mounts directory.
-  if (relPath.startsWith("/") || relPath.split("/").some((s: string) => s === "..")) {
-    return c.json({ error: "path must be relative and must not contain '..'" }, 400)
-  }
-  if (!contentBase64) return c.json({ error: "contentBase64 required" }, 400)
-  let content: Buffer
-  try {
-    content = Buffer.from(contentBase64, "base64")
-  } catch {
-    return c.json({ error: "contentBase64 is not valid base64" }, 400)
-  }
-  const { personalVaultDir } = await import("./paths")
-  const { mkdir: mkdirP, writeFile: wf } = await import("node:fs/promises")
-  const { join: pj } = await import("node:path")
-  const mountsBase = pj(personalVaultDir(userId, vault), "mounts")
-  const destPath = pj(mountsBase, relPath)
-  // Final guard: confirm resolved path is still inside mountsBase.
-  if (!destPath.startsWith(mountsBase + "/") && destPath !== mountsBase) {
-    return c.json({ error: "resolved path escapes vault mounts directory" }, 400)
-  }
-  try {
-    await mkdirP(pj(destPath, ".."), { recursive: true })
-    await wf(destPath, content)
-  } catch (e: any) {
-    return c.json({ error: `write failed: ${e?.message ?? e}` }, 500)
-  }
-  await persistPersonalAfterVaultWrite(userId)
-  return c.json({ ok: true })
-})
-
 // ── MCP OAuth (auth required) ──
 // loopat owns the OAuth dance entirely: discovery + DCR + auth code + PKCE
 // + token exchange happen server-side. The resulting access token is written
@@ -1065,6 +1020,53 @@ app.delete("/api/envs/:name", requireAuth, async (c) => {
   const name = c.req.param("name")
   if (!ENV_NAME_RE.test(name)) return c.json({ error: "invalid env name" }, 400)
   await deleteVaultEnv(userId, DEFAULT_VAULT, name)
+  await persistPersonalAfterVaultWrite(userId)
+  return c.json({ ok: true })
+})
+
+// ── personal vault mounts (auth required) ──
+// A "mount" is a file auto-bound at `$HOME/<path>` inside every loop the user
+// spawns, via the `vaults/<vault>/mounts/home/<path>` convention. Used by the
+// onboarding / settings "Mount" tab to drop files like `.npmrc`, `.netrc`,
+// custom config. Body: `{ path, contentBase64, vault? }` — `path` is the
+// $HOME-relative target, `vault` defaults to "default". Files are git-crypt
+// encrypted on push (same as envs) and pushed to the personal repo so they
+// persist across machines.
+app.get("/api/settings/personal/mount", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const vault = c.req.query("vault") || "default"
+  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault" }, 400)
+  const mounts = await listVaultMounts(userId, vault)
+  return c.json({ mounts })
+})
+
+app.post("/api/settings/personal/mount", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const path = typeof body.path === "string" ? body.path : ""
+  const contentBase64 = typeof body.contentBase64 === "string" ? body.contentBase64 : ""
+  const vault = typeof body.vault === "string" && body.vault ? body.vault : "default"
+  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault" }, 400)
+  if (!path) return c.json({ error: "path required" }, 400)
+  if (!contentBase64) return c.json({ error: "contentBase64 required" }, 400)
+  // Node's Buffer.from silently truncates invalid base64 rather than throwing,
+  // so there's no error path worth catching here.
+  const content: Uint8Array = Buffer.from(contentBase64, "base64")
+  const r = await writeVaultMount(userId, vault, path, content)
+  if (!r.ok) return c.json({ error: r.error }, 400)
+  await persistPersonalAfterVaultWrite(userId)
+  return c.json({ ok: true })
+})
+
+app.delete("/api/settings/personal/mount", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const path = typeof body.path === "string" ? body.path : c.req.query("path") || ""
+  const vault = (typeof body.vault === "string" && body.vault ? body.vault : c.req.query("vault")) || "default"
+  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault" }, 400)
+  if (!path) return c.json({ error: "path required" }, 400)
+  const r = await deleteVaultMount(userId, vault, path)
+  if (!r.ok) return c.json({ error: r.error }, 400)
   await persistPersonalAfterVaultWrite(userId)
   return c.json({ ok: true })
 })

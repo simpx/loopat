@@ -4,9 +4,10 @@
  * deleteVaultEnv / loadPersonalConfig (with ${VAR} resolution).
  */
 import { test, expect, describe, beforeAll, afterAll, beforeEach } from "bun:test"
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, mkdtemp, rm, symlink, writeFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
+import { tmpdir } from "node:os"
 
 process.env.LOOPAT_HOME ??= `/tmp/loopat-config-l1-${process.pid}`
 
@@ -16,6 +17,9 @@ const {
   describeApiKeyRef,
   writeVaultEnv,
   deleteVaultEnv,
+  writeVaultMount,
+  deleteVaultMount,
+  listVaultMounts,
   loadPersonalConfig,
   clearPersonalCache,
 } = await import("../src/config")
@@ -25,6 +29,7 @@ const {
   personalLoopatConfigPath,
   personalVaultEnvsDir,
   personalVaultEnvPath,
+  personalVaultMountsHomeDir,
 } = await import("../src/paths")
 
 const USER = "alice"
@@ -141,6 +146,95 @@ describe("writeVaultEnv / deleteVaultEnv", () => {
 
   test("ignores invalid names on delete (no-op, no throw)", async () => {
     await deleteVaultEnv(USER, "default", "bad-name")  // must not throw
+  })
+})
+
+describe("writeVaultMount / deleteVaultMount / listVaultMounts", () => {
+  beforeEach(resetUser)
+
+  test("writes file under mounts/home/<rel> and creates parent dirs", async () => {
+    const r = await writeVaultMount(USER, "default", ".config/foo/bar.toml", "hello\n")
+    expect(r.ok).toBe(true)
+    if (!r.ok) throw new Error("type narrowing")
+    expect(r.path).toBe(join(personalVaultMountsHomeDir(USER, "default"), ".config/foo/bar.toml"))
+    expect(existsSync(r.path)).toBe(true)
+    expect(await Bun.file(r.path).text()).toBe("hello\n")
+  })
+
+  test("writes raw bytes (base64-decoded content) verbatim", async () => {
+    const bytes = Buffer.from("secret=abc\n", "utf8")
+    const r = await writeVaultMount(USER, "default", ".npmrc", bytes)
+    expect(r.ok).toBe(true)
+    if (!r.ok) throw new Error("type narrowing")
+    expect(await Bun.file(r.path).text()).toBe("secret=abc\n")
+  })
+
+  test("rejects path traversal (.. segments)", async () => {
+    for (const bad of ["../escape", "../../etc/passwd", "a/../../b", "..", "./.."]) {
+      const r = await writeVaultMount(USER, "default", bad, "x")
+      expect(r.ok).toBe(false)
+    }
+  })
+
+  test("strips leading slashes to a safe relative path", async () => {
+    const r = await writeVaultMount(USER, "default", "/.netrc", "machine x\n")
+    expect(r.ok).toBe(true)
+    if (!r.ok) throw new Error("type narrowing")
+    expect(r.path).toBe(join(personalVaultMountsHomeDir(USER, "default"), ".netrc"))
+  })
+
+  test("list returns relative paths (recursive, sorted); delete removes", async () => {
+    await writeVaultMount(USER, "default", ".npmrc", "a")
+    await writeVaultMount(USER, "default", ".config/x.toml", "b")
+    const mounts = await listVaultMounts(USER, "default")
+    expect(mounts).toEqual([".config/x.toml", ".npmrc"])
+
+    const d = await deleteVaultMount(USER, "default", ".npmrc")
+    expect(d.ok).toBe(true)
+    expect(await listVaultMounts(USER, "default")).toEqual([".config/x.toml"])
+
+    // deleting missing is a no-op (ok), invalid path rejected
+    expect((await deleteVaultMount(USER, "default", ".npmrc")).ok).toBe(true)
+    expect((await deleteVaultMount(USER, "default", "../x")).ok).toBe(false)
+  })
+
+  test("list on a vault with no mounts dir → empty array", async () => {
+    expect(await listVaultMounts(USER, "default")).toEqual([])
+  })
+
+  // G-VAULT-02 (path-escape hardening): normalizeMountRel does string-only
+  // checks and can't see a pre-existing symlink under mounts/home/ pointing
+  // outside the vault. The realpath containment guard must reject writes/deletes
+  // that would resolve outside the vault through such a symlink.
+  test("rejects write through a symlink that escapes the vault (realpath guard)", async () => {
+    const mountsBase = personalVaultMountsHomeDir(USER, "default")
+    await mkdir(mountsBase, { recursive: true })
+    // An attacker-controlled external dir, and a symlink inside the vault that
+    // points at it. A string-level check can't catch this — only realpath can.
+    const external = await mkdtemp(join(tmpdir(), "loopat-escape-"))
+    try {
+      await symlink(external, join(mountsBase, "evil"))
+
+      // Writing "through" the symlink would land at <external>/x outside the vault.
+      const w = await writeVaultMount(USER, "default", "evil/x", "pwned")
+      expect(w.ok).toBe(false)
+      // The file must NOT have been written outside the vault.
+      expect(existsSync(join(external, "x"))).toBe(false)
+
+      // Delete through the same symlink is rejected too.
+      const d = await deleteVaultMount(USER, "default", "evil/x")
+      expect(d.ok).toBe(false)
+    } finally {
+      await rm(external, { recursive: true, force: true })
+    }
+  })
+
+  // Positive control: a normal write within the vault still succeeds.
+  test("allows a normal write within the vault (realpath guard does not over-block)", async () => {
+    const r = await writeVaultMount(USER, "default", ".config/ok.toml", "data")
+    expect(r.ok).toBe(true)
+    if (!r.ok) throw new Error("type narrowing")
+    expect(existsSync(r.path)).toBe(true)
   })
 })
 
