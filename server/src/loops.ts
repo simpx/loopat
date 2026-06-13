@@ -381,12 +381,6 @@ async function ensureContextRepo(dir: string, name: string, url?: string): Promi
   } else if (existsSyncBase(join(dir, ".git"))) {
     const hasOrigin = await execFileP("git", ["-C", dir, "remote", "get-url", "origin"]).then(() => true).catch(() => false)
     if (!hasOrigin) await execFileP("git", ["-C", dir, "remote", "add", "origin", bare]).catch(() => {})
-    // Pull latest from origin so profiles added by other instances are visible.
-    try {
-      const branch = await execFileP("git", ["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"]).then(r => r.stdout.trim()).catch(() => "main")
-      await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"]).catch(() => {})
-      await execFileP("git", ["-C", dir, "merge", "--ff-only", `origin/${branch}`]).catch(() => {})
-    } catch {}
   } else {
     // non-empty dir that isn't a git repo yet (e.g. a freshly-scaffolded
     // personal/) → init in place and point it at the local bare origin.
@@ -467,11 +461,6 @@ async function _ensureUserContext(user: string, vault: string): Promise<string[]
     // config on its own (follow ssh standard, don't special-case). Host-side ops
     // here use GIT_SSH_COMMAND (sshEnv).
     await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"], { env: sshEnv, timeout: 30_000 }).catch(() => {})
-    // Merge fetched updates so new profiles are visible in the worktree.
-    try {
-      const branch = await execFileP("git", ["-C", dir, "rev-parse", "--abbrev-ref", "HEAD"]).then(r => r.stdout.trim()).catch(() => "main")
-      await execFileP("git", ["-C", dir, "merge", "--ff-only", `origin/${branch}`])
-    } catch {}
     return true
   }
   // knowledge is the entry pointer (personal-declared url); clone it first, then
