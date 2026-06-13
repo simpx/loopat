@@ -40,6 +40,7 @@ import {
   type PersonalStatus,
   listKnowledgeProposals,
   mergeKnowledgeProposal,
+  requestKnowledgeReview,
   discardKnowledgeProposal,
   type KnowledgeProposal,
 } from "../api"
@@ -268,7 +269,7 @@ function PersonalSyncWidget() {
 function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
   const [proposals, setProposals] = useState<KnowledgeProposal[]>([])
   const [busy, setBusy] = useState<string | null>(null)
-  const [msg, setMsg] = useState<string | null>(null)
+  const [msg, setMsg] = useState<{ ok: boolean; text: string; url?: string } | null>(null)
 
   const refresh = useCallback(async () => {
     setProposals(await listKnowledgeProposals())
@@ -282,30 +283,55 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
       {proposals.map((p) => (
         <div key={p.branch} className="flex items-center gap-1.5">
           <span className="truncate flex-1 min-w-0 text-gray-700" title={p.subjects.join("\n")}>
+            {p.remote && <span className="text-amber-600" title="proposal pushed from another machine">⇅ </span>}
             {p.branch.replace(/^loop\//, "").slice(0, 8)} · {p.subjects[0] ?? ""} {p.ahead > 1 ? `(+${p.ahead - 1})` : ""}
           </span>
+          {/* merge — direct landing for users with write access; on no-write it
+              reports needsReview and points to “request review”. */}
           <button
             onClick={async () => {
               setBusy(p.branch); setMsg(null)
               const r = await mergeKnowledgeProposal(p.branch)
               setBusy(null)
-              if (r.ok) { onMerged(); void refresh() } else setMsg(r.error ?? "merge failed")
+              if (r.ok) { onMerged(); void refresh() }
+              else if (r.needsReview) setMsg({ ok: false, text: "no write access — use “request review”" })
+              else setMsg({ ok: false, text: r.error ?? "merge failed" })
             }}
             disabled={busy !== null}
             className="px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
           >{busy === p.branch ? "merging…" : "merge"}</button>
+          {/* request review — always available (even write-access users may want
+              a human review before landing). Pushes the branch + opens a PR/MR. */}
           <button
             onClick={async () => {
-              setBusy(p.branch)
-              await discardKnowledgeProposal(p.branch)
+              setBusy(p.branch); setMsg(null)
+              const r = await requestKnowledgeReview(p.branch)
               setBusy(null); void refresh()
+              if (r.ok && r.url) setMsg({ ok: true, text: "review opened", url: r.url })
+              else if (r.ok) setMsg({ ok: true, text: "branch pushed — open a PR/MR by hand" })
+              else setMsg({ ok: false, text: r.needsAuth ? `no access — request access to the knowledge repo${r.error ? ` (${r.error})` : ""}` : (r.error ?? "request failed") })
+            }}
+            disabled={busy !== null}
+            className="px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40"
+          >request review</button>
+          <button
+            onClick={async () => {
+              setBusy(p.branch); setMsg(null)
+              const r = await discardKnowledgeProposal(p.branch)
+              setBusy(null); void refresh()
+              if (!r.ok) setMsg({ ok: false, text: r.needsAdmin ? "only an admin can discard a remote proposal" : (r.error ?? "discard failed") })
             }}
             disabled={busy !== null}
             className="px-1.5 h-5 rounded border border-gray-200 text-gray-500 hover:bg-gray-100 disabled:opacity-40"
           >discard</button>
         </div>
       ))}
-      {msg && <span className="text-red-600 truncate" title={msg}>{msg}</span>}
+      {msg && (
+        <span className={`truncate ${msg.ok ? "text-emerald-600" : "text-red-600"}`} title={msg.text}>
+          {msg.text}
+          {msg.url && <> · <a href={msg.url} target="_blank" rel="noreferrer" className="underline">open</a></>}
+        </span>
+      )}
     </div>
   )
 }

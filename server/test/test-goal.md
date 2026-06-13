@@ -478,6 +478,13 @@ server/test/
   - The interface method is optional; providers that can't open reviews (or self-hosted bare remotes) omit it and the UI degrades to "push branch + merge by hand".
   - Internal code-platform (GitLab v3) MR creation lives in the `id:"code"` extension, NOT in core.
 
+**G-XREVIEW-01: parseRepoRef derives {owner,name} from a knowledge repo git URL**
+- **Given** a knowledge repo URL (ssh `git@host:owner/name.git`, https, with/without `.git`, GitLab nested `group/subgroup/project`, or token-embedded https)
+- **When** the cross-review path needs the host repo ref and no structured `{owner,name}` is stored (D8 fallback)
+- **Then** L1: owner = full namespace path (keeps slashes for nested groups), name = last segment; single-segment / garbage → null
+- **Notes**
+  - The full cross-review flow (push `loop/<id>` via vault ssh → extract PAT from personal repo .git/config → provider.createReview; merge push-reject → `needsReview`; cross-machine `origin/loop/*` visibility; remote-discard admin gate) is integration-level (L2/L4) — covered manually for now.
+
 ---
 
 ## Adding goals — workflow

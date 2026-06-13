@@ -6,7 +6,7 @@ import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { promisify } from "node:util"
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll } from "./loops"
+import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll } from "./loops"
 import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage, buildPodmanExecArgs, ensureContainer, containerName, V_LOOP_WORKDIR } from "./podman"
 import { listLoopAgents } from "./compose"
 import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, mcpRequiredEnvs, parseTemplateVars, type OAuthSupport } from "./mcp-oauth"
@@ -1732,14 +1732,36 @@ app.post("/api/knowledge/proposals/merge", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const branch = typeof body.branch === "string" ? body.branch : ""
   const r = await mergeKnowledgeProposal(userId, branch)
-  if (!r.ok) return c.json({ error: r.error, ...(r.conflict ? { conflict: true } : {}) }, r.conflict ? 409 : 400)
+  if (!r.ok) return c.json({ error: r.error, ...(r.conflict ? { conflict: true } : {}), ...(r.needsReview ? { needsReview: true } : {}) }, r.conflict ? 409 : 400)
   return c.json({ ok: true })
+})
+
+// Cross-review: publish a proposal for human review — push loop/<id> to origin
+// (vault ssh key) then open a PR/MR via the provider. Degrades to a plain push
+// ({manual:true}) when the provider can't open reviews; {needsAuth} when the
+// user lacks the access to push the branch or open the review.
+app.post("/api/knowledge/proposals/review", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const branch = typeof body.branch === "string" ? body.branch : ""
+  const r = await pushKnowledgeProposal(userId, branch)
+  if (!r.ok) return c.json({ error: r.error, pushed: r.pushed, ...(r.needsAuth ? { needsAuth: true } : {}) }, 400)
+  return c.json({ ok: true, url: r.url, ...(r.manual ? { manual: true } : {}) })
 })
 
 app.post("/api/knowledge/proposals/discard", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
   const branch = typeof body.branch === "string" ? body.branch : ""
+  // D5: a remote-only (cross-machine) proposal can only be discarded by an admin
+  // — from another machine it isn't safely attributable to its author. A local
+  // proposal lives in the user's own clone, so its owner may always discard it.
+  if (!(await isLocalProposal(userId, branch))) {
+    const me = await findUser(userId)
+    if (!me || me.role !== "admin") {
+      return c.json({ error: "remote proposals can only be discarded by an admin", needsAdmin: true }, 403)
+    }
+  }
   return c.json({ ok: await discardKnowledgeProposal(userId, branch) })
 })
 

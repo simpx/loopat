@@ -2141,7 +2141,7 @@ export async function revokeApiToken(tokenId: string): Promise<boolean> {
 }
 
 // ── knowledge proposals (gated promote review&merge) ──────────────────────
-export type KnowledgeProposal = { branch: string; ahead: number; subjects: string[] }
+export type KnowledgeProposal = { branch: string; ahead: number; subjects: string[]; remote?: boolean }
 
 export async function listKnowledgeProposals(): Promise<KnowledgeProposal[]> {
   const r = await apiFetch("/api/knowledge/proposals")
@@ -2149,21 +2149,35 @@ export async function listKnowledgeProposals(): Promise<KnowledgeProposal[]> {
   return ((await r.json()).proposals ?? []) as KnowledgeProposal[]
 }
 
-export async function mergeKnowledgeProposal(branch: string): Promise<{ ok: boolean; error?: string; conflict?: boolean }> {
+export async function mergeKnowledgeProposal(branch: string): Promise<{ ok: boolean; error?: string; conflict?: boolean; needsReview?: boolean }> {
   const r = await apiFetch("/api/knowledge/proposals/merge", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ branch }),
   })
   const body = await r.json().catch(() => ({}))
-  return r.ok ? { ok: true } : { ok: false, error: body.error, conflict: body.conflict }
+  return r.ok ? { ok: true } : { ok: false, error: body.error, conflict: body.conflict, needsReview: body.needsReview }
 }
 
-export async function discardKnowledgeProposal(branch: string): Promise<boolean> {
+// Cross-review: push the proposal branch + open a PR/MR. `url` is the review URL
+// (null when the provider can't open one → `manual`); `needsAuth` means the user
+// lacks the access to push the branch or open the review (request access first).
+export async function requestKnowledgeReview(branch: string): Promise<{ ok: boolean; url?: string | null; manual?: boolean; error?: string; needsAuth?: boolean }> {
+  const r = await apiFetch("/api/knowledge/proposals/review", {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({ branch }),
+  })
+  const body = await r.json().catch(() => ({}))
+  return r.ok ? { ok: true, url: body.url ?? null, manual: body.manual } : { ok: false, error: body.error, needsAuth: body.needsAuth }
+}
+
+export async function discardKnowledgeProposal(branch: string): Promise<{ ok: boolean; error?: string; needsAdmin?: boolean }> {
   const r = await apiFetch("/api/knowledge/proposals/discard", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ branch }),
   })
-  return r.ok
+  const body = await r.json().catch(() => ({}))
+  return r.ok && body.ok !== false ? { ok: true } : { ok: false, error: body.error, needsAdmin: body.needsAdmin }
 }

@@ -2462,66 +2462,210 @@ async function worktreeHead(dir: string): Promise<string | null> {
 // with the user's key), or discard one. All against the per-user knowledge
 // main clone — proposals stay local until someone else must see them.
 
-export type KnowledgeProposal = { branch: string; ahead: number; subjects: string[] }
+// A proposal can live as a local `loop/<id>` branch (this machine's loop) or,
+// after cross-review push, as `origin/loop/<id>` (visible on every machine).
+export type KnowledgeProposal = { branch: string; ahead: number; subjects: string[]; remote?: boolean }
 
-export async function listKnowledgeProposals(user: string): Promise<KnowledgeProposal[]> {
+const PROPOSAL_BRANCH_RE = /^loop\/[a-zA-Z0-9_-]+$/
+
+async function refShortNames(repo: string, prefix: string): Promise<string[]> {
+  const { stdout } = await execFileP("git", ["-C", repo, "for-each-ref", prefix, "--format=%(refname:short)"]).catch(() => ({ stdout: "" }))
+  return stdout.split("\n").map((s) => s.trim()).filter(Boolean)
+}
+
+async function proposalSubjects(repo: string, ref: string, base: string): Promise<string[]> {
+  const log = await execFileP("git", ["-C", repo, "log", "--format=%s", `${base}..${ref}`]).catch(() => null)
+  return log ? log.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : []
+}
+
+/** Resolve a `loop/<id>` proposal to a real ref: a local branch wins; else the
+ *  fetched remote-tracking ref `origin/loop/<id>`. Null if neither exists. */
+async function resolveProposalRef(repo: string, branch: string): Promise<string | null> {
+  for (const ref of [branch, `origin/${branch}`]) {
+    const ok = await execFileP("git", ["-C", repo, "rev-parse", "--verify", "--quiet", ref]).then(() => true).catch(() => false)
+    if (ok) return ref
+  }
+  return null
+}
+
+/** Fetch every machine's proposal branches so they surface here too. Best-effort. */
+async function fetchProposalRefs(repo: string, sshEnv: NodeJS.ProcessEnv): Promise<void> {
+  await execFileP("git", ["-C", repo, "fetch", "--quiet", "origin", "+refs/heads/loop/*:refs/remotes/origin/loop/*"], { env: sshEnv, timeout: 30_000 }).catch(() => {})
+}
+
+/** Parse owner/name from a git URL — ssh (`git@host:owner/name.git`) or https
+ *  (`https://host/owner/name`). owner keeps slashes (GitLab nested namespaces). */
+export function parseRepoRef(gitUrl: string): { owner: string; name: string } | null {
+  if (!gitUrl) return null
+  const s = gitUrl.trim().replace(/\.git$/, "")
+  const https = s.match(/^[a-z][a-z0-9+.-]*:\/\/[^/]+\/(.+)$/i)
+  const ssh = s.match(/^[^@/]+@[^:]+:(.+)$/)
+  const path = https ? https[1] : ssh ? ssh[1] : s
+  const idx = path.lastIndexOf("/")
+  if (idx <= 0) return null
+  return { owner: path.slice(0, idx), name: path.slice(idx + 1) }
+}
+
+/** The knowledge repo's git-host ref for PR/MR creation. Prefers the structured
+ *  `{owner,name}` in personal config (D8 — robust for nested namespaces); falls
+ *  back to parsing the cloned knowledge repo's origin URL. */
+async function knowledgeRepoRef(user: string): Promise<{ owner: string; name: string } | null> {
+  const pcfg = (await loadPersonalConfig(user).catch(() => null)) as any
+  const k = pcfg?.knowledge
+  if (k?.owner && k?.name) return { owner: String(k.owner), name: String(k.name) }
+  const repo = personalKnowledgeDir(user)
+  const url = await execFileP("git", ["-C", repo, "remote", "get-url", "origin"]).then((r) => r.stdout.trim()).catch(() => "")
+  return parseRepoRef(url)
+}
+
+/** Extract the persisted https credential (PAT/OAuth token) from a repo's origin
+ *  URL (`https://login:token@host`). The personal repo carries it (git-https);
+ *  team repos are ssh, so this only ever reads the user's own personal clone. */
+async function extractGitToken(repoDir: string): Promise<string | null> {
+  if (!existsSyncBase(join(repoDir, ".git"))) return null
+  const url = await execFileP("git", ["-C", repoDir, "remote", "get-url", "origin"]).then((r) => r.stdout.trim()).catch(() => "")
+  const m = url.match(/^https?:\/\/[^:/@]+:([^@]+)@/)
+  return m ? decodeURIComponent(m[1]) : null
+}
+
+/** Is this proposal present as a LOCAL branch (vs remote-only)? Used to gate
+ *  discard of cross-machine proposals (D5: remote → author/admin only). */
+export async function isLocalProposal(user: string, branch: string): Promise<boolean> {
+  if (!PROPOSAL_BRANCH_RE.test(branch)) return false
+  const repo = personalKnowledgeDir(user)
+  return execFileP("git", ["-C", repo, "rev-parse", "--verify", "--quiet", branch]).then(() => true).catch(() => false)
+}
+
+export async function listKnowledgeProposals(user: string, vault = "default"): Promise<KnowledgeProposal[]> {
   const repo = personalKnowledgeDir(user)
   if (!existsSyncBase(join(repo, ".git"))) return []
+  const sshEnv = { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(user, vault) }
+  await fetchProposalRefs(repo, sshEnv)
   const def = await remoteDefaultBranch(repo)
   const base = `origin/${def}`
-  const { stdout } = await execFileP("git", ["-C", repo, "for-each-ref", "refs/heads/loop/", "--format=%(refname:short)"]).catch(() => ({ stdout: "" }))
+  const localNames = await refShortNames(repo, "refs/heads/loop/")          // "loop/<id>"
+  const remoteFull = await refShortNames(repo, "refs/remotes/origin/loop/") // "origin/loop/<id>"
+  const localSet = new Set(localNames)
   const out: KnowledgeProposal[] = []
-  for (const branch of stdout.split("\n").map((s) => s.trim()).filter(Boolean)) {
-    const log = await execFileP("git", ["-C", repo, "log", "--format=%s", `${base}..${branch}`]).catch(() => null)
-    const subjects = log ? log.stdout.split("\n").map((s) => s.trim()).filter(Boolean) : []
+  for (const branch of localNames) {
+    const subjects = await proposalSubjects(repo, branch, base)
     if (subjects.length > 0) out.push({ branch, ahead: subjects.length, subjects: subjects.slice(0, 10) })
+  }
+  for (const full of remoteFull) {
+    const branch = full.replace(/^origin\//, "")
+    if (localSet.has(branch)) continue // local copy already listed
+    const subjects = await proposalSubjects(repo, full, base)
+    if (subjects.length > 0) out.push({ branch, ahead: subjects.length, subjects: subjects.slice(0, 10), remote: true })
   }
   return out
 }
 
 export async function knowledgeProposalDiff(user: string, branch: string): Promise<string> {
   const repo = personalKnowledgeDir(user)
+  if (!PROPOSAL_BRANCH_RE.test(branch)) throw new Error("invalid branch")
   const def = await remoteDefaultBranch(repo)
-  const { stdout } = await execFileP("git", ["-C", repo, "diff", `origin/${def}...${branch}`], { maxBuffer: 4 * 1024 * 1024 })
+  const ref = (await resolveProposalRef(repo, branch)) ?? branch
+  const { stdout } = await execFileP("git", ["-C", repo, "diff", `origin/${def}...${ref}`], { maxBuffer: 4 * 1024 * 1024 })
   return stdout
 }
 
 /**
- * Merge one proposal into origin's default branch — fetch → merge → push with
- * the user's vault key (the no-AI UI loop). A real conflict is held back: we
- * abort the merge, leave the proposal branch untouched, and report it.
+ * Self-review merge of a proposal into origin's default branch — fetch → merge
+ * → push with the user's vault key (the no-AI UI loop). A real conflict is held
+ * back. A permission/branch-protection rejection (no write access) is reported
+ * as `needsReview` so the UI can steer to the cross-review (request-review) path
+ * instead of showing a raw git error. Works on local OR remote-only proposals.
  */
-export async function mergeKnowledgeProposal(user: string, branch: string, vault = "default"): Promise<{ ok: true } | { ok: false; conflict?: boolean; error: string }> {
+export async function mergeKnowledgeProposal(user: string, branch: string, vault = "default"): Promise<{ ok: true } | { ok: false; conflict?: boolean; needsReview?: boolean; error: string }> {
   const repo = personalKnowledgeDir(user)
-  if (!/^loop\/[a-zA-Z0-9_-]+$/.test(branch)) return { ok: false, error: "invalid branch" }
+  if (!PROPOSAL_BRANCH_RE.test(branch)) return { ok: false, error: "invalid branch" }
   const sshEnv = { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(user, vault) }
   const def = await remoteDefaultBranch(repo)
   const tmp = join(repo, ".git", `proposal-merge-${Date.now()}`)
   try {
+    await fetchProposalRefs(repo, sshEnv)
     await execFileP("git", ["-C", repo, "fetch", "--quiet", "origin"], { env: sshEnv, timeout: 30_000 })
+    const mergeRef = await resolveProposalRef(repo, branch)
+    if (!mergeRef) return { ok: false, error: "proposal not found" }
     // Merge in a throwaway worktree so the user's clone HEAD is never touched.
     await execFileP("git", ["-C", repo, "worktree", "add", "--detach", tmp, `origin/${def}`])
     try {
-      await execFileP("git", ["-C", tmp, "-c", "user.email=loopat@local", "-c", "user.name=loopat", "merge", "--no-ff", "-m", `merge proposal ${branch}`, branch])
-    } catch (e: any) {
+      await execFileP("git", ["-C", tmp, "-c", "user.email=loopat@local", "-c", "user.name=loopat", "merge", "--no-ff", "-m", `merge proposal ${branch}`, mergeRef])
+    } catch {
       await execFileP("git", ["-C", tmp, "merge", "--abort"]).catch(() => {})
       return { ok: false, conflict: true, error: "merge conflict — resolve in a loop, the proposal is kept" }
     }
     await execFileP("git", ["-C", tmp, "push", "origin", `HEAD:${def}`], { env: sshEnv, timeout: 30_000 })
-    // Best-effort cleanup: the branch may still back a live worktree — fine.
+    // Merged — drop the branch locally and (best-effort) remotely.
     await execFileP("git", ["-C", repo, "branch", "-D", branch]).catch(() => {})
+    await execFileP("git", ["-C", repo, "push", "origin", "--delete", branch], { env: sshEnv, timeout: 30_000 }).catch(() => {})
     return { ok: true }
   } catch (e: any) {
-    return { ok: false, error: (e?.stderr ?? e?.message ?? String(e)).toString().split("\n")[0] }
+    const raw = (e?.stderr ?? e?.message ?? String(e)).toString()
+    const firstLine = raw.split("\n").map((s: string) => s.trim()).filter(Boolean).pop() ?? "merge failed"
+    if (/permission|denied|rejected|pre-receive|protected|forbidden|\b403\b/i.test(raw)) {
+      return { ok: false, needsReview: true, error: firstLine }
+    }
+    return { ok: false, error: firstLine }
   } finally {
     await execFileP("git", ["-C", repo, "worktree", "remove", "--force", tmp]).catch(() => {})
   }
 }
 
-export async function discardKnowledgeProposal(user: string, branch: string): Promise<boolean> {
+export async function discardKnowledgeProposal(user: string, branch: string, vault = "default"): Promise<boolean> {
   const repo = personalKnowledgeDir(user)
-  if (!/^loop\/[a-zA-Z0-9_-]+$/.test(branch)) return false
-  return execFileP("git", ["-C", repo, "branch", "-D", branch]).then(() => true).catch(() => false)
+  if (!PROPOSAL_BRANCH_RE.test(branch)) return false
+  const local = await execFileP("git", ["-C", repo, "branch", "-D", branch]).then(() => true).catch(() => false)
+  const sshEnv = { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(user, vault) }
+  const remote = await execFileP("git", ["-C", repo, "push", "origin", "--delete", branch], { env: sshEnv, timeout: 30_000 }).then(() => true).catch(() => false)
+  return local || remote
+}
+
+/**
+ * Cross-review: a contributor without merge-to-main access publishes a proposal
+ * for human review. Push `loop/<id>` to origin with the vault SSH key, then open
+ * a PR/MR via the provider (token pulled from the personal repo's persisted
+ * https credential — knowledge git is ssh, so it carries none). Degrades to a
+ * plain push ("open the PR by hand") when the provider can't open reviews or no
+ * token is available. A fully read-only user (can't even push the branch) gets
+ * `needsAuth` so the UI can tell them which access to request.
+ */
+export async function pushKnowledgeProposal(
+  user: string,
+  branch: string,
+  vault = "default",
+): Promise<
+  | { ok: true; pushed: true; url: string | null; manual?: boolean }
+  | { ok: false; pushed: boolean; error: string; needsAuth?: boolean }
+> {
+  const repo = personalKnowledgeDir(user)
+  if (!PROPOSAL_BRANCH_RE.test(branch)) return { ok: false, pushed: false, error: "invalid branch" }
+  if (!existsSyncBase(join(repo, ".git"))) return { ok: false, pushed: false, error: "knowledge repo not cloned" }
+  const ref = await resolveProposalRef(repo, branch)
+  if (!ref) return { ok: false, pushed: false, error: "proposal not found" }
+  const sshEnv = { ...process.env, GIT_SSH_COMMAND: sshCommandForUser(user, vault) }
+  try {
+    await execFileP("git", ["-C", repo, "push", "origin", `${ref}:refs/heads/${branch}`], { env: sshEnv, timeout: 30_000 })
+  } catch (e: any) {
+    const raw = (e?.stderr ?? e?.message ?? String(e)).toString()
+    return { ok: false, pushed: false, error: raw.split("\n").map((s: string) => s.trim()).filter(Boolean).pop() ?? "push failed", needsAuth: true }
+  }
+  const provider = await resolveProvider()
+  const repoRef = await knowledgeRepoRef(user)
+  const token = await extractGitToken(personalDir(user))
+  if (!provider?.createReview || !repoRef || !token) {
+    return { ok: true, pushed: true, url: null, manual: true } // branch is up; open the PR/MR by hand
+  }
+  const def = await remoteDefaultBranch(repo)
+  const subjects = await proposalSubjects(repo, ref, `origin/${def}`)
+  const title = subjects[0] ?? `knowledge proposal ${branch}`
+  const body = subjects.length > 1 ? subjects.map((s) => `- ${s}`).join("\n") : ""
+  try {
+    const review = await provider.createReview({ token, baseUrl: provider.baseUrl }, repoRef, { head: branch, base: def, title, body })
+    return { ok: true, pushed: true, url: review.url }
+  } catch (e: any) {
+    return { ok: false, pushed: true, error: (e?.message ?? "create review failed").toString(), needsAuth: true }
+  }
 }
 
 /**

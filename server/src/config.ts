@@ -154,6 +154,13 @@ export type ProviderConfig = {
 export type RemoteSpec = {
   /** clone URL; empty string or omitted = local-only, don't clone */
   git?: string
+  /** Structured repo ref for git-host PR/MR creation (cross-review). Stored
+   *  explicitly rather than parsed from `git`: GitLab nested namespaces
+   *  (group/subgroup/project) make URL parsing fragile. `owner` is the full
+   *  namespace path, `name` the project. Optional — when absent, the cross-
+   *  review path falls back to parsing the repo's origin URL. */
+  owner?: string
+  name?: string
 }
 
 /** A repo registered for spawn-loop use, cloned to context/repos/<name>/. */
