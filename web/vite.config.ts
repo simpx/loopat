@@ -61,6 +61,38 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  // These heavy deps are reached ONLY through the lazy chunks for the Terminal
+  // (xterm) and Editor (CodeMirror) panels in LoopPage. Without pre-bundling
+  // them at cold start, Vite first discovers them when the panel is opened,
+  // triggers a deps re-optimization + full-page reload, and aborts the
+  // in-flight dynamic import — surfacing as
+  //   "Failed to fetch dynamically imported module: .../Terminal.tsx".
+  // Listing them here forces them into the cold-start prebundle so opening the
+  // panel never re-optimizes. (See plans/2026-06-13-buc-onboarding-bugfixes.md B9.)
+  optimizeDeps: {
+    include: [
+      // Terminal.tsx
+      "@xterm/xterm",
+      "@xterm/addon-fit",
+      "@xterm/addon-webgl",
+      "@xterm/addon-search",
+      "@xterm/addon-clipboard",
+      "@xterm/addon-unicode11",
+      "@xterm/addon-ligatures",
+      // Editor.tsx → CodeEditor (CodeMirror 6)
+      "codemirror",
+      "@codemirror/state",
+      "@codemirror/view",
+      "@codemirror/language",
+      "@codemirror/lint",
+      "@codemirror/lang-python",
+      "@codemirror/lang-markdown",
+      "@codemirror/lang-javascript",
+      "@codemirror/lang-json",
+      "@codemirror/legacy-modes",
+      "@lezer/highlight",
+    ],
+  },
   build: {
     rolldownOptions: {
       output: {

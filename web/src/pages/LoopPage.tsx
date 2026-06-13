@@ -19,7 +19,9 @@ import { LoopListContent } from "../components/LoopListContent"
 import { FileTree } from "../FileTree"
 import { GitDiffSidebar } from "../components/GitDiffSidebar"
 import { ShareArtifactDialog } from "../components/ShareArtifactDialog"
-import { lazy, Suspense } from "react"
+import { useClipboard } from "../lib/useClipboard"
+import { LazyBoundary } from "../components/LazyBoundary"
+import { lazy } from "react"
 const Editor = lazy(() => import("../Editor").then(m => ({ default: m.Editor })))
 const Terminal = lazy(() => import("../Terminal").then(m => ({ default: m.Terminal })))
 
@@ -1017,7 +1019,7 @@ function RightPanel({
         </>
       )}
 
-      <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading...</div>}>
+      <LazyBoundary fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading...</div>}>
         {mode === "editor" && <Editor loopId={loopId} path={pickedFile} onSelectionChange={onEditorSelection} />}
         {mode === "terminal" && (() => {
           // Enterprise: terminal is driver-gated. Only the current driver may
@@ -1041,7 +1043,7 @@ function RightPanel({
         {mode === "git" && (
           <GitDiffSidebar loopId={loopId} onClose={onClose} onPickFile={onPickFile} />
         )}
-      </Suspense>
+      </LazyBoundary>
     </aside>
   )
 
