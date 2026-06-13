@@ -181,7 +181,7 @@ export const onboardingDismissedPath = (user: string) => join(hostSecretsDir(use
 // Ops drops a read-only keypair here; users whose vault has no key yet fall
 // back to it for the SHARED context repos only (never for user repos / push).
 // "_workspace" can't collide with a real user: usernames must start alnum.
-// (Enterprise extension — used by managed-repo / git-providers team clones.)
+// (Enterprise extension — used for team-context clones.)
 export const workspaceContextKeyPath = () => join(LOOPAT_HOME, "host-secrets", "_workspace", "team-context-key")
 export const personalTokenUsagePath = (user: string) => join(personalLoopatDir(user), "token-usage.json")
 // (Enterprise extension — wires server/src/token-member-aggregate.ts admin usage cache.)

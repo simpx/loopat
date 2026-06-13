@@ -221,38 +221,6 @@ export type OperatorMount = {
 }
 
 /**
- * Workspace-wide git provider for auto-provisioning users' personal repos.
- * admin-configured single provider (antcode or github). When set, registering
- * users can opt into "managed repo" — server uses `token` to create a repo
- * under `groupPath` and attach a deploy key. `token` is stored as plaintext
- * here (admin-only file, never echoed to non-admin clients).
- */
-export type GitProviderConfig = {
-  kind: "antcode" | "github"
-  /** REST API root WITHOUT a version suffix. Examples:
-   *    antcode → "https://code.alibaba-inc.com/api"  (provider adds /v3)
-   *    github  → "https://api.github.com"
-   *  For back-compat a trailing /v3 or /v4 is stripped at use time. */
-  apiBase: string
-  /** Group / org under which user repos are created. */
-  groupPath: string
-  /** Service-account token with create-project + manage-deploy-keys scope.
-   *  Empty string = unconfigured (provider effectively off). */
-  token: string
-  /** Repo name template. `{username}` is replaced at provision time. */
-  repoNameTemplate: string
-  /** Deploy key title template. `{username}` is replaced. */
-  deployKeyTitle: string
-  /** SSH host for git URLs (e.g. "code.alibaba-inc.com"). */
-  sshHost: string
-  /** SSH user (typically "git"). */
-  sshUser: string
-  /** Optional ssh-keyscan line(s) pre-seeded into sandbox known_hosts so the
-   *  first push doesn't prompt. Admin pastes from `ssh-keyscan <host>`. */
-  knownHostsEntry?: string
-}
-
-/**
  * Workspace config (~/.loopat/config.json): workspace-shared, no per-user content.
  * Hand this file to a clean machine and bootstrap can reconstruct the
  * workspace: clone knowledge/notes/repos from remotes, seed doctrine.
@@ -283,8 +251,6 @@ export type WorkspaceConfig = {
   serveHttps?: boolean
   /** Custom port to show in share URL (does not affect actual server listen port). */
   serveDisplayPort?: number
-  /** Admin-configured git provider for managed personal repos. */
-  gitProvider?: GitProviderConfig
   /** Enable standard serve (subdomain-based, serve-rs). */
   serveEnabled?: boolean
   /** Enable dynamic port forwarding (port-proxy). */
@@ -308,8 +274,8 @@ export type WorkspaceConfig = {
 }
 
 /**
- * Per-user onboarding state — tracks whether the managed-repo / first-run
- * onboarding loop has been started / completed for this user.
+ * Per-user onboarding state — tracks whether the first-run onboarding has
+ * been started / completed for this user.
  */
 export type OnboardingState = {
   status: "started" | "done"
@@ -1031,12 +997,6 @@ export async function saveWorkspaceConfig(cfg: Partial<WorkspaceConfig>): Promis
   if (cfg.serveWithPort !== undefined) merged.serveWithPort = cfg.serveWithPort
   if (cfg.serveHttps !== undefined) merged.serveHttps = cfg.serveHttps
   if (cfg.serveDisplayPort !== undefined) merged.serveDisplayPort = cfg.serveDisplayPort
-  if (cfg.gitProvider !== undefined) {
-    const incoming = cfg.gitProvider
-    const existingGp = merged.gitProvider
-    const token = incoming.token.length > 0 ? incoming.token : (existingGp?.token ?? "")
-    merged.gitProvider = { ...incoming, token }
-  }
   if (cfg.serveEnabled !== undefined) merged.serveEnabled = cfg.serveEnabled
   if (cfg.serveDynamicEnabled !== undefined) merged.serveDynamicEnabled = cfg.serveDynamicEnabled
   if (cfg.serveDynamicDomain !== undefined) merged.serveDynamicDomain = cfg.serveDynamicDomain

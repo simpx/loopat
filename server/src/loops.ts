@@ -45,7 +45,6 @@ import {
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
 import { loadConfig, loadPersonalConfig, loadKnowledgeConfig, writeVaultEnv } from "./config"
-import { findUser } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { getProvider, type OnboardingView } from "./git-host"
@@ -56,30 +55,22 @@ import { withSpan } from "./tracer"
 const execFileP = promisify(execFile)
 
 /**
- * Commit identity to use for server-side commits into personal/<user>/.
- *
- * Default is local-only (`loopat <loopat@local>`) — fine for github, which
- * doesn't validate committer email. antcode (gitlab fork) enforces a
- * pre-receive hook that rejects pushes whose committer email isn't a valid
- * intranet address, so for antcode workspaces we derive the address from the
- * loopat userId — the documented contract is that managed-antcode users
- * register with their alibaba intranet account name.
+ * Stamp a commit identity into a repo for server-side commits into
+ * personal/<user>/ — but only when the repo has none. We PRESERVE any existing
+ * repo-local user.email/name: a repo's .git/config may already carry a
+ * host-valid committer identity (e.g. an intranet email a git host's
+ * pre-receive hook requires), persisted by an earlier sync or seeded at
+ * onboarding. Overwriting it would break that user's pushes. When unset, fall
+ * back to `loopat <loopat@local>` — fine for hosts that don't validate the
+ * committer email (and for new repos created with that check relaxed). The
+ * provider-specific identity/key wiring now lives in the git-host extension,
+ * not here. Mirrors commitLocalChanges' preserve-author pattern.
  */
-async function commitIdentity(userId: string): Promise<{ name: string; email: string }> {
-  const cfg = await loadConfig()
-  if (cfg.gitProvider?.kind === "antcode") {
-    const user = await findUser(userId)
-    const email = user?.managedRepo?.gitEmail ?? `${userId}@alibaba-inc.com`
-    const name = user?.managedRepo?.gitName ?? userId
-    return { name, email }
-  }
-  return { name: "loopat", email: "loopat@local" }
-}
-
-async function setCommitIdentity(repoDir: string, userId: string): Promise<void> {
-  const id = await commitIdentity(userId)
-  await execFileP("git", ["-C", repoDir, "config", "user.email", id.email])
-  await execFileP("git", ["-C", repoDir, "config", "user.name", id.name])
+async function setCommitIdentity(repoDir: string): Promise<void> {
+  try { await execFileP("git", ["-C", repoDir, "config", "user.email"]) }
+  catch { await execFileP("git", ["-C", repoDir, "config", "user.email", "loopat@local"]) }
+  try { await execFileP("git", ["-C", repoDir, "config", "user.name"]) }
+  catch { await execFileP("git", ["-C", repoDir, "config", "user.name", "loopat"]) }
 }
 
 // Serialize async work by key. A loop's create + attach + close all touch the
@@ -1452,11 +1443,11 @@ export async function syncPersonalToRemote(
     return { ok: false, error: "personal/ is not a git repo — nothing to sync to" }
   }
 
-  // Author must be set for the commit step. Set locally so we don't rely
-  // on the host's global git config. Picks a valid antcode email for antcode
-  // workspaces so the pre-receive hook doesn't reject the push.
+  // Author must be set for the commit step. Set locally so we don't rely on
+  // the host's global git config — but preserve any existing repo-local
+  // identity (legacy users carry a host-valid committer email there).
   try {
-    await setCommitIdentity(dir, userId)
+    await setCommitIdentity(dir)
   } catch (e: any) {
     return { ok: false, error: `git config failed: ${e?.message ?? e}` }
   }

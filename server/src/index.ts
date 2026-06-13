@@ -8,10 +8,6 @@ import { execFile, execFileSync, spawn } from "node:child_process"
 import { promisify } from "node:util"
 import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll } from "./loops"
 import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage, buildPodmanExecArgs, ensureContainer, containerName, V_LOOP_WORKDIR } from "./podman"
-// Enterprise extension modules (inner-only). Kept alongside upstream; the
-// runtime extension-resolution layer decides precedence (inner wins).
-import { getGitProvider } from "./git-providers"
-import { enqueueProvision, finalizeManagedRepoAfterImport, provisionVaultKeyWithPat, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
 import { listLoopAgents } from "./compose"
 import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, mcpRequiredEnvs, parseTemplateVars, type OAuthSupport } from "./mcp-oauth"
 import { DEFAULT_VAULT, loadVaultEnvs } from "./vaults"
@@ -62,7 +58,7 @@ import {
   personalReposDir,
   loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry } from "./config"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
 import { createApiToken, listApiTokens, revokeApiToken } from "./api-tokens"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
@@ -74,8 +70,6 @@ import {
   createUser,
   findUser,
   setPersonalRepo,
-  setManagedRepo,
-  clearManagedRepo,
   verifyPassword,
   createSession,
   destroySession,
@@ -370,60 +364,15 @@ app.post("/api/providers/test", requireAuth, async (c) => {
 
 // ── auth (public) ──
 
-// Tiny pre-auth probe so the register form can decide whether to offer the
-// "let loopat create my repo" option. We leak only kind (antcode|github) so
-// the UI can label the toggle — nothing else about the workspace's provider
-// is visible without admin auth.
-app.get("/api/auth/managed-available", async (c) => {
-  const cfg = await loadConfig()
-  const gp = cfg.gitProvider
-  if (!gp || !gp.token) return c.json({ available: false })
-  // antcode requires a per-user PAT to actually fire the worker (we register
-  // the SSH key as PERSONAL_KEY on the user's own antcode account — project
-  // deploy keys there are read-only). For pending users (admin must activate
-  // before login) we defer that PAT prompt to the post-activation login
-  // panel; the register form skips the field entirely. firstUser tells the
-  // UI which side of that fork we're on. GitHub never needs a user token.
-  const firstUser = (await listUsers()).length === 0
-  return c.json({
-    available: true,
-    kind: gp.kind,
-    requiresUserToken: gp.kind === "antcode",
-    firstUser,
-  })
-})
-
 app.post("/api/auth/register", async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : ""
   const password = typeof body.password === "string" ? body.password : ""
-  const provisionManaged = body.provisionManaged === true
-  const antcodePat = typeof body.antcodePat === "string" ? body.antcodePat.trim() : ""
-  const personalRepo = !provisionManaged && typeof body.personalRepo === "string" && body.personalRepo.trim()
+  const personalRepo = typeof body.personalRepo === "string" && body.personalRepo.trim()
     ? body.personalRepo.trim()
     : undefined
   if (!isValidUsername(username)) return c.json({ error: "invalid username" }, 400)
   if (!password) return c.json({ error: "password required" }, 400)
-  // willBeActive == "this user will be the bootstrap admin and skip the
-  // pending→active activation step". For pending users (everyone else) we
-  // defer antcode PAT validation: it'll be re-requested after admin
-  // activation since we never persist PATs, so validating it now (and forcing
-  // the field at register time) just adds friction with no payoff.
-  const willBeActive = (await listUsers()).length === 0
-  if (provisionManaged) {
-    const cfg = await loadConfig()
-    if (!cfg.gitProvider || !cfg.gitProvider.token) {
-      return c.json({ error: "managed repo unavailable — workspace gitProvider not configured" }, 400)
-    }
-    if (cfg.gitProvider.kind === "antcode" && willBeActive) {
-      if (!antcodePat) return c.json({ error: "Aone Code personal access token required for managed repo" }, 400)
-      // Validate the PAT BEFORE createUser so a bad token doesn't leave a
-      // half-registered account behind. Reaches /api/v3/user — fast.
-      const provider = getGitProvider(cfg.gitProvider)
-      const v = await (provider as import("./git-providers").AntcodeUserKeyProvider).validateUserToken(antcodePat)
-      if (!v.ok) return c.json({ error: `Aone Code token invalid: ${v.error}` }, 400)
-    }
-  }
   try {
     const user = await createUser({ id: username, password, personalRepo })
     // Scaffold personal/<user>/ (empty git init + memory stub) and generate a
@@ -437,27 +386,11 @@ app.post("/api/auth/register", async (c) => {
       const token = createSession(user.id)
       setSessionCookie(c, token)
     }
-    // Fire-and-forget managed provisioning. Worker is async; UI polls
-    // /api/personal/status for state transitions (queued → ready/failed).
-    // antcodePat is passed through to the worker via an in-memory map and
-    // cleared after the run — never persisted.
-    if (provisionManaged && user.status === "active") {
-      await enqueueProvision(user.id, antcodePat || undefined)
-    } else if (provisionManaged && user.status === "pending") {
-      // Pending accounts can't log in yet, so the worker can't safely run
-      // (antcode needs a PAT we don't have; github could but there's no UI
-      // affordance to surface failures pre-login). Mark intent only — the
-      // /activate handler picks it up: github fires the worker immediately,
-      // antcode waits for the user to supply a PAT on first login via
-      // PersonalRepoPanel.
-      await setManagedRepo(user.id, { state: "queued", attempt: 0 })
-    }
     return c.json({
       user: { id: user.id, role: user.role, status: user.status },
       publicKey,
       personalRepo: user.personalRepo ?? null,
-      needsImport: user.status === "active" && !provisionManaged && !!user.personalRepo && !!publicKey,
-      managedQueued: provisionManaged && user.status === "active",
+      needsImport: user.status === "active" && !!user.personalRepo && !!publicKey,
     })
   } catch (e: any) {
     return c.json({ error: e?.message ?? "register failed" }, 400)
@@ -525,17 +458,6 @@ app.post("/api/admin/users/:id/activate", requireAdmin, async (c) => {
   const id = c.req.param("id") ?? ""
   const updated = await activateUser(id)
   if (!updated) return c.json({ error: "not found" }, 404)
-  // Fire managed provisioning if the user registered with managed intent
-  // (state="queued" was set at register time). GitHub goes fully autonomous
-  // — admin activation alone completes setup. Antcode can't: it requires a
-  // user-supplied PAT we never persist, so we leave it queued and the
-  // PersonalRepoPanel prompts for the PAT on the user's first login.
-  if (updated.managedRepo?.state === "queued") {
-    const cfg = await loadConfig()
-    if (cfg.gitProvider?.kind === "github") {
-      await enqueueProvision(updated.id)
-    }
-  }
   return c.json({ user: { id: updated.id, role: updated.role, status: updated.status } })
 })
 
@@ -1164,89 +1086,6 @@ app.put("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
   }
 })
 
-// ── Admin: workspace-wide git provider for managed personal repos ──
-// Token storage follows the Workspace AI Providers pattern: token never leaves
-// the host; GET returns `hasToken:bool` only; PUT with an empty token field
-// preserves whatever was saved before (so the admin can edit other fields
-// without re-pasting the secret).
-
-app.get("/api/admin/git-provider", requireAuth, requireAdmin, async (c) => {
-  const cfg = await loadConfig()
-  const p = cfg.gitProvider
-  if (!p) return c.json({ provider: null })
-  const { token, ...safe } = p
-  return c.json({ provider: { ...safe, hasToken: !!token } })
-})
-
-app.put("/api/admin/git-provider", requireAuth, requireAdmin, async (c) => {
-  const body = await c.req.json().catch(() => ({}))
-  const kind = body.kind === "github" ? "github" : "antcode"
-  const required = ["apiBase", "groupPath", "repoNameTemplate", "deployKeyTitle", "sshHost", "sshUser"] as const
-  for (const f of required) {
-    if (typeof body[f] !== "string" || !body[f].trim()) {
-      return c.json({ ok: false, error: `${f} is required` }, 400)
-    }
-  }
-  const next: GitProviderConfig = {
-    kind,
-    apiBase: body.apiBase.trim(),
-    groupPath: body.groupPath.trim(),
-    token: typeof body.token === "string" ? body.token : "",
-    repoNameTemplate: body.repoNameTemplate.trim(),
-    deployKeyTitle: body.deployKeyTitle.trim(),
-    sshHost: body.sshHost.trim(),
-    sshUser: body.sshUser.trim(),
-    knownHostsEntry: typeof body.knownHostsEntry === "string" && body.knownHostsEntry.trim()
-      ? body.knownHostsEntry.trim()
-      : undefined,
-  }
-  try {
-    await saveWorkspaceConfig({ gitProvider: next })
-    return c.json({ ok: true })
-  } catch (e: any) {
-    return c.json({ ok: false, error: e?.message ?? "save failed" }, 500)
-  }
-})
-
-// Smoke-test the saved gitProvider config: hit the provider's API with the
-// stored token to confirm auth + group visibility. Used by the admin panel's
-// "Test Connection" button before relying on the config in registration.
-app.post("/api/admin/git-provider/test", requireAuth, requireAdmin, async (c) => {
-  const cfg = await loadConfig()
-  if (!cfg.gitProvider) return c.json({ ok: false, error: "no provider configured" }, 400)
-  if (!cfg.gitProvider.token) return c.json({ ok: false, error: "no token configured (save token first)" }, 400)
-  try {
-    const r = await getGitProvider(cfg.gitProvider).testConnection()
-    return c.json(r)
-  } catch (e: any) {
-    return c.json({ ok: false, error: e?.message ?? "test failed" })
-  }
-})
-
-// Run ssh-keyscan against a host on the server and return its output so the
-// admin doesn't have to copy-paste from a terminal. Host is validated against
-// a tight character class — execFile avoids shell parsing, but we still
-// reject anything outside hostname syntax to be safe.
-app.post("/api/admin/git-provider/keyscan", requireAuth, requireAdmin, async (c) => {
-  const body = await c.req.json().catch(() => ({}))
-  const host = typeof body.host === "string" ? body.host.trim() : ""
-  if (!host) return c.json({ ok: false, error: "host required" }, 400)
-  if (!/^[a-zA-Z0-9.\-]{1,253}$/.test(host)) {
-    return c.json({ ok: false, error: "invalid host (letters, digits, dot, hyphen only)" }, 400)
-  }
-  try {
-    const { execFile } = await import("node:child_process")
-    const { promisify } = await import("node:util")
-    const run = promisify(execFile)
-    const { stdout } = await run("ssh-keyscan", ["-T", "10", "-t", "rsa,ed25519,ecdsa", host], { timeout: 15_000 })
-    const entry = stdout.trim()
-    if (!entry) return c.json({ ok: false, error: "ssh-keyscan returned no keys (host unreachable or non-ssh)" })
-    return c.json({ ok: true, entry })
-  } catch (e: any) {
-    return c.json({ ok: false, error: `ssh-keyscan failed: ${e?.message ?? e}` })
-  }
-})
-
 app.get("/api/settings/token-usage/daily", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   return c.json(queryDailyTokenUsage(userId))
@@ -1300,22 +1139,6 @@ app.get("/api/personal/status", requireAuth, async (c) => {
     publicKey = r.publicKey
   }
   const imported = !(await isPersonalFresh(userId))
-  // Defensive: if the user has already imported their personal repo via the
-  // manual flow but still carries a stale managedRepo from a long-failed
-  // provisioning attempt (different/missing URL), drop the stale record so
-  // the UI doesn't trap them on the failure panel.
-  const mr = user.managedRepo
-  if (
-    imported
-    && mr
-    && mr.state !== "ready"
-    && mr.state !== "none"
-    && mr.state !== "provisioning"
-    && (!mr.url || mr.url !== user.personalRepo)
-  ) {
-    await clearManagedRepo(userId)
-    user = (await findUser(userId)) ?? user
-  }
   // Per-vault SSH public keys — what the user registers on the TEAM git host
   // for knowledge/notes/repos. Distinct from the deploy key (publicKey above).
   const vaultKeys = await listVaultPublicKeys(userId)
@@ -1328,7 +1151,6 @@ app.get("/api/personal/status", requireAuth, async (c) => {
     publicKey,
     vaultKeys,
     imported,
-    managedRepo: user.managedRepo ?? null,
     gitHost: {
       provider: provider?.id ?? "github",
       baseUrl: provider?.baseUrl ?? null,
@@ -1336,16 +1158,6 @@ app.get("/api/personal/status", requireAuth, async (c) => {
       tokenHelp: provider?.tokenHelp ?? null,
     },
   })
-})
-
-// Retry a failed managed-repo provision.
-app.post("/api/personal/managed/retry", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const body = await c.req.json().catch(() => ({}))
-  const antcodePat = typeof body?.antcodePat === "string" ? body.antcodePat.trim() : ""
-  const r = await requestRetry(userId, antcodePat || undefined)
-  if (!r.ok) return c.json({ ok: false, error: r.error }, 409)
-  return c.json({ ok: true })
 })
 
 // Onboarding gate status for the active provider (see userOnboarding). The web
@@ -1434,9 +1246,9 @@ app.post("/api/personal/import", requireAuth, async (c) => {
   }
   // Auto-BYOK fallback: when the client didn't supply a cryptKey but we have
   // one on disk for this user (host-secrets/<user>/git-crypt.key), use it.
-  // This is the normal path for managed-repo users on first import: the key
-  // was created during provisioning and the remote may already be git-crypt
-  // init'd from a prior partial attempt. Without this, the auto-init path
+  // Covers first-import when a key already exists on disk and the remote may
+  // already be git-crypt init'd from a prior partial attempt. Without this,
+  // the auto-init path
   // would refuse (notClean: remote has .gitattributes) and the user would be
   // forced into the manual Recovery flow even though we know the key.
   let effectiveCryptKey = cryptKey
@@ -1469,25 +1281,12 @@ app.post("/api/personal/import", requireAuth, async (c) => {
     if (r.needsCryptKey) return c.json({ error: r.error, needsCryptKey: true }, 409)
     return c.json({ error: r.error }, 400)
   }
-  // Post-import hook for managed-repo users: drop the managed deploy key +
-  // ssh_config into the now-init'd vault, commit + push. Failure here is
-  // non-fatal — log and surface as a warning so the user can retry sync
-  // later, but the import itself is already complete.
-  let managedFinalizeWarning: string | undefined
-  if (user.managedRepo?.state === "ready") {
-    const fin = await finalizeManagedRepoAfterImport(userId)
-    if (!fin.ok) {
-      console.warn(`[managed-repo] finalize after import failed for ${userId}: ${fin.error}`)
-      managedFinalizeWarning = fin.error
-    }
-  }
   // On auto-init, `cryptKey` is returned exactly once for the user to back
   // up. Subsequent /api/personal/status calls do NOT expose it.
   return c.json({
     ok: true,
     autoInitialized: !!r.autoInitialized,
     cryptKey: r.cryptKey ?? null,
-    managedFinalizeWarning,
   })
 })
 
@@ -1579,11 +1378,6 @@ app.post("/api/personal/delete", requireAuth, async (c) => {
 
   const del = await deletePersonalVault(userId)
   if (!del.ok) return c.json({ error: del.error }, 500)
-  // Reset managed state so the panel routes back to the initial chooser
-  // (manual fallthrough). Keep user.personalRepo so the URL input pre-fills
-  // for BYOK recovery convenience — user can paste cryptKey and re-import,
-  // or switch repos / re-trigger managed provisioning from there.
-  await clearManagedRepo(userId)
   return c.json({
     ok: true,
     synced: !force && dirty,
@@ -1619,56 +1413,6 @@ app.post("/api/personal/push", requireAuth, async (c) => {
     return c.json(status, (r.conflict || r.needsPull) ? 409 : 400)
   }
   return c.json({ ok: true, message: r.message })
-})
-
-// Abandon a stuck managed-repo provisioning attempt and fall back to manual.
-// Used when createRepo failed in a way the user can't unblock themselves
-// (e.g. workspace gitProvider not configured yet, or group doesn't exist).
-// Clears managedRepo on the user record + drops personalRepo if it pointed
-// at the never-created managed URL so the UI shows the manual import form.
-// Refuses while a worker is actually running so we don't race state.
-app.post("/api/personal/managed-cancel", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const user = await findUser(userId)
-  if (!user) return c.json({ error: "user not found" }, 404)
-  if (user.managedRepo?.state === "provisioning") {
-    return c.json({ error: "provisioning in progress — wait for it to finish first" }, 409)
-  }
-  await clearManagedRepo(userId)
-  const after = await findUser(userId)
-  return c.json({ ok: true, user: after ? { id: after.id, personalRepo: after.personalRepo, managedRepo: after.managedRepo } : null })
-})
-
-// Re-run finalizeManagedRepoAfterImport for the calling user. Idempotent:
-// rewrites the marked SSH config + .gitconfig blocks in the personal vault,
-// commits + pushes if anything actually changed. UI entry was removed but the
-// endpoint is kept so existing users can pick up future fixes to
-// writeSandboxSshFiles without re-importing their whole personal vault.
-app.post("/api/personal/managed-repair", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const user = await findUser(userId)
-  if (!user) return c.json({ error: "user not found" }, 404)
-  if (user.managedRepo?.state !== "ready") {
-    return c.json({ error: "no ready managed repo to repair" }, 400)
-  }
-  const r = await finalizeManagedRepoAfterImport(userId)
-  if (!r.ok) return c.json({ error: r.error }, 400)
-  return c.json({ ok: true })
-})
-
-// Vault-key setup for users who brought their OWN personal repo (non-managed).
-// Generates/reuses the host keypair, registers it on the caller's antcode
-// account via their PAT, writes it into the personal vault and pushes — so
-// team-repo clones (knowledge / notes / repos) stop running keyless. The PAT
-// is used in-request only, never persisted.
-app.post("/api/personal/vault-key", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const body = await c.req.json().catch(() => ({}))
-  const token = typeof body.token === "string" ? body.token.trim() : ""
-  if (!token) return c.json({ error: "Aone Code personal access token required" }, 400)
-  const r = await provisionVaultKeyWithPat(userId, token)
-  if (!r.ok) return c.json({ error: r.error }, 400)
-  return c.json({ ok: true, publicKey: r.publicKey })
 })
 
 // ── Workspace repo sync (knowledge / notes / repos/<name>) ──
@@ -3802,10 +3546,5 @@ process.on("SIGTERM", () => { void stopAllOnExit().finally(() => process.exit(0)
 
 // Plugin caching is delegated to CC itself — admin uses `claude plugin
 // install` inside each sandbox's .claude/ dir. No loopat-side prewarm.
-
-// Re-enqueue managed-repo provisioning jobs that were mid-flight when the
-// server last stopped (state="provisioning"/"queued" persisted on the user
-// record). Best-effort, fire-and-forget — the worker is idempotent.
-void recoverManagedRepoOnStartup()
 
 export { server }
