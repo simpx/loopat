@@ -4,7 +4,7 @@
  * that A2A-created loops use, and (re)generate the service key.
  */
 import { useEffect, useState } from "react"
-import { getA2A, saveA2A, regenA2AKey, type A2ASettings } from "../../api"
+import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView } from "../../api"
 
 function CopyRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false)
@@ -199,6 +199,159 @@ export function A2ASection() {
           </div>
         )}
       </div>
+
+      {/* Per-token profiles: each token can drive a different profile/vault */}
+      <TokenManager
+        tokens={a2a.tokens ?? []}
+        availableProfiles={a2a.availableProfiles}
+        availableVaults={a2a.availableVaults}
+        onChanged={load}
+      />
+    </div>
+  )
+}
+
+/** Multiple A2A tokens, each with its own profile/vault override (falls back to
+ *  the user-level defaults above when left empty). */
+function TokenManager({
+  tokens,
+  availableProfiles,
+  availableVaults,
+  onChanged,
+}: {
+  tokens: A2ATokenView[]
+  availableProfiles: string[]
+  availableVaults: string[]
+  onChanged: () => void
+}) {
+  const [newLabel, setNewLabel] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [revealed, setRevealed] = useState<{ label: string; token: string } | null>(null)
+
+  const create = async () => {
+    if (busy) return
+    setBusy(true)
+    const r = await createA2AToken({ label: newLabel.trim() || "a2a-token" })
+    setBusy(false)
+    if (r) { setRevealed({ label: newLabel.trim() || "a2a-token", token: r.token }); setNewLabel(""); onChanged() }
+  }
+
+  return (
+    <div className="border-t border-gray-100 pt-3 space-y-2">
+      <div className="text-[11px] font-medium text-gray-600">
+        Per-token profiles
+        <span className="ml-1 font-normal text-gray-400">— 每个 token 可走不同 profile / vault；留空则用上面的默认</span>
+      </div>
+
+      <div className="flex gap-2">
+        <input
+          value={newLabel}
+          onChange={(e) => setNewLabel(e.target.value)}
+          placeholder="new token label (e.g. customer-service)"
+          className="flex-1 text-[12px] px-2 h-7 rounded border border-gray-200 focus:outline-none focus:border-gray-400"
+        />
+        <button onClick={create} disabled={busy}
+          className="text-[11px] px-2.5 h-7 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">
+          {busy ? "..." : "+ token"}
+        </button>
+      </div>
+
+      {revealed && (
+        <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 space-y-1">
+          <div className="text-[11px] text-amber-800">token「{revealed.label}」— copy now, shown once:</div>
+          <CopyRow label="Token" value={revealed.token} />
+        </div>
+      )}
+
+      {tokens.length === 0 ? (
+        <div className="text-[11px] text-gray-400 italic">no tokens yet</div>
+      ) : (
+        <div className="space-y-2">
+          {tokens.map((t) => (
+            <TokenRow key={t.tokenId} token={t} availableProfiles={availableProfiles} availableVaults={availableVaults} onChanged={onChanged} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TokenRow({
+  token,
+  availableProfiles,
+  availableVaults,
+  onChanged,
+}: {
+  token: A2ATokenView
+  availableProfiles: string[]
+  availableVaults: string[]
+  onChanged: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [profiles, setProfiles] = useState<string[]>(token.profiles ?? [])
+  const [vault, setVault] = useState(token.vault ?? "")
+  const [busy, setBusy] = useState(false)
+  const dirty = JSON.stringify([...profiles].sort()) !== JSON.stringify([...(token.profiles ?? [])].sort()) || vault !== (token.vault ?? "")
+
+  const toggle = (p: string) => setProfiles((cur) => cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p])
+  const save = async () => { setBusy(true); await updateA2AToken(token.tokenId, { profiles, vault }); setBusy(false); onChanged() }
+  const remove = async () => { if (!confirm(`Delete token「${token.label}」?`)) return; setBusy(true); await deleteA2AToken(token.tokenId); setBusy(false); onChanged() }
+
+  // Collapsed summary of the saved (not in-progress) config.
+  const summary =
+    (token.profiles && token.profiles.length ? token.profiles.join(", ") : "default profile") +
+    (token.vault ? ` · vault ${token.vault}` : "")
+
+  return (
+    <div className="rounded border border-gray-200">
+      {/* Header row — click to expand */}
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="w-full flex items-center justify-between px-2.5 py-1.5 hover:bg-gray-50 text-left"
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <span className={`text-gray-400 text-[10px] transition-transform ${open ? "rotate-90" : ""}`}>▶</span>
+          <span className="text-[12px] font-medium text-gray-700 shrink-0">{token.label}</span>
+          <span className="text-[10px] text-gray-400 truncate">{summary}</span>
+        </span>
+        <span className="flex items-center gap-2 shrink-0">
+          {dirty && <span className="text-[10px] text-amber-600">未保存</span>}
+          <span className="text-[10px] text-gray-400">{open ? "收起" : "配置"}</span>
+        </span>
+      </button>
+
+      {open && (
+        <div className="px-2.5 pb-2 pt-1 space-y-1.5 border-t border-gray-100">
+          <div className="flex flex-wrap gap-1">
+            {availableProfiles.length === 0 ? (
+              <span className="text-[11px] text-gray-400 italic">no profiles in knowledge repo</span>
+            ) : availableProfiles.map((p) => (
+              <button key={p} onClick={() => toggle(p)}
+                className={profiles.includes(p)
+                  ? "text-[11px] px-2 h-6 rounded border border-gray-800 bg-gray-800 text-white"
+                  : "text-[11px] px-2 h-6 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"}>
+                {p}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-gray-400">vault</span>
+              <select value={vault} onChange={(e) => setVault(e.target.value)}
+                className="text-[11px] px-1.5 h-6 rounded border border-gray-200">
+                <option value="">(default)</option>
+                {availableVaults.map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+              <span className="text-[10px] text-gray-400">{profiles.length === 0 ? "用默认 profile" : `${profiles.length} profile`}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {dirty && <button onClick={save} disabled={busy} className="text-[11px] px-2 h-6 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{busy ? "..." : "save"}</button>}
+              <button onClick={remove} disabled={busy} className="text-[11px] text-red-600 hover:text-red-700">delete</button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

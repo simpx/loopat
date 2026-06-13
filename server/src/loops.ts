@@ -598,6 +598,67 @@ export async function ensureWorkspaceDirs() {
 }
 
 /**
+ * Settings "refresh": pull the workspace knowledge MIRROR up to its origin so
+ * getTiers (/api/tiers, which reads the workspace knowledge worktree) reflects
+ * profiles added elsewhere — another instance, a loop promote, or a direct push
+ * to the knowledge repo. The mirror is otherwise only cloned once at bootstrap
+ * (ensureContextRepo) and never re-fetched, so /api/tiers goes stale.
+ *
+ * Best-effort and dirty-tree-safe. Profiles are written straight into the
+ * worktree and NOT committed by the app (createProfile/updateProfile just write
+ * files), so an admin may have uncommitted edits in flight. We fetch (with the
+ * team-context key when present, else host default) and ff-only merge; if ff
+ * can't apply (local commits, or a dirty worktree git would overwrite) we hold
+ * back rather than reset/rebase, never destroying unsaved edits. A missing
+ * origin / non-git mirror (local-only backend) is a no-op success.
+ */
+export async function refreshWorkspaceKnowledge(): Promise<{
+  ok: boolean
+  updated: boolean
+  behind: number
+  note?: string
+}> {
+  const dir = workspaceKnowledgeDir()
+  if (!existsSyncBase(join(dir, ".git"))) return { ok: true, updated: false, behind: 0, note: "not a git repo" }
+  const hasOrigin = await execFileP("git", ["-C", dir, "remote", "get-url", "origin"]).then(() => true).catch(() => false)
+  if (!hasOrigin) return { ok: true, updated: false, behind: 0, note: "no origin" }
+
+  const branch = await remoteDefaultBranch(dir)
+  const teamSsh = teamContextSshCommand()
+  const fetchEnv: Record<string, string> = { ...process.env, GIT_TERMINAL_PROMPT: "0" }
+  if (teamSsh) fetchEnv.GIT_SSH_COMMAND = teamSsh
+  try {
+    await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"], { env: fetchEnv, timeout: 30_000 })
+  } catch (e: any) {
+    return { ok: false, updated: false, behind: 0, note: `fetch failed: ${e?.stderr ?? e?.message ?? e}` }
+  }
+
+  // No upstream branch yet → nothing to pull.
+  const hasUpstream = await execFileP("git", ["-C", dir, "rev-parse", "--verify", "--quiet", `origin/${branch}`])
+    .then(() => true).catch(() => false)
+  if (!hasUpstream) return { ok: true, updated: false, behind: 0 }
+
+  let behind = 0
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "rev-list", "--count", `HEAD..origin/${branch}`])
+    behind = parseInt(stdout.trim(), 10) || 0
+  } catch {}
+  if (behind === 0) return { ok: true, updated: false, behind: 0 }
+
+  // ff-only only: the mirror should track origin linearly. If it can't fast-
+  // forward (local commits, or a dirty worktree git would overwrite), hold back
+  // — we must never reset/rebase away an admin's uncommitted profile edits.
+  try {
+    await execFileP("git", ["-C", dir, "merge", "--ff-only", `origin/${branch}`], {
+      env: { ...process.env, GIT_TERMINAL_PROMPT: "0" },
+    })
+    return { ok: true, updated: true, behind }
+  } catch {
+    return { ok: true, updated: false, behind, note: "local edits held back — ff-only skipped" }
+  }
+}
+
+/**
  * Provision a freshly-registered user's personal/ tree. NEVER clones the
  * user's remote repo here — the server has no credentials for private repos
  * at register time. We:

@@ -15,7 +15,7 @@
 import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
 import { randomBytes } from "node:crypto"
-import { resolveApiToken } from "./api-tokens"
+import { resolveApiToken, resolveApiTokenFull } from "./api-tokens"
 import { loadA2AConfig, type A2AUserConfig } from "./config"
 import { getLoop } from "./loops"
 import {
@@ -667,14 +667,22 @@ export function buildA2A() {
     }
     // Per-user auth: the caller must present THIS user's loopat API token.
     const auth = c.req.header("authorization") ?? null
-    const tokenUser = await resolveApiToken(auth)
-    if (!tokenUser) {
+    const tok = await resolveApiTokenFull(auth)
+    if (!tok) {
       return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32000, message: "unauthorized: present a loopat API token" } }, 401)
     }
-    if (tokenUser !== user) {
+    if (tok.userId !== user) {
       return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32000, message: "token does not belong to this agent" } }, 403)
     }
-    const cfg = await loadA2AConfig(user)
+    const userCfg = await loadA2AConfig(user)
+    // Per-token overrides win over the user-level A2A defaults. profiles/vault
+    // come from the SERVER-SIDE token record only — the request body can't set
+    // them (ParsedMsg has no profile field), so a caller can't escalate.
+    const cfg = {
+      ...userCfg,
+      profiles: tok.profiles && tok.profiles.length ? tok.profiles : userCfg.profiles,
+      vault: tok.vault || userCfg.vault,
+    }
     const parsed = parseMessage(rpc.params)
     // Allow import-only messages (no text, only import data parts).
     if (!parsed.text && parsed.importParts.length === 0) {

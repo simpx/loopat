@@ -6,7 +6,7 @@ import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { promisify } from "node:util"
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll } from "./loops"
+import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll, refreshWorkspaceKnowledge } from "./loops"
 import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage, buildPodmanExecArgs, ensureContainer, containerName, V_LOOP_WORKDIR } from "./podman"
 import { listLoopAgents } from "./compose"
 import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, mcpRequiredEnvs, parseTemplateVars, type OAuthSupport } from "./mcp-oauth"
@@ -60,7 +60,7 @@ import {
 } from "./paths"
 import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry } from "./config"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
-import { createApiToken, listApiTokens, revokeApiToken } from "./api-tokens"
+import { createApiToken, listApiTokens, revokeApiToken, updateApiToken } from "./api-tokens"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
 import { printBootstrapBanner, printReadyLine } from "./bootstrap"
 import { resolveProvider, loadExtensionProviders } from "./providers"
@@ -1079,6 +1079,13 @@ app.get("/api/tiers", requireAuth, async (c) => {
   return c.json(await getTiers(userId, isAdmin))
 })
 
+// Explicit Settings "refresh": pull the workspace knowledge mirror up to its
+// origin so the next GET /api/tiers reflects profiles added elsewhere. Cheap
+// no-op when the mirror is up to date or has no remote.
+app.post("/api/tiers/refresh", requireAuth, async (c) => {
+  return c.json(await refreshWorkspaceKnowledge())
+})
+
 app.get("/api/tiers/:tier/settings", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const tierId = c.req.param("tier") ?? ""
@@ -1635,6 +1642,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
     cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
     endpoint: `${base}/a2a/${encodeURIComponent(userId)}`,
     hasKey: tokens.some((t) => t.label === A2A_KEY_LABEL),
+    tokens: tokens.map((t) => ({ tokenId: t.tokenId, label: t.label, createdAt: t.createdAt, lastUsedAt: t.lastUsedAt, profiles: t.profiles ?? [], vault: t.vault ?? "" })),
     availableProfiles: await listProfiles(userId),
     availableVaults: listVaults(userId),
     availableRepos,
@@ -1664,6 +1672,55 @@ app.post("/api/a2a/key", requireAuth, async (c) => {
   for (const t of existing) if (t.label === A2A_KEY_LABEL) await revokeApiToken(userId, t.tokenId)
   const created = await createApiToken(userId, A2A_KEY_LABEL)
   return c.json({ token: created.token })
+})
+
+// ── A2A multi-token management: each token can carry its own profiles/vault ──
+// (per-token override of the user-level A2A defaults). Validate profiles/vault
+// against what the user actually has so a typo can't silently misroute.
+async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?: string[]; vault?: string }> {
+  const out: { profiles?: string[]; vault?: string } = {}
+  if (Array.isArray(body.profiles)) {
+    const { listProfiles } = await import("./profiles")
+    const known = new Set(await listProfiles(userId))
+    out.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string" && known.has(p))
+  }
+  if (typeof body.vault === "string") {
+    const { listVaults } = await import("./vaults")
+    out.vault = (body.vault === "" || listVaults(userId).includes(body.vault)) ? body.vault : ""
+  }
+  return out
+}
+
+// Create a named A2A token with optional per-token profiles/vault. Returns the
+// plaintext token ONCE.
+app.post("/api/a2a/tokens", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 64) : "a2a-token"
+  const ov = await validA2AOverrides(userId, body)
+  const created = await createApiToken(userId, label, ov)
+  return c.json({ tokenId: created.tokenId, token: created.token, label: created.label })
+})
+
+// Update a token's label / per-token profiles / vault. profiles:[] or vault:""
+// clears the override (falls back to user defaults).
+app.put("/api/a2a/tokens/:tokenId", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const tokenId = c.req.param("tokenId") ?? ""
+  const body = await c.req.json().catch(() => ({}))
+  const patch: { label?: string; profiles?: string[]; vault?: string } = await validA2AOverrides(userId, body)
+  if (typeof body.label === "string" && body.label.trim()) patch.label = body.label.trim().slice(0, 64)
+  const ok = await updateApiToken(userId, tokenId, patch)
+  if (!ok) return c.json({ error: "token not found" }, 404)
+  return c.json({ ok: true })
+})
+
+app.delete("/api/a2a/tokens/:tokenId", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const tokenId = c.req.param("tokenId") ?? ""
+  const ok = await revokeApiToken(userId, tokenId)
+  if (!ok) return c.json({ error: "token not found" }, 404)
+  return c.json({ ok: true })
 })
 
 // Return the current user's `default_profiles` from

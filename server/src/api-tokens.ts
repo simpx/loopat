@@ -24,6 +24,11 @@ type StoredToken = {
   label: string
   createdAt: string
   lastUsedAt?: string
+  // Per-token A2A overrides. When set, an A2A loop created with THIS token uses
+  // these instead of the user-level A2A defaults (loadA2AConfig). Lets one user
+  // expose multiple tokens that each drive a different profile / vault.
+  profiles?: string[]
+  vault?: string
 }
 
 type TokensFile = {
@@ -84,6 +89,8 @@ export type ApiTokenView = {
   label: string
   createdAt: string
   lastUsedAt?: string
+  profiles?: string[]
+  vault?: string
 }
 
 /** Resolve `Authorization: Bearer la_...` to a userId, or null. */
@@ -106,7 +113,24 @@ export async function resolveApiToken(authHeader: string | null): Promise<string
   return entry.userId
 }
 
-export async function createApiToken(userId: string, label: string): Promise<{
+/** Like resolveApiToken but returns the token's per-token A2A overrides too. */
+export async function resolveApiTokenFull(
+  authHeader: string | null,
+): Promise<{ userId: string; profiles?: string[]; vault?: string } | null> {
+  const userId = await resolveApiToken(authHeader)
+  if (!userId) return null
+  const bearerToken = authHeader!.slice("Bearer ".length).trim()
+  const file = await readTokensFile()
+  const entry = file.tokens[hashToken(bearerToken)]
+  if (!entry) return null
+  return { userId: entry.userId, profiles: entry.profiles, vault: entry.vault }
+}
+
+export async function createApiToken(
+  userId: string,
+  label: string,
+  opts?: { profiles?: string[]; vault?: string },
+): Promise<{
   tokenId: string
   token: string
   label: string
@@ -121,10 +145,41 @@ export async function createApiToken(userId: string, label: string): Promise<{
       userId,
       label: (label || "").trim() || "default",
       createdAt: new Date().toISOString(),
+      ...(opts?.profiles && opts.profiles.length ? { profiles: opts.profiles } : {}),
+      ...(opts?.vault ? { vault: opts.vault } : {}),
     }
     file.tokens[hashToken(token)] = stored
     await writeTokensFile(file)
     return { tokenId, token, label: stored.label, createdAt: stored.createdAt }
+  })
+}
+
+/** Update a token's label / per-token A2A overrides (owner-scoped). Pass
+ *  profiles=[] or vault="" to CLEAR the override (fall back to user defaults). */
+export async function updateApiToken(
+  userId: string,
+  tokenId: string,
+  patch: { label?: string; profiles?: string[]; vault?: string },
+): Promise<boolean> {
+  return withWriteLock(async () => {
+    const file = await readTokensFile()
+    const hash = Object.keys(file.tokens).find((h) => {
+      const t = file.tokens[h]
+      return t.userId === userId && t.tokenId === tokenId
+    })
+    if (!hash) return false
+    const t = file.tokens[hash]
+    if (typeof patch.label === "string" && patch.label.trim()) t.label = patch.label.trim()
+    if (Array.isArray(patch.profiles)) {
+      if (patch.profiles.length) t.profiles = patch.profiles
+      else delete t.profiles
+    }
+    if (typeof patch.vault === "string") {
+      if (patch.vault) t.vault = patch.vault
+      else delete t.vault
+    }
+    await writeTokensFile(file)
+    return true
   })
 }
 
@@ -137,6 +192,8 @@ export async function listApiTokens(userId: string): Promise<ApiTokenView[]> {
       label: t.label,
       createdAt: t.createdAt,
       lastUsedAt: t.lastUsedAt,
+      profiles: t.profiles,
+      vault: t.vault,
     }))
     .sort((a, b) => a.createdAt < b.createdAt ? 1 : -1)
 }
