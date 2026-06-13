@@ -238,6 +238,46 @@ describe("POST /api/mcp-auth/start — input validation", () => {
     const j = await r.json() as any
     expect(j.error).toMatch(/Authorization: Bearer/)
   })
+
+  // Inline serverConfig (onboarding path) — backend uses the passed config
+  // directly without reading any loop's settings.json from disk.
+  test("accepts inline serverConfig without a real loopId (no disk lookup)", async () => {
+    const r = await app.request("/api/mcp-auth/start", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(await authedHeaders()) },
+      body: JSON.stringify({
+        serverName: "coop",
+        // no loopId — purely inline config (onboarding)
+        serverConfig: {
+          type: "http",
+          url: "https://example.invalid/mcp",
+          headers: { Authorization: "Bearer ${COOP_TOKEN}" },
+        },
+      }),
+    })
+    // Must NOT fail with "not found in merged settings" — proving the inline
+    // branch is taken. It still 400s later (Bearer template OK, but the URL is
+    // unreachable so protected-resource discovery fails), with a different msg.
+    expect(r.status).toBe(400)
+    const j = await r.json() as any
+    expect(j.error).not.toMatch(/not found in loop's merged settings/)
+    expect(j.error).toMatch(/protected-resource|unreachable|discover/)
+  })
+
+  test("rejects inline stdio serverConfig (OAuth only http/sse)", async () => {
+    const r = await app.request("/api/mcp-auth/start", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(await authedHeaders()) },
+      body: JSON.stringify({
+        serverName: "local",
+        serverConfig: { type: "stdio", command: "foo" },
+      }),
+    })
+    expect(r.status).toBe(400)
+    const j = await r.json() as any
+    expect(j.error).not.toMatch(/not found in loop's merged settings/)
+    expect(j.error).toMatch(/only http\/sse support OAuth/)
+  })
 })
 
 describe("DELETE /api/envs/:name — removes vault env (= Forget MCP token)", () => {
