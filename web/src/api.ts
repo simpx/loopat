@@ -2083,6 +2083,16 @@ export async function getTiers(): Promise<TiersResponse | null> {
   return (await r.json()) as TiersResponse
 }
 
+export type RefreshTiersResult = { ok: boolean; updated: boolean; behind: number; note?: string }
+
+/** Pull the workspace knowledge mirror up to its origin so a subsequent
+ *  getTiers() reflects profiles added elsewhere. Explicit, user-triggered. */
+export async function refreshTiers(): Promise<RefreshTiersResult | null> {
+  const r = await apiFetch("/api/tiers/refresh", { method: "POST" })
+  if (!r.ok) return null
+  return (await r.json()) as RefreshTiersResult
+}
+
 export async function getTierSettings(tierId: string): Promise<Record<string, any> | null> {
   const r = await apiFetch(`/api/tiers/${encodeURIComponent(tierId)}/settings`)
   if (!r.ok) return null
