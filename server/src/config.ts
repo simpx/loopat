@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { dirname, join, normalize, isAbsolute } from "node:path"
 import {
   personalLoopatConfigPath,
   personalLoopatDir,
@@ -8,6 +8,7 @@ import {
   personalVaultDir,
   personalVaultEnvPath,
   personalVaultEnvsDir,
+  personalVaultMountsHomeDir,
   workspaceDir,
   workspaceLoopatRoot,
   personalKnowledgeLoopatRoot,
@@ -864,6 +865,123 @@ export async function deleteVaultEnv(user: string, vault: string, name: string):
     await rm(p, { force: true })
   }
   clearPersonalCache(user)
+}
+
+/**
+ * Validate + normalize a $HOME-relative mount path. The path the user types in
+ * the Mount tab (e.g. `.npmrc`, `.config/foo/bar.toml`) is bound at
+ * `$HOME/<rel>` at spawn time via the `mounts/home/<rel>` convention. We must
+ * reject anything that would escape the mounts dir (absolute paths, `..`
+ * segments) so a malicious path can't write outside the vault.
+ * Returns the cleaned relative path, or null if invalid.
+ */
+function normalizeMountRel(rel: string): string | null {
+  const trimmed = rel.trim().replace(/^\/+/, "")
+  if (!trimmed) return null
+  if (isAbsolute(trimmed)) return null
+  const norm = normalize(trimmed)
+  if (norm === ".." || norm.startsWith("../") || norm.includes("/../") || norm.startsWith("/")) return null
+  if (norm === "." || norm === "") return null
+  return norm
+}
+
+/**
+ * realpath-based containment guard. `normalizeMountRel` only does string-level
+ * checks; it can't see a pre-existing symlink under `mounts/home/` that points
+ * outside the vault. If such a symlink exists, a write/delete through it would
+ * escape. Resolve both the mounts base and the target's parent dir and assert
+ * the parent stays inside the base. If the parent doesn't exist yet (e.g. we
+ * just mkdir'd it, or nothing's there to delete) there's no symlink to follow,
+ * so we allow it. Defense in depth on top of `normalizeMountRel`.
+ */
+async function mountParentEscapes(mountsBase: string, target: string): Promise<boolean> {
+  try {
+    const realBase = await realpath(mountsBase)
+    const realParent = await realpath(dirname(target))
+    return realParent !== realBase && !realParent.startsWith(realBase + "/")
+  } catch {
+    // mountsBase or parent doesn't exist yet → no symlink risk → allow.
+    return false
+  }
+}
+
+/**
+ * Write a mount file into the vault's `mounts/home/<rel>`. Bound at
+ * `$HOME/<rel>` in every loop the user spawns. Content is plain bytes; on
+ * commit/push the git-crypt filter (`.gitattributes` covers `.loopat/vaults/**`)
+ * encrypts it at rest. Caller must push afterwards to persist to origin.
+ */
+export async function writeVaultMount(
+  user: string,
+  vault: string,
+  rel: string,
+  content: Uint8Array | string,
+): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  const safe = normalizeMountRel(rel)
+  if (!safe) return { ok: false, error: `invalid mount path "${rel}"` }
+  const mountsBase = personalVaultMountsHomeDir(user, vault)
+  const writeAt = join(mountsBase, safe)
+  await mkdir(dirname(writeAt), { recursive: true })
+  // realpath escape guard: a pre-existing symlink under mounts/home/ could make
+  // the resolved parent land outside the vault. Reject before writing.
+  if (await mountParentEscapes(mountsBase, writeAt)) {
+    return { ok: false, error: `mount path escapes vault: "${rel}"` }
+  }
+  await writeFile(writeAt, content)
+  clearPersonalCache(user)
+  return { ok: true, path: writeAt }
+}
+
+/** Delete a mount file. No-op if missing. Returns false on invalid path. */
+export async function deleteVaultMount(
+  user: string,
+  vault: string,
+  rel: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const safe = normalizeMountRel(rel)
+  if (!safe) return { ok: false, error: `invalid mount path "${rel}"` }
+  const mountsBase = personalVaultMountsHomeDir(user, vault)
+  const p = join(mountsBase, safe)
+  // Same realpath escape guard as writeVaultMount: refuse to delete through a
+  // pre-existing symlink that resolves outside the vault.
+  if (await mountParentEscapes(mountsBase, p)) {
+    return { ok: false, error: `mount path escapes vault: "${rel}"` }
+  }
+  if (existsSync(p)) {
+    await rm(p, { force: true })
+  }
+  clearPersonalCache(user)
+  return { ok: true }
+}
+
+/**
+ * List mount files in the vault's `mounts/home/`, returned as $HOME-relative
+ * paths (POSIX separators). Recurses into subdirs. Used by the onboarding /
+ * settings Mount tab to echo already-mounted files.
+ */
+export async function listVaultMounts(user: string, vault: string): Promise<string[]> {
+  const root = personalVaultMountsHomeDir(user, vault)
+  if (!existsSync(root)) return []
+  const { readdir } = await import("node:fs/promises")
+  const out: string[] = []
+  async function walk(dir: string, prefix: string): Promise<void> {
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      const rel = prefix ? `${prefix}/${e.name}` : e.name
+      if (e.isDirectory()) {
+        await walk(join(dir, e.name), rel)
+      } else if (e.isFile()) {
+        out.push(rel)
+      }
+    }
+  }
+  await walk(root, "")
+  return out.sort()
 }
 
 async function readPersonalDisk(user: string): Promise<PersonalConfigDisk> {
