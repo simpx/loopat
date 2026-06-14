@@ -61,7 +61,17 @@ export type OnboardingForm = {
  *              onboarding() — the provider's next check decides whether to advance.
  */
 export type OnboardingView =
-  | { done: true }
+  | {
+      done: true
+      /**
+       * Optional: even when the gate is satisfied (done), a provider MAY supply
+       * an embed view so an embedded onboarding SPA can keep rendering OPTIONAL
+       * post-completion configuration and see fresh provider state. The outer
+       * loopat shell treats done:true as "gate satisfied" and renders the app
+       * (ignoring show); only the embedded SPA consumes this show.
+       */
+      show?: { kind: "embed"; html: string; title?: string }
+    }
   | {
       done: false
       show:

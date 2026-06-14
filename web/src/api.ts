@@ -221,7 +221,10 @@ export async function getExternalAuthStatus(): Promise<ExternalAuthStatus> {
   return (await r.json()) as ExternalAuthStatus
 }
 export type OnboardingStatus =
-  | { gated: boolean; done: true }
+  // Even when done, a provider MAY carry an optional embed `show` so an embedded
+  // onboarding SPA can keep rendering OPTIONAL post-completion config and see
+  // fresh provider state. The outer shell ignores it (done → render the app).
+  | { gated: boolean; done: true; show?: { kind: "embed"; html: string; title?: string } }
   | { gated: boolean; done: false; show: OnboardingShow }
 
 export async function getOnboarding(): Promise<OnboardingStatus | null> {
