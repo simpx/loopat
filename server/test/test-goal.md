@@ -495,6 +495,14 @@ server/test/
 - **Notes**
   - The full cross-review flow (push `loop/<id>` via vault ssh → extract PAT from personal repo .git/config → provider.createReview; merge push-reject → `needsReview`; cross-machine `origin/loop/*` visibility; remote-discard admin gate) is integration-level (L2/L4) — covered manually for now.
 
+### SSO 用户首次设密码
+
+**G-AUTH-01**: `auth.setInitialPassword` 仅对「有 oauthProvider 且 hash 为空」的 SSO 用户首次设密码；拒绝本地用户、已设密码的 SSO 用户、空密码、未知用户。（`set-initial-password.test.ts`）
+
+**G-AUTH-02**: `onboardingView` 对无密码 SSO 用户返回 `set-password` 表单（gated, done:false），位于 dismissed 短路与 provider onboarding 之前；设密码后落回 provider 流程；本地用户不受此门禁影响。（`onboarding-set-password.test.ts`）
+
+**G-AUTH-03**: `submitOnboarding` 的 `set-password` action 调 `setInitialPassword` 写入密码并推进；空密码被跳过、用户保持 gated。（`onboarding-set-password.test.ts`）
+
 ---
 
 ## Adding goals — workflow
