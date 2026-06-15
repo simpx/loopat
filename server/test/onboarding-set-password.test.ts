@@ -43,7 +43,7 @@ await writeFile(
 )
 
 // Dynamic imports: execute after the env is set so paths.ts captures the temp dir.
-const { createOAuthUser, createUser, setInitialPassword, findUser } = await import("../src/auth")
+const { createOAuthUser, createUser, setInitialPassword, findUser, verifyPassword } = await import("../src/auth")
 const { userOnboarding, submitOnboarding } = await import("../src/loops")
 
 // ── Tests ───────────────────────────────────────────────────────────────────
@@ -103,6 +103,9 @@ describe("G-AUTH-03: submitOnboarding set-password action", () => {
 
     const after = await findUser("g4")
     expect(after!.hash).not.toBe("")
+    // Prove it's stored correctly (usable), not just non-empty.
+    expect(await verifyPassword("pw12345", after!.salt, after!.hash)).toBe(true)
+    expect(await verifyPassword("wrong", after!.salt, after!.hash)).toBe(false)
   })
 
   test("submitOnboarding rejects a blank password (stays gated)", async () => {
