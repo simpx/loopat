@@ -851,6 +851,31 @@ export type OnboardingStatus = {
 /** Resolve the active provider's current onboarding view (done, or next form).
  *  The provider owns the whole flow; loopat just feeds it context. */
 async function onboardingView(userId: string, vault: string): Promise<OnboardingStatus> {
+  // Step 0 (provider-agnostic, core-owned): SSO accounts are created with empty
+  // salt/hash (createOAuthUser), so verifyPassword always fails — locking them
+  // out of git-crypt export / personal-repo delete. Force a one-time password
+  // setup as the FIRST onboarding step. Placed before the dismissed-marker
+  // short-circuit so a stale dismiss can't bypass it, and before provider
+  // resolution since this gate has nothing to do with the git host.
+  const account = await findUser(userId)
+  if (account?.oauthProvider && account.hash === "") {
+    return {
+      gated: true,
+      done: false,
+      show: {
+        kind: "form",
+        title: "设置账户密码",
+        description:
+          `你通过 ${account.oauthProvider} 登录，账户还没有密码。请设置一个 —— ` +
+          `它用于导出 git-crypt 密钥、删除个人仓库等敏感操作` +
+          `（你的用户名是 ${userId}，设置后也可用「用户名+密码」登录）。`,
+        submitLabel: "保存密码",
+        fields: [
+          { name: "password", label: "新密码", type: "password", action: "set-password" },
+        ],
+      },
+    }
+  }
   // User dismissed the onboarding gate → skip all provider checks.
   if (existsSync(onboardingDismissedPath(userId))) return { gated: false, done: true }
   const provider = await resolveProvider()
