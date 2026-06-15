@@ -48,25 +48,36 @@ const { userOnboarding, submitOnboarding } = await import("../src/loops")
 
 // In a full-suite run, providers.ts `extLoaded` flag is already true (set by an
 // earlier test file that called loadExtensionProviders). That means the file-system
-// scan won't re-run even though we wrote test-host.mjs above. Use the test helper
-// to register the stub provider directly into extensionProviderIds, so
-// resolveProvider() returns "test-host" (and its done:true onboarding) regardless
-// of module-load order.
-const { registerExtensionProviderForTest } = await import("../src/providers")
-registerExtensionProviderForTest({
-  id: "test-host",
-  label: "Test Host",
-  gitAuthMode: "https-token" as const,
-  async authenticate() { return { login: "tester" } },
-  async ensureRepo() { return { url: "", created: false } },
-  async grantAccess() {},
-  async listRepos() { return [] },
-  async onboarding() { return { done: true } },
-})
+// scan won't re-run even though we wrote test-host.mjs above. Use the stronger
+// setExtensionProvidersForTest helper which replaces extensionProviderIds in-place
+// AND sets extLoaded=true, so resolveProvider() deterministically returns "test-host"
+// regardless of module-load order or what any earlier test file registered.
+const { setExtensionProvidersForTest, resolveProviderId } = await import("../src/providers")
+setExtensionProvidersForTest([
+  {
+    id: "test-host",
+    label: "Test Host",
+    gitAuthMode: "https-token" as const,
+    async authenticate() { return { login: "tester" } },
+    async ensureRepo() { return { url: "", created: false } },
+    async grantAccess() {},
+    async listRepos() { return [] },
+    async onboarding() { return { done: true } },
+  },
+])
 
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 describe("G-AUTH-02: set-password gate in onboarding", () => {
+  // I1: explicit precondition — makes hidden ordering dependency into a checked
+  // assertion. If module-load order changes and resolveProvider() no longer
+  // returns test-host, this fails with a clear message rather than a cryptic
+  // done:false where done:true was expected.
+  test("active provider is test-host (ordering precondition)", async () => {
+    const active = await resolveProviderId()
+    expect(active).toBe("test-host")
+  })
+
   test("SSO user with empty hash gets the set-password form", async () => {
     await createOAuthUser({ id: "g1", oauthProvider: "test-host", oauthId: "x1" })
     const view = await userOnboarding("g1")
@@ -110,6 +121,13 @@ describe("G-AUTH-02: set-password gate in onboarding", () => {
 })
 
 describe("G-AUTH-03: submitOnboarding set-password action", () => {
+  // I1: same precondition — g4/g5 fall-through depends on test-host onboarding()
+  // returning done:true after password is set.
+  test("active provider is test-host (ordering precondition)", async () => {
+    const active = await resolveProviderId()
+    expect(active).toBe("test-host")
+  })
+
   test("submitOnboarding set-password sets the hash and advances", async () => {
     await createOAuthUser({ id: "g4", oauthProvider: "test-host", oauthId: "x4" })
     const r = await submitOnboarding("g4", { password: "pw12345" })
