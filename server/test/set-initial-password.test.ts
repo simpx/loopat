@@ -39,7 +39,7 @@ test("G-AUTH-01: sets a usable password for an SSO user with empty hash", async 
 
 test("G-AUTH-01: rejects a local (password) user", async () => {
   await createUser({ id: "local1", password: "orig" })
-  await expect(setInitialPassword("local1", "new")).rejects.toThrow(/already set/)
+  await expect(setInitialPassword("local1", "new")).rejects.toThrow(/local user/)
 })
 
 test("G-AUTH-01: rejects an SSO user who already set a password", async () => {

@@ -218,7 +218,9 @@ export async function setInitialPassword(id: string, password: string): Promise<
   const idx = f.users.findIndex((u) => u.id === id)
   if (idx < 0) throw new Error("user not found")
   const target = f.users[idx]
-  if (!target.oauthProvider || target.hash !== "")
+  if (!target.oauthProvider)
+    throw new Error("cannot set initial password for a local user")
+  if (target.hash !== "" || target.salt !== "")
     throw new Error("password already set; use change-password")
   const { salt, hash } = await hashPassword(password)
   const updated: User = { ...target, salt, hash }
