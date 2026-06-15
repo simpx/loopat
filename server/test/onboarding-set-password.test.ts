@@ -10,7 +10,7 @@
  * all src/ imports are dynamic (after the env assignment) so paths.ts captures
  * the temp LOOPAT_HOME at module-eval time rather than production ~/.loopat.
  */
-import { test, expect, describe, beforeAll } from "bun:test"
+import { test, expect, describe } from "bun:test"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
