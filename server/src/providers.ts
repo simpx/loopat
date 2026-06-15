@@ -82,3 +82,21 @@ export function registerExtensionProviderForTest(p: GitHostProvider): void {
   registerProvider(p)
   if (!extensionProviderIds.includes(p.id)) extensionProviderIds.push(p.id)
 }
+
+/**
+ * TEST-ONLY: replace the extension-provider set with exactly `providers`, and
+ * mark extensions as loaded so loadExtensionProviders() won't re-scan the FS.
+ * Gives a test deterministic control over what resolveProvider() returns,
+ * regardless of module-load order in a full `bun test` run. Do NOT call this in
+ * production code paths.
+ */
+export function setExtensionProvidersForTest(providers: GitHostProvider[]): void {
+  // Clear existing extensionProviderIds (mutate in-place so the same array
+  // reference is used by resolveProviderId).
+  extensionProviderIds.length = 0
+  for (const p of providers) {
+    registerProvider(p)
+    extensionProviderIds.push(p.id)
+  }
+  extLoaded = true
+}

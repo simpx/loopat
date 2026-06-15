@@ -928,13 +928,23 @@ export async function submitOnboarding(
   values: Record<string, string>,
   vault: string = "default",
 ): Promise<{ ok: true; next: OnboardingStatus } | { ok: false; error: string }> {
-  const provider = await resolveProvider()
-  if (!provider?.onboarding) return { ok: false, error: "no onboarding for this provider" }
+  // Compute the current gate BEFORE the provider.onboarding guard: the core
+  // set-password gate is provider-agnostic and must be processable even when
+  // the active provider has no onboarding() method. Doing this first also
+  // short-circuits on done/non-form before any provider resolution.
   const cur = await onboardingView(userId, vault)
   if (cur.done) return { ok: true, next: cur }
   // Only "form" remediations have values to run; "route" ones are handled by the
   // user acting on the real page, then onboarding() re-checks.
   if (cur.show.kind !== "form") return { ok: true, next: cur }
+  // Is the current form the core set-password gate (provider-agnostic)?
+  // Provider-driven forms (vault-env / provider-field / personal-repo-token)
+  // only ever appear because the provider produced them via onboarding(), so for
+  // those the provider necessarily exists and implements onboarding().
+  const isSetPasswordGate = cur.show.fields.some((f) => f.action === "set-password")
+  const provider = await resolveProvider()
+  if (!isSetPasswordGate && !provider?.onboarding)
+    return { ok: false, error: "no onboarding for this provider" }
   let wroteVaultEnv = false
   const providerFields: Record<string, string> = {}
   for (const field of cur.show.fields) {
@@ -948,6 +958,10 @@ export async function submitOnboarding(
     } else if (field.action === "provider-field") {
       providerFields[field.name] = value
     } else if (field.action === "personal-repo-token") {
+      // provider is always defined here: personal-repo-token fields are only
+      // produced by onboarding() which requires provider.onboarding to be set,
+      // so the !isSetPasswordGate guard above ensures provider is not undefined.
+      if (!provider) return { ok: false, error: "no onboarding for this provider" }
       const r = await setupPersonalViaProvider({
         userId,
         provider: provider.id,
