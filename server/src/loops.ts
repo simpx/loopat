@@ -45,7 +45,7 @@ import {
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
 import { loadConfig, loadPersonalConfig, loadKnowledgeConfig, writeVaultEnv } from "./config"
-import { findUser } from "./auth"
+import { findUser, setInitialPassword } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { getProvider, type OnboardingView } from "./git-host"
@@ -956,6 +956,12 @@ export async function submitOnboarding(
         repoName: provider.defaultRepo ?? "loopat-personal",
       })
       if (!r.ok) return { ok: false, error: r.error }
+    } else if (field.action === "set-password") {
+      try {
+        await setInitialPassword(userId, value)
+      } catch (e: any) {
+        return { ok: false, error: e?.message ?? "couldn't set password" }
+      }
     }
   }
   // Write provider-field edits (baseUrl / model) into the default provider.

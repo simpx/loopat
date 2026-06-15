@@ -43,8 +43,8 @@ await writeFile(
 )
 
 // Dynamic imports: execute after the env is set so paths.ts captures the temp dir.
-const { createOAuthUser, createUser, setInitialPassword } = await import("../src/auth")
-const { userOnboarding } = await import("../src/loops")
+const { createOAuthUser, createUser, setInitialPassword, findUser } = await import("../src/auth")
+const { userOnboarding, submitOnboarding } = await import("../src/loops")
 
 // ── Tests ───────────────────────────────────────────────────────────────────
 
@@ -88,5 +88,37 @@ describe("G-AUTH-02: set-password gate in onboarding", () => {
       view.show.kind === "form" &&
       view.show.fields.some((f) => f.action === "set-password")
     expect(isSetPasswordGate).toBe(false)
+  })
+})
+
+describe("G-AUTH-03: submitOnboarding set-password action", () => {
+  test("submitOnboarding set-password sets the hash and advances", async () => {
+    await createOAuthUser({ id: "g4", oauthProvider: "test-host", oauthId: "x4" })
+    const r = await submitOnboarding("g4", { password: "pw12345" })
+
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.next.done).toBe(true)
+    }
+
+    const after = await findUser("g4")
+    expect(after!.hash).not.toBe("")
+  })
+
+  test("submitOnboarding rejects a blank password (stays gated)", async () => {
+    await createOAuthUser({ id: "g5", oauthProvider: "test-host", oauthId: "x5" })
+    const r = await submitOnboarding("g5", { password: "   " })
+
+    // Blank value is trimmed to "" and skipped — no password set, user stays gated
+    expect(r.ok).toBe(true)
+    if (r.ok) {
+      expect(r.next.done).toBe(false)
+      if (!r.next.done) {
+        expect(r.next.show.kind).toBe("form")
+      }
+    }
+
+    const after = await findUser("g5")
+    expect(after!.hash).toBe("")
   })
 })
