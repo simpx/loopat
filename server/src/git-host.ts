@@ -33,8 +33,10 @@ export type OnboardingField = {
    *                           provision + import the user's personal repo.
    *  - "provider-field":      write to the default provider's `name` field
    *                           (e.g. baseUrl, model) in personal config.json.
+   *  - "set-password":        set the SSO user's first local password (core gate,
+   *                           via auth.setInitialPassword). Not used by providers.
    */
-  action: "vault-env" | "personal-repo-token" | "provider-field"
+  action: "vault-env" | "personal-repo-token" | "provider-field" | "set-password"
 }
 
 export type OnboardingForm = {
