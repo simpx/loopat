@@ -1,18 +1,25 @@
 // G-AUTH-01: SSO (empty-hash) users can set a one-time local password; the
 // primitive refuses local users and already-passworded SSO users.
 import { test, expect } from "bun:test"
+import { mkdir, rm } from "node:fs/promises"
 
-// usersPath() reads LOOPAT_HOME lazily per call, so setting it here (before any
-// auth call) is sufficient even though ESM hoists the import below.
-process.env.LOOPAT_HOME = `/tmp/loopat-setpw-${process.pid}`
+// IMPORTANT: must use ??= (not =) so a shared LOOPAT_HOME set by an earlier
+// test file in a full-suite run is not clobbered. Only bun:test and node:
+// imports may appear above this line — all src/ imports MUST be dynamic (see
+// below), because paths.ts captures LOOPAT_HOME as a MODULE-LEVEL constant at
+// import time. Static imports are hoisted by ESM and would resolve paths.ts
+// before this assignment runs, causing the test to read/write the real
+// ~/.loopat/users.json instead of the temp dir.
+process.env.LOOPAT_HOME ??= `/tmp/loopat-setpw-${process.pid}`
 
-import {
-  createOAuthUser,
-  createUser,
-  setInitialPassword,
-  findUser,
-  verifyPassword,
-} from "../src/auth"
+const HOME = process.env.LOOPAT_HOME!
+await rm(HOME, { recursive: true, force: true })
+await mkdir(HOME, { recursive: true })
+
+// Dynamic imports execute here (after env is set), so paths.ts captures the
+// temp dir rather than the real ~/.loopat.
+const { createOAuthUser, createUser, setInitialPassword, findUser, verifyPassword } =
+  await import("../src/auth")
 
 test("G-AUTH-01: sets a usable password for an SSO user with empty hash", async () => {
   const u = await createOAuthUser({ id: "sso1", oauthProvider: "fixture-sso", oauthId: "emp-1", email: "s@x.com" })
