@@ -45,7 +45,7 @@ import {
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
 import { loadConfig, loadPersonalConfig, loadKnowledgeConfig, writeVaultEnv } from "./config"
-import { findUser } from "./auth"
+import { findUser, setInitialPassword } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { getProvider, type OnboardingView } from "./git-host"
@@ -851,6 +851,31 @@ export type OnboardingStatus = {
 /** Resolve the active provider's current onboarding view (done, or next form).
  *  The provider owns the whole flow; loopat just feeds it context. */
 async function onboardingView(userId: string, vault: string): Promise<OnboardingStatus> {
+  // Step 0 (provider-agnostic, core-owned): SSO accounts are created with empty
+  // salt/hash (createOAuthUser), so verifyPassword always fails — locking them
+  // out of git-crypt export / personal-repo delete. Force a one-time password
+  // setup as the FIRST onboarding step. Placed before the dismissed-marker
+  // short-circuit so a stale dismiss can't bypass it, and before provider
+  // resolution since this gate has nothing to do with the git host.
+  const account = await findUser(userId)
+  if (account?.oauthProvider && account.hash === "") {
+    return {
+      gated: true,
+      done: false,
+      show: {
+        kind: "form",
+        title: "设置账户密码",
+        description:
+          `你通过 ${account.oauthProvider} 登录，账户还没有密码。请设置一个 —— ` +
+          `它用于导出 git-crypt 密钥、删除个人仓库等敏感操作` +
+          `（你的用户名是 ${userId}，设置后也可用「用户名+密码」登录）。`,
+        submitLabel: "保存密码",
+        fields: [
+          { name: "password", label: "新密码", type: "password", action: "set-password" },
+        ],
+      },
+    }
+  }
   // User dismissed the onboarding gate → skip all provider checks.
   if (existsSync(onboardingDismissedPath(userId))) return { gated: false, done: true }
   const provider = await resolveProvider()
@@ -903,13 +928,23 @@ export async function submitOnboarding(
   values: Record<string, string>,
   vault: string = "default",
 ): Promise<{ ok: true; next: OnboardingStatus } | { ok: false; error: string }> {
-  const provider = await resolveProvider()
-  if (!provider?.onboarding) return { ok: false, error: "no onboarding for this provider" }
+  // Compute the current gate BEFORE the provider.onboarding guard: the core
+  // set-password gate is provider-agnostic and must be processable even when
+  // the active provider has no onboarding() method. Doing this first also
+  // short-circuits on done/non-form before any provider resolution.
   const cur = await onboardingView(userId, vault)
   if (cur.done) return { ok: true, next: cur }
   // Only "form" remediations have values to run; "route" ones are handled by the
   // user acting on the real page, then onboarding() re-checks.
   if (cur.show.kind !== "form") return { ok: true, next: cur }
+  // Is the current form the core set-password gate (provider-agnostic)?
+  // Provider-driven forms (vault-env / provider-field / personal-repo-token)
+  // only ever appear because the provider produced them via onboarding(), so for
+  // those the provider necessarily exists and implements onboarding().
+  const isSetPasswordGate = cur.show.fields.some((f) => f.action === "set-password")
+  const provider = await resolveProvider()
+  if (!isSetPasswordGate && !provider?.onboarding)
+    return { ok: false, error: "no onboarding for this provider" }
   let wroteVaultEnv = false
   const providerFields: Record<string, string> = {}
   for (const field of cur.show.fields) {
@@ -923,6 +958,10 @@ export async function submitOnboarding(
     } else if (field.action === "provider-field") {
       providerFields[field.name] = value
     } else if (field.action === "personal-repo-token") {
+      // provider is always defined here: personal-repo-token fields are only
+      // produced by onboarding() which requires provider.onboarding to be set,
+      // so the !isSetPasswordGate guard above ensures provider is not undefined.
+      if (!provider) return { ok: false, error: "no onboarding for this provider" }
       const r = await setupPersonalViaProvider({
         userId,
         provider: provider.id,
@@ -931,6 +970,12 @@ export async function submitOnboarding(
         repoName: provider.defaultRepo ?? "loopat-personal",
       })
       if (!r.ok) return { ok: false, error: r.error }
+    } else if (field.action === "set-password") {
+      try {
+        await setInitialPassword(userId, value)
+      } catch (e: any) {
+        return { ok: false, error: e?.message ?? "couldn't set password" }
+      }
     }
   }
   // Write provider-field edits (baseUrl / model) into the default provider.

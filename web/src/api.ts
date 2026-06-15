@@ -179,7 +179,7 @@ export type OnboardingField = {
   help?: string
   placeholder?: string
   value?: string
-  action: "vault-env" | "personal-repo-token" | "provider-field"
+  action: "vault-env" | "personal-repo-token" | "provider-field" | "set-password"
 }
 export type OnboardingForm = {
   title: string

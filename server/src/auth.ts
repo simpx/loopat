@@ -205,6 +205,32 @@ export async function resetPassword(id: string, newPassword: string): Promise<Us
 }
 
 /**
+ * One-time password setup for SSO accounts. createOAuthUser leaves salt/hash
+ * empty, so verifyPassword always fails — locking the user out of git-crypt
+ * export / personal-repo deletion. This sets the first password WITHOUT an old
+ * password, but ONLY for an SSO account that has never had one. Local users and
+ * already-passworded SSO users must use change-password (which verifies the old
+ * password) — refusing them here keeps this from becoming a bypass.
+ */
+export async function setInitialPassword(id: string, password: string): Promise<User> {
+  if (!password || password.length < 1) throw new Error("password required")
+  const f = await readUsersFile()
+  const idx = f.users.findIndex((u) => u.id === id)
+  if (idx < 0) throw new Error("user not found")
+  const target = f.users[idx]
+  if (!target.oauthProvider)
+    throw new Error("cannot set initial password for a local user")
+  if (target.hash !== "" || target.salt !== "")
+    throw new Error("password already set; use change-password")
+  const { salt, hash } = await hashPassword(password)
+  const updated: User = { ...target, salt, hash }
+  const users = f.users.slice()
+  users[idx] = updated
+  await writeUsersFile({ users })
+  return updated
+}
+
+/**
  * Remove a user from users.json. Does NOT touch personal/<id>/ on disk —
  * data is preserved for safety. Caller must guard against self-delete and
  * last-admin removal at the route layer (see /api/admin/users/:id).
