@@ -46,6 +46,24 @@ await writeFile(
 const { createOAuthUser, createUser, setInitialPassword, findUser, verifyPassword } = await import("../src/auth")
 const { userOnboarding, submitOnboarding } = await import("../src/loops")
 
+// In a full-suite run, providers.ts `extLoaded` flag is already true (set by an
+// earlier test file that called loadExtensionProviders). That means the file-system
+// scan won't re-run even though we wrote test-host.mjs above. Use the test helper
+// to register the stub provider directly into extensionProviderIds, so
+// resolveProvider() returns "test-host" (and its done:true onboarding) regardless
+// of module-load order.
+const { registerExtensionProviderForTest } = await import("../src/providers")
+registerExtensionProviderForTest({
+  id: "test-host",
+  label: "Test Host",
+  gitAuthMode: "https-token" as const,
+  async authenticate() { return { login: "tester" } },
+  async ensureRepo() { return { url: "", created: false } },
+  async grantAccess() {},
+  async listRepos() { return [] },
+  async onboarding() { return { done: true } },
+})
+
 // ── Tests ───────────────────────────────────────────────────────────────────
 
 describe("G-AUTH-02: set-password gate in onboarding", () => {

@@ -68,3 +68,17 @@ export async function resolveProviderId(requested?: string): Promise<string> {
 export async function resolveProvider(requested?: string): Promise<GitHostProvider | undefined> {
   return getProvider(await resolveProviderId(requested))
 }
+
+/**
+ * TEST-ONLY: register a provider as if it were loaded from an extension file,
+ * without going through the file-system scan. This lets tests that run as part
+ * of the full `bun test` suite register a stub provider even when `extLoaded`
+ * is already true (set by an earlier test file). Calling this more than once
+ * with the same id is idempotent (the id is not duplicated in extensionProviderIds).
+ *
+ * Do NOT call this in production code paths.
+ */
+export function registerExtensionProviderForTest(p: GitHostProvider): void {
+  registerProvider(p)
+  if (!extensionProviderIds.includes(p.id)) extensionProviderIds.push(p.id)
+}
