@@ -1168,7 +1168,7 @@
       },
       "ChatPage": {
         "message": "Message",
-        "send":"send",
+        "send": "send",
         "spawn_failed": "spawn failed:",
         "close_sidebar": "close sidebar",
         "chat": "Chat",
@@ -1524,6 +1524,10 @@
       "usageOverview": {
         "label": "Usage Overview",
         "description": "Token consumption and focus areas by member."
+      },
+      "schedules": {
+        "label": "Schedules",
+        "description": "Run prompts in loops on a schedule (once / interval / daily / cron)."
       }
     },
     "shell": {

@@ -32,6 +32,7 @@ import {
 } from "../api";
 import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel";
 import { A2ASection } from "../components/settings/A2ASection";
+import { SchedulesSection } from "../components/settings/SchedulesSection";
 // Enterprise admin panels: AdminUsagePanel is an enterprise-only token/member aggregate view.
 import {
   UsersPanel,
@@ -72,6 +73,7 @@ import {
   Wrench,
   Bookmark,
   GripVertical,
+  Clock,
 } from "lucide-react";
 import {
   DndContext,
@@ -122,6 +124,7 @@ type TabId =
   | "mise-config"
   | "token-usage"
   | "api-tokens"
+  | "schedules"
   | "admin-users"
   | "admin-workspace"
   | "admin-serve"
@@ -176,6 +179,13 @@ const TABS: {
     gated: false,
     descriptionKey: "settingsPage.tabs.apiTokens.description",
     icon: KeyRound,
+  },
+  {
+    id: "schedules",
+    labelKey: "settingsPage.tabs.schedules.label",
+    gated: false,
+    descriptionKey: "settingsPage.tabs.schedules.description",
+    icon: Clock,
   },
   {
     id: "admin-users",
@@ -571,6 +581,7 @@ export function SettingsPage() {
                     )}
                     {active === "token-usage" && <TokenUsagePage />}
                     {active === "api-tokens" && <ApiTokensSection />}
+                    {active === "schedules" && <SchedulesSection />}
                     {active === "admin-users" && (
                       <div className="rounded-lg border border-gray-200 bg-white p-5">
                         <UsersPanel currentUserId={ws.currentUser?.id ?? ""} />

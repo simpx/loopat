@@ -1168,7 +1168,7 @@
       },
       "ChatPage": {
         "message": "消息",
-        "send":"发送",
+        "send": "发送",
         "spawn_failed": "spawn 失败：",
         "close_sidebar": "关闭侧边栏",
         "chat": "聊天",
@@ -1524,6 +1524,10 @@
       "usageOverview": {
         "label": "用量概览",
         "description": "按成员聚合 token 消耗和关注领域。"
+      },
+      "schedules": {
+        "label": "定时任务",
+        "description": "按计划在 Loop 中运行 prompt（一次 / 间隔 / 每天 / cron）。"
       }
     },
     "shell": {
