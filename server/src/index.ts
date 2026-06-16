@@ -61,6 +61,7 @@ import {
 import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry } from "./config"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
 import { createApiToken, listApiTokens, revokeApiToken, updateApiToken } from "./api-tokens"
+import { listSchedules, createSchedule, updateSchedule, deleteSchedule, runScheduleNow, startScheduler, type Schedule } from "./scheduler"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
 import { printBootstrapBanner, printReadyLine } from "./bootstrap"
 import { resolveProvider, loadExtensionProviders } from "./providers"
@@ -2711,6 +2712,57 @@ app.get("/api/workspace/backlinks", requireAuth, async (c) => {
 // personal/<user>/.loopat/config.json. Physical clones stay on-demand at loop
 // creation. GET returns the roster; PUT writes it straight to personal config
 // (no git promote — personal config syncs through the personal-repo path).
+// ── Scheduled tasks (定时任务): run a loop turn on a schedule ──
+app.get("/api/schedules", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  return c.json({ schedules: await listSchedules(userId) })
+})
+app.post("/api/schedules", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  if (typeof body.prompt !== "string" || !body.prompt.trim()) return c.json({ error: "prompt required" }, 400)
+  if (!body.schedule || typeof body.schedule !== "object") return c.json({ error: "schedule required" }, 400)
+  try {
+    const created = await createSchedule(userId, {
+      label: typeof body.label === "string" ? body.label.slice(0, 120) : undefined,
+      prompt: body.prompt.slice(0, 8000),
+      loopId: typeof body.loopId === "string" ? body.loopId : undefined,
+      newLoop: (body.newLoop && typeof body.newLoop === "object") ? body.newLoop : undefined,
+      schedule: body.schedule as Schedule,
+      enabled: body.enabled !== false,
+    })
+    return c.json(created, 201)
+  } catch (e: any) { return c.json({ error: e?.message ?? "create failed" }, 400) }
+})
+app.put("/api/schedules/:id", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  try {
+    const updated = await updateSchedule(userId, c.req.param("id") ?? "", {
+      label: typeof body.label === "string" ? body.label.slice(0, 120) : undefined,
+      prompt: typeof body.prompt === "string" ? body.prompt.slice(0, 8000) : undefined,
+      schedule: (body.schedule && typeof body.schedule === "object") ? body.schedule as Schedule : undefined,
+      enabled: typeof body.enabled === "boolean" ? body.enabled : undefined,
+      loopId: typeof body.loopId === "string" ? body.loopId : undefined,
+      newLoop: (body.newLoop && typeof body.newLoop === "object") ? body.newLoop : undefined,
+    })
+    if (!updated) return c.json({ error: "not found" }, 404)
+    return c.json(updated)
+  } catch (e: any) { return c.json({ error: e?.message ?? "update failed" }, 400) }
+})
+app.delete("/api/schedules/:id", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const ok = await deleteSchedule(userId, c.req.param("id") ?? "")
+  if (!ok) return c.json({ error: "not found" }, 404)
+  return c.json({ ok: true })
+})
+app.post("/api/schedules/:id/run", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const r = await runScheduleNow(userId, c.req.param("id") ?? "")
+  if (!r.ok) return c.json({ error: r.error ?? "run failed" }, r.error === "not found" ? 404 : 400)
+  return c.json({ ok: true, loopId: r.loopId })
+})
+
 app.get("/api/context/repos", requireAuth, async (c) => {
   const u = c.get("userId") as string
   const pcfg = await loadPersonalConfig(u)
@@ -3861,5 +3913,8 @@ process.on("SIGTERM", () => { void stopAllOnExit().finally(() => process.exit(0)
 
 // Plugin caching is delegated to CC itself — admin uses `claude plugin
 // install` inside each sandbox's .claude/ dir. No loopat-side prewarm.
+
+// Start the scheduled-tasks loop (定时任务): fires due tasks every ~30s.
+startScheduler()
 
 export { server }
