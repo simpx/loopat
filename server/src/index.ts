@@ -1637,7 +1637,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
     console.warn(`[loopat] /api/a2a: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
   }
   return c.json({
-    card: { name: cfg.card?.name ?? "", description: cfg.card?.description ?? "" },
+    card: { name: cfg.card?.name ?? "", description: cfg.card?.description ?? "", skills: cfg.card?.skills ?? [] },
     profiles: cfg.profiles ?? [],
     vault: cfg.vault ?? "",
     repo: cfg.repo ?? "",
@@ -1653,11 +1653,24 @@ app.get("/api/a2a", requireAuth, async (c) => {
 app.put("/api/a2a", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
-  const patch: { card?: { name?: string; description?: string }; profiles?: string[]; vault?: string; repo?: string } = {}
+  const patch: { card?: { name?: string; description?: string; skills?: any[] }; profiles?: string[]; vault?: string; repo?: string } = {}
   if (body.card && typeof body.card === "object") {
     patch.card = {
       name: typeof body.card.name === "string" ? body.card.name.slice(0, 200) : undefined,
       description: typeof body.card.description === "string" ? body.card.description.slice(0, 2000) : undefined,
+    }
+    if (Array.isArray(body.card.skills)) {
+      patch.card.skills = body.card.skills
+        .filter((sk: any) => sk && typeof sk === "object" && typeof sk.id === "string" && sk.id.trim() && typeof sk.name === "string")
+        .slice(0, 20)
+        .map((sk: any) => ({
+          id: sk.id.trim().slice(0, 64),
+          name: String(sk.name).slice(0, 120),
+          description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
+          tags: Array.isArray(sk.tags) ? sk.tags.filter((t: unknown): t is string => typeof t === "string").slice(0, 16).map((t: string) => t.slice(0, 40)) : [],
+          examples: Array.isArray(sk.examples) ? sk.examples.filter((e: unknown): e is string => typeof e === "string").slice(0, 8).map((e: string) => e.slice(0, 500)) : [],
+          streaming: sk.streaming !== false,
+        }))
     }
   }
   if (Array.isArray(body.profiles)) patch.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string")

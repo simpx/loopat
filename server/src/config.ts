@@ -612,8 +612,20 @@ export async function loadPersonalConfig(
 // The user's A2A agent: editable card fields + which profiles/vault loops
 // created by A2A use. No secrets (the credential is the user's API token), so
 // it's plain JSON next to config.json. `$LOOPAT_HOME/personal/<user>/.loopat/a2a.json`.
+export type A2ASkill = {
+  id: string
+  name: string
+  description: string
+  tags?: string[]
+  examples?: string[]
+  /** Whether this skill advertises SSE streaming (text/event-stream) in its
+   *  outputModes — clients (e.g. 研小喵) gate streaming on this. Default true. */
+  streaming?: boolean
+}
 export type A2AUserConfig = {
-  card?: { name?: string; description?: string }
+  // `skills`: custom A2A skills advertised on the agent card. Empty/absent =>
+  // the built-in "general development task" skill (see a2a.ts agentCard).
+  card?: { name?: string; description?: string; skills?: A2ASkill[] }
   profiles?: string[]
   vault?: string
   /** Default repo (name from PersonalConfig.repos) for loops created via A2A.
