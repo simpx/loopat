@@ -1839,8 +1839,16 @@ export async function parseMcpSetup(
 }
 
 // ── A2A (per-user agent) settings ─────────────────────────────────────────
+export type A2ASkill = {
+  id: string
+  name: string
+  description: string
+  tags?: string[]
+  examples?: string[]
+  streaming?: boolean
+}
 export type A2ASettings = {
-  card: { name: string; description: string }
+  card: { name: string; description: string; skills?: A2ASkill[] }
   profiles: string[]
   vault: string
   repo: string
@@ -1866,7 +1874,7 @@ export async function getA2A(): Promise<A2ASettings | null> {
   return (await r.json()) as A2ASettings
 }
 export async function saveA2A(patch: {
-  card?: { name?: string; description?: string }
+  card?: { name?: string; description?: string; skills?: A2ASkill[] }
   profiles?: string[]
   vault?: string
   repo?: string

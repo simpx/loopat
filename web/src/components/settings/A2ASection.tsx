@@ -4,7 +4,7 @@
  * that A2A-created loops use, and (re)generate the service key.
  */
 import { useEffect, useState } from "react"
-import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView } from "../../api"
+import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView, type A2ASkill } from "../../api"
 
 function CopyRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false)
@@ -29,6 +29,7 @@ export function A2ASection() {
   const [profiles, setProfiles] = useState<string[]>([])
   const [vault, setVault] = useState("")
   const [repo, setRepo] = useState("")
+  const [skills, setSkills] = useState<A2ASkill[]>([])
   const [saving, setSaving] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
   const [newKey, setNewKey] = useState<string | null>(null)
@@ -43,8 +44,15 @@ export function A2ASection() {
     setProfiles(r.profiles)
     setVault(r.vault)
     setRepo(r.repo ?? "")
+    setSkills(r.card.skills ?? [])
   }
   useEffect(() => { load() }, [])
+
+  const updateSkill = (i: number, patch: Partial<A2ASkill>) =>
+    setSkills((cur) => cur.map((s, idx) => idx === i ? { ...s, ...patch } : s))
+  const addSkill = () =>
+    setSkills((cur) => [...cur, { id: `skill_${cur.length + 1}`, name: "", description: "", tags: [], streaming: true }])
+  const removeSkill = (i: number) => setSkills((cur) => cur.filter((_, idx) => idx !== i))
 
   const toggleProfile = (p: string) =>
     setProfiles((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]))
@@ -52,7 +60,7 @@ export function A2ASection() {
   const save = async () => {
     setSaving(true)
     try {
-      const ok = await saveA2A({ card: { name, description }, profiles, vault, repo })
+      const ok = await saveA2A({ card: { name, description, skills }, profiles, vault, repo })
       if (ok) {
         setSavedFlash(true)
         setTimeout(() => setSavedFlash(false), 1500)
@@ -109,6 +117,41 @@ export function A2ASection() {
           rows={2}
           className="w-full px-2 py-1 rounded border border-gray-300 text-[12px] resize-none focus:outline-none focus:border-gray-500"
         />
+
+        {/* Skills editor */}
+        <div className="flex items-center justify-between pt-1">
+          <span className="text-[11px] text-gray-500">
+            Skills <span className="text-gray-400">— 留空则用内置「开发任务」技能；clients 据 skill 判定能力/流式</span>
+          </span>
+          <button onClick={addSkill} className="text-[11px] px-2 h-6 rounded border border-gray-300 text-gray-700 hover:bg-gray-50">+ skill</button>
+        </div>
+        {skills.length === 0 ? (
+          <div className="text-[11px] text-gray-400 italic">no custom skills（用默认开发技能）</div>
+        ) : (
+          <div className="space-y-1.5">
+            {skills.map((sk, i) => (
+              <div key={i} className="rounded border border-gray-200 p-2 space-y-1.5">
+                <div className="flex gap-1.5">
+                  <input value={sk.id} onChange={(e) => updateSkill(i, { id: e.target.value })} placeholder="id (e.g. cs_qa)"
+                    className="w-32 h-7 px-1.5 rounded border border-gray-200 text-[11px] font-mono focus:outline-none focus:border-gray-400" />
+                  <input value={sk.name} onChange={(e) => updateSkill(i, { name: e.target.value })} placeholder="name"
+                    className="flex-1 h-7 px-1.5 rounded border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
+                  <button onClick={() => removeSkill(i)} className="text-[11px] text-red-600 hover:text-red-700 px-1">remove</button>
+                </div>
+                <textarea value={sk.description} onChange={(e) => updateSkill(i, { description: e.target.value })} placeholder="what this skill does"
+                  rows={2} className="w-full px-1.5 py-1 rounded border border-gray-200 text-[11px] resize-none focus:outline-none focus:border-gray-400" />
+                <div className="flex items-center gap-3">
+                  <input value={(sk.tags ?? []).join(", ")} onChange={(e) => updateSkill(i, { tags: e.target.value.split(",").map((t) => t.trim()).filter(Boolean) })}
+                    placeholder="tags (comma-separated)" className="flex-1 h-6 px-1.5 rounded border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
+                  <label className="flex items-center gap-1 text-[11px] text-gray-600 shrink-0">
+                    <input type="checkbox" checked={sk.streaming !== false} onChange={(e) => updateSkill(i, { streaming: e.target.checked })} />
+                    streaming
+                  </label>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Default profiles + vault */}
