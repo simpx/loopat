@@ -1644,7 +1644,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
     cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
     endpoint: `${base}/a2a/${encodeURIComponent(userId)}`,
     hasKey: tokens.some((t) => t.label === A2A_KEY_LABEL),
-    tokens: tokens.map((t) => ({ tokenId: t.tokenId, label: t.label, createdAt: t.createdAt, lastUsedAt: t.lastUsedAt, profiles: t.profiles ?? [], vault: t.vault ?? "" })),
+    tokens: tokens.map((t) => ({ tokenId: t.tokenId, label: t.label, createdAt: t.createdAt, lastUsedAt: t.lastUsedAt, profiles: t.profiles ?? [], vault: t.vault ?? "", card: t.card })),
     availableProfiles: await listProfiles(userId),
     availableVaults: listVaults(userId),
     availableRepos,

@@ -245,6 +245,7 @@ export function A2ASection() {
         tokens={a2a.tokens ?? []}
         availableProfiles={a2a.availableProfiles}
         availableVaults={a2a.availableVaults}
+        endpoint={a2a.endpoint}
         onChanged={load}
       />
     </div>
@@ -257,11 +258,13 @@ function TokenManager({
   tokens,
   availableProfiles,
   availableVaults,
+  endpoint,
   onChanged,
 }: {
   tokens: A2ATokenView[]
   availableProfiles: string[]
   availableVaults: string[]
+  endpoint: string
   onChanged: () => void
 }) {
   const { t: i18nT } = useTranslation()
@@ -308,7 +311,7 @@ function TokenManager({
       ) : (
         <div className="space-y-2">
           {tokens.map((t) => (
-            <TokenRow key={t.tokenId} token={t} availableProfiles={availableProfiles} availableVaults={availableVaults} onChanged={onChanged} />
+            <TokenRow key={t.tokenId} token={t} availableProfiles={availableProfiles} availableVaults={availableVaults} endpoint={endpoint} onChanged={onChanged} />
           ))}
         </div>
       )}
@@ -320,11 +323,13 @@ function TokenRow({
   token,
   availableProfiles,
   availableVaults,
+  endpoint,
   onChanged,
 }: {
   token: A2ATokenView
   availableProfiles: string[]
   availableVaults: string[]
+  endpoint: string
   onChanged: () => void
 }) {
   const { t: i18nT } = useTranslation()
@@ -332,15 +337,25 @@ function TokenRow({
   const [open, setOpen] = useState(false)
   const [profiles, setProfiles] = useState<string[]>(token.profiles ?? [])
   const [vault, setVault] = useState(token.vault ?? "")
+  const [cardName, setCardName] = useState(token.card?.name ?? "")
+  const [cardDesc, setCardDesc] = useState(token.card?.description ?? "")
+  const [cardSkills, setCardSkills] = useState<A2ASkill[]>(token.card?.skills ?? [])
   const [busy, setBusy] = useState(false)
-  const dirty = JSON.stringify([...profiles].sort()) !== JSON.stringify([...(token.profiles ?? [])].sort()) || vault !== (token.vault ?? "")
+  const card = { name: cardName, description: cardDesc, skills: cardSkills }
+  const cardDirty = JSON.stringify(card) !== JSON.stringify({ name: token.card?.name ?? "", description: token.card?.description ?? "", skills: token.card?.skills ?? [] })
+  const dirty = JSON.stringify([...profiles].sort()) !== JSON.stringify([...(token.profiles ?? [])].sort()) || vault !== (token.vault ?? "") || cardDirty
 
   const toggle = (p: string) => setProfiles((cur) => cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p])
-  const save = async () => { setBusy(true); await updateA2AToken(token.tokenId, { profiles, vault }); setBusy(false); onChanged() }
+  const save = async () => { setBusy(true); await updateA2AToken(token.tokenId, { profiles, vault, card }); setBusy(false); onChanged() }
   const remove = async () => { if (!confirm(`Delete token「${token.label}」?`)) return; setBusy(true); await deleteA2AToken(token.tokenId); setBusy(false); onChanged() }
+  const updSkill = (i: number, patch: Partial<A2ASkill>) => setCardSkills((cur) => cur.map((s, idx) => idx === i ? { ...s, ...patch } : s))
+  const addSkill = () => setCardSkills((cur) => [...cur, { id: `skill_${cur.length + 1}`, name: "", description: "", tags: [], streaming: true }])
+  const rmSkill = (i: number) => setCardSkills((cur) => cur.filter((_, idx) => idx !== i))
+  const cardUrl = `${endpoint}/token/${token.tokenId}/agent-card.json`
 
   // Collapsed summary of the saved (not in-progress) config.
   const summary =
+    (token.card?.name ? `card: ${token.card.name} · ` : "") +
     (token.profiles && token.profiles.length ? token.profiles.join(", ") : i18nT("auto.components.settings.A2ASection.default_profile")) +
     (token.vault ? ` · vault ${token.vault}` : "")
 
@@ -391,6 +406,30 @@ function TokenRow({
               {dirty && <button onClick={save} disabled={busy} className="text-[11px] px-2 h-6 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{busy ? "..." : "save"}</button>}
               <button onClick={remove} disabled={busy} className="text-[11px] text-red-600 hover:text-red-700">delete</button>
             </div>
+          </div>
+
+          {/* Per-token agent card — this token exposes its own agent identity */}
+          <div className="border-t border-gray-100 pt-1.5 space-y-1.5">
+            <div className="text-[10px] font-medium text-gray-500">Agent card（此 token 对外身份；留空则用用户级 card）</div>
+            <input value={cardName} onChange={(e) => setCardName(e.target.value)} placeholder="card name (e.g. SRE 诊断助手)"
+              className="w-full h-6 px-1.5 rounded border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
+            <textarea value={cardDesc} onChange={(e) => setCardDesc(e.target.value)} placeholder="description（这个 agent 对外能干啥）" rows={2}
+              className="w-full px-1.5 py-1 rounded border border-gray-200 text-[11px] resize-none focus:outline-none focus:border-gray-400" />
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] text-gray-400">skills</span>
+              <button onClick={addSkill} className="text-[10px] px-1.5 h-5 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">+ skill</button>
+            </div>
+            {cardSkills.map((sk, i) => (
+              <div key={i} className="flex items-center gap-1">
+                <input value={sk.id} onChange={(e) => updSkill(i, { id: e.target.value })} placeholder="id"
+                  className="w-24 h-5 px-1 rounded border border-gray-200 text-[10px] font-mono" />
+                <input value={sk.name} onChange={(e) => updSkill(i, { name: e.target.value })} placeholder="name"
+                  className="flex-1 h-5 px-1 rounded border border-gray-200 text-[10px]" />
+                <label className="flex items-center gap-0.5 text-[10px] text-gray-500"><input type="checkbox" checked={sk.streaming !== false} onChange={(e) => updSkill(i, { streaming: e.target.checked })} />流式</label>
+                <button onClick={() => rmSkill(i)} className="text-[10px] text-red-500">×</button>
+              </div>
+            ))}
+            <div className="text-[10px] text-gray-400 break-all">card URL: <code className="bg-gray-50 px-1 rounded">{cardUrl}</code></div>
           </div>
         </div>
       )}

@@ -1867,6 +1867,7 @@ export type A2ATokenView = {
   lastUsedAt?: string
   profiles: string[]
   vault: string
+  card?: { name?: string; description?: string; skills?: A2ASkill[] }
 }
 export async function getA2A(): Promise<A2ASettings | null> {
   const r = await apiFetch("/api/a2a")
@@ -1898,7 +1899,7 @@ export async function createA2AToken(input: { label: string; profiles?: string[]
   if (!r.ok) return null
   return await r.json().catch(() => null)
 }
-export async function updateA2AToken(tokenId: string, patch: { label?: string; profiles?: string[]; vault?: string }): Promise<boolean> {
+export async function updateA2AToken(tokenId: string, patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } }): Promise<boolean> {
   const r = await apiFetch(`/api/a2a/tokens/${encodeURIComponent(tokenId)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) })
   return r.ok
 }
