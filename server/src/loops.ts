@@ -1,9 +1,9 @@
-import { join, dirname } from "node:path"
+import { join, dirname, resolve } from "node:path"
 import { chmod, copyFile, mkdir, mkdtemp, readdir, readFile, rename, writeFile, stat, symlink, lstat, rm } from "node:fs/promises"
 import { randomUUID } from "node:crypto"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
-import { existsSync, chmodSync, readFileSync, readdirSync } from "node:fs"
+import { existsSync, chmodSync, readFileSync, readdirSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import {
   loopsDir,
@@ -2494,6 +2494,79 @@ export async function createLoop(opts: {
           ? ["-C", repoPath, "worktree", "add", "-b", branch, loopWorkdir(id), start]
           : ["-C", repoPath, "worktree", "add", "-b", branch, loopWorkdir(id)]
         await execFileP("git", addArgs)
+
+        // Init submodules: bare mirror + worktree doesn't carry submodule objects,
+        // so the checkout has .gitmodules + gitlink pointers but empty directories.
+        // Best-effort: repos without submodules are a silent noop.
+        try {
+          const sshEnv = userSsh ? { ...process.env, GIT_SSH_COMMAND: userSsh } : process.env
+          const wd = loopWorkdir(id)
+          if (existsSyncBase(join(wd, ".gitmodules"))) {
+            // Init all submodules recursively.
+            await execFileP(
+              "git", ["-C", wd, "submodule", "update", "--init", "--recursive"],
+              { env: sshEnv, timeout: 120_000 },
+            )
+
+            // Fix submodule .git paths: git writes relative gitdir references
+            // (e.g. "../../../../../...modules/dashscope-controller") which
+            // break when the workdir is accessed from a sandbox with different
+            // mount layout. Rewrite to absolute paths — same approach used for
+            // the main worktree's .git file.
+            try {
+              const fixSubmodulePaths = (subDir: string) => {
+                const gitFile = join(subDir, ".git")
+                if (!existsSyncBase(gitFile)) return
+                const content = readFileSync(gitFile, "utf8").trim()
+                if (!content.startsWith("gitdir:")) return
+
+                // Resolve relative gitdir to absolute and rewrite .git file
+                const gitdirRel = content.slice("gitdir:".length).trim()
+                const gitdirAbs = resolve(subDir, gitdirRel)
+                if (!existsSyncBase(gitdirAbs)) return
+                writeFileSync(gitFile, `gitdir: ${gitdirAbs}\n`)
+
+                // Remove core.worktree from the gitdir's config — it's a
+                // relative path that breaks from a different mount point,
+                // and it's unnecessary when running git from within the
+                // workdir (same as the main worktree, which has no
+                // core.worktree either).
+                const configPath = join(gitdirAbs, "config")
+                if (existsSyncBase(configPath)) {
+                  let config = readFileSync(configPath, "utf8")
+                  config = config.replace(/\s*worktree\s*=\s*.+\n?/, "\n")
+                  writeFileSync(configPath, config)
+                }
+
+                // Recurse into nested submodules
+                try {
+                  for (const entry of readdirSync(subDir)) {
+                    const nested = join(subDir, entry)
+                    if (existsSyncBase(join(nested, ".git"))) {
+                      fixSubmodulePaths(nested)
+                    }
+                  }
+                } catch {}
+              }
+
+              const { stdout: finalSubOut } = await execFileP(
+                "git", ["-C", wd, "submodule", "status", "--cached"],
+              )
+              const topSubs = finalSubOut.trim().split("\n")
+                .filter(Boolean)
+                .map((l: string) => l.trim().split(/\s+/)[1])
+                .filter(Boolean)
+              for (const sub of topSubs) {
+                fixSubmodulePaths(join(wd, sub))
+              }
+            } catch (e: any) {
+              console.warn(`[loopat] submodule path fix failed for repo=${opts.repo}: ${e?.stderr ?? e?.message}`)
+            }
+          }
+        } catch (e: any) {
+          console.warn(`[loopat] submodule init failed for repo=${opts.repo}: ${e?.stderr ?? e?.message}`)
+        }
+
         meta.repo = opts.repo
         meta.branch = branch
       } catch (e: any) {
