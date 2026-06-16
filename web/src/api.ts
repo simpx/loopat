@@ -2244,3 +2244,47 @@ export async function discardKnowledgeProposal(branch: string): Promise<{ ok: bo
   const body = await r.json().catch(() => ({}))
   return r.ok && body.ok !== false ? { ok: true } : { ok: false, error: body.error, needsAdmin: body.needsAdmin }
 }
+
+// ── Scheduled tasks (定时任务) ──
+export type Schedule =
+  | { kind: "once"; at: string }
+  | { kind: "interval"; everyMinutes: number }
+  | { kind: "daily"; time: string; days?: number[] }
+  | { kind: "cron"; expr: string }
+export type ScheduledTask = {
+  id: string
+  label: string
+  prompt: string
+  loopId?: string
+  newLoop?: { repo?: string; profiles?: string[]; vault?: string }
+  schedule: Schedule
+  enabled: boolean
+  createdAt: string
+  nextRunAt?: number
+  lastRunAt?: string
+  lastError?: string
+  lastLoopId?: string
+}
+export async function listSchedules(): Promise<ScheduledTask[]> {
+  const r = await apiFetch("/api/schedules")
+  if (!r.ok) return []
+  return ((await r.json()).schedules ?? []) as ScheduledTask[]
+}
+export async function createSchedule(input: { label?: string; prompt: string; loopId?: string; newLoop?: { repo?: string; profiles?: string[]; vault?: string }; schedule: Schedule; enabled?: boolean }): Promise<{ ok: boolean; error?: string }> {
+  const r = await apiFetch("/api/schedules", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) })
+  if (!r.ok) return { ok: false, error: (await r.json().catch(() => ({}))).error ?? `HTTP ${r.status}` }
+  return { ok: true }
+}
+export async function updateSchedule(id: string, patch: Partial<{ label: string; prompt: string; schedule: Schedule; enabled: boolean; loopId: string }>): Promise<boolean> {
+  const r = await apiFetch(`/api/schedules/${encodeURIComponent(id)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) })
+  return r.ok
+}
+export async function deleteSchedule(id: string): Promise<boolean> {
+  const r = await apiFetch(`/api/schedules/${encodeURIComponent(id)}`, { method: "DELETE" })
+  return r.ok
+}
+export async function runScheduleNow(id: string): Promise<{ ok: boolean; loopId?: string; error?: string }> {
+  const r = await apiFetch(`/api/schedules/${encodeURIComponent(id)}/run`, { method: "POST" })
+  const j = await r.json().catch(() => ({}))
+  return r.ok ? { ok: true, loopId: j.loopId } : { ok: false, error: j.error }
+}
