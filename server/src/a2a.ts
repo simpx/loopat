@@ -15,7 +15,7 @@
 import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
 import { randomBytes } from "node:crypto"
-import { resolveApiToken, resolveApiTokenFull } from "./api-tokens"
+import { resolveApiToken, resolveApiTokenFull, getTokenCardById } from "./api-tokens"
 import { loadA2AConfig, type A2AUserConfig } from "./config"
 import { getLoop } from "./loops"
 import {
@@ -51,14 +51,16 @@ const DEFAULT_A2A_SKILL = {
   outputModes: ["text/plain", "text/event-stream"],
 }
 
-function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig) {
-  const name = cfg.card?.name?.trim() || `Loopat Agent (${user})`
-  const description = cfg.card?.description?.trim() ||
+type CardOverride = { name?: string; description?: string; skills?: Array<{ id: string; name: string; description: string; tags?: string[]; examples?: string[]; streaming?: boolean }> }
+function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig, override?: CardOverride) {
+  // Per-token card override (if any) wins over the user-level card.
+  const name = override?.name?.trim() || cfg.card?.name?.trim() || `Loopat Agent (${user})`
+  const description = override?.description?.trim() || cfg.card?.description?.trim() ||
     "Self-hosted AI workspace (Claude Agent SDK). Runs development tasks in an isolated sandbox: writing code, reading repos, editing files, running commands, and researching."
-  // Custom skills if configured, else the built-in dev skill. Each skill's
-  // outputModes carry text/event-stream only when it advertises streaming
-  // (clients gate SSE on this).
-  const customSkills = cfg.card?.skills
+  // Custom skills if configured (token override first, else user-level), else
+  // the built-in dev skill. Each skill's outputModes carry text/event-stream
+  // only when it advertises streaming (clients gate SSE on this).
+  const customSkills = (override?.skills && override.skills.length) ? override.skills : cfg.card?.skills
   const skills = (customSkills && customSkills.length)
     ? customSkills.map((sk) => ({
         id: sk.id,
@@ -674,6 +676,23 @@ export function buildA2A() {
   a.get("/a2a/:user/agent-card.json", cardHandler)
   a.get("/a2a/:user/.well-known/agent-card.json", cardHandler)
   a.get("/a2a/:user/agent.json", cardHandler) // legacy filename alias
+
+  // Per-token agent card: one user can expose multiple A2A agents, one per
+  // token, each with its own name/description/skills. tokenId is the non-secret
+  // short id (tok_…). The card's call url stays /a2a/:user — the orchestrator
+  // presents the matching token there, which also selects its profile/vault.
+  const tokenCardHandler = async (c: Context) => {
+    const user = c.req.param("user")
+    const tokenId = c.req.param("tokenId")
+    if (!user || !tokenId) return c.json({ error: "not found" }, 404)
+    const override = await getTokenCardById(user, tokenId)
+    if (override === null) return c.json({ error: "token not found" }, 404)
+    const cfg = await loadA2AConfig(user)
+    return c.json(agentCard(user, resolvePublicUrl(c), cfg, override ?? undefined))
+  }
+  a.get("/a2a/:user/token/:tokenId/agent-card.json", tokenCardHandler)
+  a.get("/a2a/:user/token/:tokenId/.well-known/agent-card.json", tokenCardHandler)
+  a.get("/a2a/:user/token/:tokenId/agent.json", tokenCardHandler)
 
   a.post("/a2a/:user", async (c) => {
     const user = c.req.param("user")
