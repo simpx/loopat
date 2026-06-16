@@ -40,10 +40,38 @@ function resolvePublicUrl(c: Context): string {
   return `${proto}://${host}`
 }
 
+const DEFAULT_A2A_SKILL = {
+  id: "loopat_dev_turn",
+  name: "General development task",
+  description:
+    "Run one development task in a loopat sandbox: write/edit code, read the repo, run commands, research, and return the result. Multi-turn within a conversation (reuse contextId to continue).",
+  tags: ["coding", "agent", "dev", "sandbox"],
+  examples: ["Add a health-check endpoint to the repo and make the tests pass."],
+  inputModes: ["text/plain", "application/json"],
+  outputModes: ["text/plain", "text/event-stream"],
+}
+
 function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig) {
   const name = cfg.card?.name?.trim() || `Loopat Agent (${user})`
   const description = cfg.card?.description?.trim() ||
     "Self-hosted AI workspace (Claude Agent SDK). Runs development tasks in an isolated sandbox: writing code, reading repos, editing files, running commands, and researching."
+  // Custom skills if configured, else the built-in dev skill. Each skill's
+  // outputModes carry text/event-stream only when it advertises streaming
+  // (clients gate SSE on this).
+  const customSkills = cfg.card?.skills
+  const skills = (customSkills && customSkills.length)
+    ? customSkills.map((sk) => ({
+        id: sk.id,
+        name: sk.name,
+        description: sk.description,
+        tags: sk.tags ?? [],
+        ...(sk.examples && sk.examples.length ? { examples: sk.examples } : {}),
+        inputModes: ["text/plain", "application/json"],
+        outputModes: sk.streaming === false ? ["text/plain"] : ["text/plain", "text/event-stream"],
+      }))
+    : [DEFAULT_A2A_SKILL]
+  // Advertise SSE at the card level if ANY skill streams.
+  const anyStreaming = skills.some((sk) => sk.outputModes.includes("text/event-stream"))
   return {
     protocolVersion: A2A_PROTOCOL_VERSION,
     name,
@@ -51,25 +79,14 @@ function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig) {
     url: `${publicUrl}/a2a/${encodeURIComponent(user)}`,
     version: "1.0.0",
     preferredTransport: "JSONRPC",
-    capabilities: { streaming: true, pushNotifications: false, stateTransitionHistory: false },
+    capabilities: { streaming: anyStreaming, pushNotifications: false, stateTransitionHistory: false },
     defaultInputModes: ["text/plain", "application/json"],
-    defaultOutputModes: ["text/plain", "text/event-stream"],
+    defaultOutputModes: anyStreaming ? ["text/plain", "text/event-stream"] : ["text/plain"],
     securitySchemes: {
       bearer: { type: "http", scheme: "bearer", description: "A loopat API token belonging to this user." },
     },
     security: [{ bearer: [] }],
-    skills: [
-      {
-        id: "loopat_dev_turn",
-        name: "General development task",
-        description:
-          "Run one development task in a loopat sandbox: write/edit code, read the repo, run commands, research, and return the result. Multi-turn within a conversation (reuse contextId to continue).",
-        tags: ["coding", "agent", "dev", "sandbox"],
-        examples: ["Add a health-check endpoint to the repo and make the tests pass."],
-        inputModes: ["text/plain", "application/json"],
-        outputModes: ["text/plain", "text/event-stream"],
-      },
-    ],
+    skills,
   }
 }
 
