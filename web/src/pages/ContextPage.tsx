@@ -9,6 +9,7 @@
  *   - Save → auto-commit (server side)
  */
 import { NavLink, useParams, useNavigate, useSearchParams, useOutletContext } from "react-router-dom"
+import { Trans, useTranslation } from "react-i18next"
 import {
   vaultList,
   vaultListResult,
@@ -340,6 +341,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
 // behind origin you are (every 5s — a hint, never an auto-refresh) and offers a
 // manual Refresh (ff-pull). On open it pulls once to start from the latest.
 function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
+  const { t } = useTranslation()
   const [behind, setBehind] = useState(0)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
@@ -351,9 +353,9 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
     const r = await refreshNotes()
     setBusy(false)
     if (r.ok) { setBehind(0); onRefreshedRef.current() }
-    else if (r.diverged) setMsg("你有未保存的编辑，先保存再刷新")
-    else setMsg(r.error ?? "refresh failed")
-  }, [])
+    else if (r.diverged) setMsg(t("context.unsavedBeforeRefresh"))
+    else setMsg(r.error ?? t("common.refreshFailed"))
+  }, [t])
 
   // On open: pull once to start from the latest.
   useEffect(() => { void doRefresh() }, [doRefresh])
@@ -370,26 +372,26 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
     <div className="px-3 py-2 border-t border-gray-200 flex flex-col gap-1.5 text-[11px]">
       {behind > 0 ? (
         <div className="flex items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded px-2 py-1 text-amber-800">
-          <span>远端已更新 {behind} 个改动</span>
+          <span>{t("context.remoteUpdated", { count: behind })}</span>
           <button
             type="button"
             onClick={doRefresh}
             disabled={busy}
             className="px-2 py-0.5 rounded bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
           >
-            {busy ? "刷新中…" : "刷新"}
+            {busy ? t("common.refreshing") : t("common.refresh")}
           </button>
         </div>
       ) : (
         <div className="flex items-center justify-between gap-2 text-gray-400">
-          <span>已是最新</span>
+          <span>{t("common.upToDate")}</span>
           <button
             type="button"
             onClick={doRefresh}
             disabled={busy}
             className="text-gray-500 hover:text-gray-900 underline disabled:opacity-50"
           >
-            {busy ? "刷新中…" : "刷新"}
+            {busy ? t("common.refreshing") : t("common.refresh")}
           </button>
         </div>
       )}
@@ -399,6 +401,7 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
 }
 
 function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; initialFile?: string; initialEditing?: boolean }) {
+  const { t } = useTranslation()
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [flat, setFlat] = useState<VaultEntry[]>([])
   // knowledge/notes per-user clone failure (e.g. SSH key lacks repo read access)
@@ -688,18 +691,18 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
             />
             {tree.length === 0 && cloneError && (
               <div className="mx-3 my-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900">
-                <div className="font-semibold mb-1">知识库克隆失败 / clone failed</div>
+                <div className="font-semibold mb-1">{t("context.cloneFailedTitle")}</div>
                 <div className="text-amber-800 break-all mb-2 font-mono text-[11px]">{cloneError}</div>
                 <div className="text-amber-800 leading-relaxed">
-                  这个仓库用<b>你自己的 loopat SSH key</b> clone。通常是该 key 没注册到 Aone 账号、或账号对该仓库没有读权限。
-                  <br />修法：① 把 loopat 公钥注册为 <b>Aone Code 账号级 SSH key</b>（首次登录的 Personal repo 引导，或手动加到账号 SSH Keys）；
-                  ② 确认你的账号对该仓库有读权限（组成员 / reporter+）。配好后重进 loop 会自动重新 clone。
+                  <Trans i18nKey="context.cloneFailedHint" components={{ b: <b /> }} />
+                  <br />
+                  <Trans i18nKey="context.cloneFailedFix" components={{ b: <b /> }} />
                 </div>
               </div>
             )}
             {tree.length === 0 && !cloneError && (
               <div className="px-3 py-4 text-[12px] text-gray-400 italic">
-                empty · click + 创建第一个文件
+                {t("context.emptyCreateFirst")}
               </div>
             )}
           </>
@@ -754,7 +757,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
           />
         ) : (
           <div className="flex-1 flex items-center justify-center text-[13px] text-gray-400 italic">
-            选一个文件，或点 + 新建
+            {t("context.pickOrCreate")}
           </div>
         )}
       </main>

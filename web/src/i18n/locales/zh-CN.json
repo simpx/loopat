@@ -1,0 +1,107 @@
+{
+  "common": {
+    "close": "关闭",
+    "save": "保存",
+    "cancel": "取消",
+    "copy": "复制",
+    "copied": "已复制",
+    "refresh": "刷新",
+    "refreshing": "刷新中…",
+    "processing": "处理中…",
+    "checking": "检查中…",
+    "continue": "继续 →",
+    "get": "获取 →",
+    "loading": "加载中…",
+    "upToDate": "已是最新",
+    "refreshFailed": "刷新失败",
+    "fillAtLeastOne": "至少填一个",
+    "unsaved": "未保存",
+    "configure": "配置",
+    "collapse": "收起",
+    "syncing": "…"
+  },
+  "nav": {
+    "loop": "Loop",
+    "focus": "Focus",
+    "context": "Context",
+    "chat": "Chat"
+  },
+  "language": {
+    "label": "语言",
+    "en": "English",
+    "zh": "简体中文"
+  },
+  "setupPersonalRepo": {
+    "welcome": "👋 欢迎来到 loopat",
+    "intro": "在你开始之前，建议先配一个<b>个人仓库</b>——",
+    "dataModel": "loopat 一个反直觉的设计：服务器<b>不存你的数据</b>。你的 API key、ssh、token、笔记、memory 全部存在你自己的 GitHub 私有仓库里，由你自己持有解密密钥。这是 loopat 跟其他工具最大的不同。",
+    "steps": "配置 3 步，大约 2 分钟：创建一个空的私有仓库 → 把 loopat 的 deploy key 贴上去 → 把仓库 URL 填进来。配完后回到这个页面，AI 引导会自动接上。",
+    "configure": "去配置个人仓库 →",
+    "skip": "跳过（先用 workspace 的 key）",
+    "skipNote": "跳过后这个提示就不再出现。但 loopat 的核心安全模型依赖你的个人仓库 —— 想用自己的凭据、记自己的 memory 时，从右上角 Settings → Personal Repo 随时可以补上。"
+  },
+  "onboarding": {
+    "selectPersonalRepo": "选择个人仓库",
+    "loginWithGitHub": "用 GitHub 登录 →",
+    "step1CopyCode": "1. 记下/复制这个码:",
+    "step2Authorize": "2. 打开 GitHub 输码授权,完成后<b>回到本标签页</b>,会自动继续:",
+    "openGitHubAuth": "打开 GitHub 授权 →",
+    "waitingAuth": "⏳ 等待授权…授权后回到这里,会自动让你选个人仓库,别关页面。",
+    "recheckReady": "我已配置好,重新检查",
+    "rechecking": "检查中…"
+  },
+  "auth": {
+    "accountPending": "账号 {{id}} 已创建,等待管理员激活后即可登录。"
+  },
+  "kanban": {
+    "saveAndPush": "保存并推送到远端",
+    "remoteUpdates": "远端有更新，点 ↻ 拉取",
+    "remotePlus": "远端 +{{count}}",
+    "pullAndRefresh": "拉取远端最新并刷新",
+    "conflictAlert": "保存了本地，但和远端冲突 ({{files}})。本地保留——去 Notes 里 take remote 或手动解决。",
+    "pushFailed": "推送到远端失败：{{error}}"
+  },
+  "context": {
+    "unsavedBeforeRefresh": "你有未保存的编辑，先保存再刷新",
+    "remoteUpdated": "远端已更新 {{count}} 个改动",
+    "cloneFailedTitle": "知识库克隆失败 / clone failed",
+    "cloneFailedHint": "这个仓库用<b>你自己的 loopat SSH key</b> clone。通常是该 key 没注册到 Aone 账号、或账号对该仓库没有读权限。",
+    "cloneFailedFix": "修法：① 把 loopat 公钥注册为 <b>Aone Code 账号级 SSH key</b>（首次登录的 Personal repo 引导，或手动加到账号 SSH Keys）；② 确认你的账号对该仓库有读权限（组成员 / reporter+）。配好后重进 loop 会自动重新 clone。",
+    "emptyCreateFirst": "empty · click + 创建第一个文件",
+    "pickOrCreate": "选一个文件，或点 + 新建"
+  },
+  "editor": {
+    "noFileOpen": "没打开文件 · 在 ▤ workdir 里点一个",
+    "largeFilePartial": "{{loaded}} / {{total}} · 大文件,只载入头部(只读)",
+    "jumpToEnd": "跳到末尾",
+    "jumpToEndTitle": "跳到文件末尾(最后 256 KiB)"
+  },
+  "mcp": {
+    "setupIntro": "到",
+    "setupPage": "这个页面",
+    "setupPaste": "复制你的 MCP URL,粘贴到下面 —— 会自动解析出 {{envs}} 并存进你的 vault。",
+    "requiredKeys": "所需密钥",
+    "parsing": "解析中…",
+    "parseAndSave": "解析并保存"
+  },
+  "settings": {
+    "openaiCompatWarn": "URL 看起来是 OpenAI 兼容端点,loopat 只支持 Anthropic Messages API",
+    "anthropicOnlyTitle": "只支持 Anthropic 协议",
+    "anthropicOnlyDesc": "请求按 Messages API 发出(POST /v1/messages,带 x-api-key + anthropic-version 头)。OpenAI 兼容端点(如百炼 /compatible-mode/v1)连接测试和 runtime 都会失败。",
+    "providerRenamed": "已重命名 \"{{oldName}}\" → \"{{newName}}\"。Workspace API key 不能跨重命名转移，请在保存前重新填 \"{{newName}}\" 的 API Key。",
+    "refreshFromRemote": "从 knowledge 远程拉取最新 profiles",
+    "refreshFailed": "刷新失败",
+    "pulledLatest": "已拉取最新 (+{{count}})",
+    "upToDate": "已是最新"
+  },
+  "a2a": {
+    "skillsHint": "— 留空则用内置「开发任务」技能；clients 据 skill 判定能力/流式",
+    "noCustomSkills": "no custom skills（用默认开发技能）",
+    "tokenProfilesHint": "— 每个 token 可走不同 profile / vault；留空则用上面的默认",
+    "useDefaultProfile": "用默认 profile",
+    "profileCount": "{{count}} profile"
+  },
+  "composer": {
+    "sendNowBackground": "立即发送（后台暂停 agents）"
+  }
+}

@@ -11,6 +11,7 @@
  * indistinguishable from other vault envs (per design).
  */
 import { useCallback, useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { Check, AlertTriangle, RefreshCw, Link2, Unlink, X, RotateCw, ExternalLink, KeyRound } from "lucide-react"
 import {
   startMcpAuth,
@@ -164,6 +165,7 @@ function ServerRow({
   onForget?: () => void
   onParseSetup: (pastedUrl: string) => Promise<string | null>
 }) {
+  const { t } = useTranslation()
   const isHttp = server.type === "http" || server.type === "sse"
   // Connect is offered only when OAuth via DCR is feasible AND we know which
   // env to write. Servers without a Bearer template don't get a button.
@@ -275,17 +277,18 @@ function ServerRow({
     {setupOpen && hasSetup && (
       <div className="px-3 pb-2.5 pt-0.5 bg-gray-50/60">
         <div className="text-[11px] text-gray-500 mb-1.5">
-          到{" "}
+          {t("mcp.setupIntro")}{" "}
           <a
             href={server.setupResource}
             target="_blank"
             rel="noreferrer"
             className="text-blue-600 hover:text-blue-800 inline-flex items-center gap-0.5"
           >
-            这个页面 <ExternalLink size={9} />
+            {t("mcp.setupPage")} <ExternalLink size={9} />
           </a>{" "}
-          复制你的 MCP URL,粘贴到下面 —— 会自动解析出{" "}
-          {(server.requiredEnvs ?? []).join("、") || "所需密钥"} 并存进你的 vault。
+          {t("mcp.setupPaste", {
+            envs: (server.requiredEnvs ?? []).join("、") || t("mcp.requiredKeys"),
+          })}
         </div>
         <textarea
           value={paste}
@@ -302,13 +305,13 @@ function ServerRow({
             disabled={!paste.trim() || saving}
             className="text-[11px] px-2.5 h-6 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
           >
-            {saving ? "解析中…" : "解析并保存"}
+            {saving ? t("mcp.parsing") : t("mcp.parseAndSave")}
           </button>
           <button
             onClick={() => { setSetupOpen(false); setPaste(""); setSetupErr(null) }}
             className="text-[11px] text-gray-500 hover:text-gray-800"
           >
-            取消
+            {t("common.cancel")}
           </button>
         </div>
       </div>

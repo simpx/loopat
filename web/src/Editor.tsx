@@ -11,6 +11,7 @@
  * multi-MB.
  */
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { readFile, writeFile } from "./api"
 import { CodeEditor } from "./components/markdown/CodeEditor"
 import { WrapText } from "lucide-react"
@@ -30,6 +31,7 @@ function fmtBytes(n: number): string {
 }
 
 export function Editor({ loopId, path, onSelectionChange }: { loopId: string; path: string | null; onSelectionChange?: (sel: { from: number; to: number } | null) => void }) {
+  const { t } = useTranslation()
   const [original, setOriginal] = useState("")
   const [draft, setDraft] = useState("")
   const [loading, setLoading] = useState(false)
@@ -116,7 +118,7 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
   if (!path) {
     return (
       <div className="flex-1 min-h-0 flex items-center justify-center text-[13px] text-gray-500 px-8 text-center">
-        没打开文件 · 在 ▤ workdir 里点一个
+        {t("editor.noFileOpen")}
       </div>
     )
   }
@@ -150,7 +152,7 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
         {isPartial && (
           <>
             <span className="text-amber-600">
-              {fmtBytes(loadedBytes)} / {fmtBytes(fileSize)} · 大文件,只载入头部(只读)
+              {t("editor.largeFilePartial", { loaded: fmtBytes(loadedBytes), total: fmtBytes(fileSize) })}
             </span>
             <button
               onClick={loadMore}
@@ -164,9 +166,9 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
               onClick={jumpToEnd}
               disabled={loadingMore}
               className="text-blue-600 hover:underline disabled:text-gray-400"
-              title="跳到文件末尾(最后 256 KiB)"
+              title={t("editor.jumpToEndTitle")}
             >
-              跳到末尾
+              {t("editor.jumpToEnd")}
             </button>
           </>
         )}

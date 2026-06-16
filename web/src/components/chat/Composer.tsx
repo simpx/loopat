@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ComposerPrimitive,
   AuiIf,
@@ -83,6 +84,7 @@ function useIsMobile() {
 }
 
 export default function Composer({ pickedFile, editorSelection }: { pickedFile?: string | null; editorSelection?: { from: number; to: number } | null }) {
+  const { t } = useTranslation();
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const isMobile = useIsMobile();
   const hasInput = useAuiState(
@@ -617,7 +619,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
                       onClick={() => { handleSend(); backgroundTasks(); }}
                       className="h-8 w-8 rounded-lg bg-sky-500 hover:bg-sky-600 text-white"
                       aria-label="Send now (background agents)"
-                      title="立即发送（后台暂停 agents）"
+                      title={t("composer.sendNowBackground")}
                     >
                       <ZapIcon className="h-4 w-4" />
                     </Button>

@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from "react"
+import { useTranslation } from "react-i18next"
 import { useNavigate, useParams } from "react-router-dom"
 import { KanbanBoard, type KanbanBoardHandle } from "../components/kanban/KanbanBoard"
 import { CardDetailDialog } from "../components/kanban/CardDetailDialog"
@@ -8,6 +9,7 @@ type UndoState = { cid: string; card: KanbanCard; fromFile: string; toFile: stri
 const ARCHIVE_FILE = "archived.md"
 
 export function KanbanPage() {
+  const { t } = useTranslation()
   const { board = "default" } = useParams<{ board: string }>()
   const navigate = useNavigate()
   const [selected, setSelected] = useState<{ card: KanbanCard; filename: string } | null>(null)
@@ -45,10 +47,10 @@ export function KanbanPage() {
     const r = await saveNotes()
     setSyncing(false)
     if (!r.ok) {
-      if (r.conflict) alert(`保存了本地，但和远端冲突 (${(r.files ?? []).join(", ")})。本地保留——去 Notes 里 take remote 或手动解决。`)
-      else alert(`推送到远端失败：${r.error ?? "unknown"}`)
+      if (r.conflict) alert(t("kanban.conflictAlert", { files: (r.files ?? []).join(", ") }))
+      else alert(t("kanban.pushFailed", { error: r.error ?? "unknown" }))
     }
-  }, [])
+  }, [t])
 
   useEffect(() => {
     listBoards().then(setBoards)
@@ -144,17 +146,17 @@ export function KanbanPage() {
         <div className="flex-1" />
         <button onClick={doSave} disabled={syncing}
           className="shrink-0 text-[11px] px-2 py-0.5 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50 transition-colors"
-          title="保存并推送到远端">
-          {syncing ? "…" : "保存"}
+          title={t("kanban.saveAndPush")}>
+          {syncing ? t("common.syncing") : t("common.save")}
         </button>
         {behind > 0 && (
-          <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800" title="远端有更新，点 ↻ 拉取">
-            远端 +{behind}
+          <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800" title={t("kanban.remoteUpdates")}>
+            {t("kanban.remotePlus", { count: behind })}
           </span>
         )}
         <button onClick={doRefresh} disabled={syncing}
           className="shrink-0 text-[11px] px-2 py-0.5 rounded border border-gray-200 text-gray-500 hover:text-gray-700 transition-colors disabled:opacity-50"
-          title="拉取远端最新并刷新">
+          title={t("kanban.pullAndRefresh")}>
           ↻
         </button>
         <button onClick={() => setShowArchived((v) => !v)}

@@ -1,4 +1,5 @@
 import { useState, useEffect, useCallback } from "react"
+import { useTranslation } from "react-i18next"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
@@ -12,7 +13,6 @@ const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13
 // fail both the connection test and at runtime. Block client-side before
 // any fetch fires. (Enterprise constraint: loopat-inner only ships Anthropic.)
 const OPENAI_COMPAT_URL_RE = /\/compatible-mode\/v\d+/
-const OPENAI_COMPAT_WARN = "URL 看起来是 OpenAI 兼容端点，loopat 只支持 Anthropic Messages API"
 import {
   listAdminUsers,
   activateAdminUser,
@@ -285,6 +285,7 @@ type WorkspaceDraft = {
 }
 
 export function WorkspacePanel() {
+  const { t } = useTranslation()
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -436,7 +437,7 @@ export function WorkspacePanel() {
       return { ...d, default: newDefault, providers: { ...rest, [newName]: renamed } }
     })
     if (warnReEnterKey) {
-      setErr(`已重命名 "${oldName}" → "${newName}"。Workspace API key 不能跨重命名转移，请在保存前重新填 "${newName}" 的 API Key。`)
+      setErr(t("settings.providerRenamed", { oldName, newName }))
     }
     setEditingProvName(null)
   }
@@ -461,7 +462,7 @@ export function WorkspacePanel() {
     // Client-side guard: refuse to save OpenAI-compat URLs. (Enterprise: Anthropic-only.)
     for (const [name, p] of Object.entries(draft.providers)) {
       if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
-        setErr(`${name}: ${OPENAI_COMPAT_WARN}`)
+        setErr(`${name}: ${t("settings.openaiCompatWarn")}`)
         return
       }
     }
@@ -512,9 +513,9 @@ export function WorkspacePanel() {
       <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2">
         <AlertCircle size={16} className="text-amber-700 mt-0.5 shrink-0" />
         <div className="text-[13px] text-amber-900 flex-1">
-          <div className="font-medium">只支持 Anthropic 协议</div>
+          <div className="font-medium">{t("settings.anthropicOnlyTitle")}</div>
           <div className="text-[12px] text-amber-800/90 mt-0.5">
-            请求按 Messages API 发出（POST <code className="font-mono">/v1/messages</code>，带 <code className="font-mono">x-api-key</code> + <code className="font-mono">anthropic-version</code> 头）。OpenAI 兼容端点（如百炼 <code className="font-mono">/compatible-mode/v1</code>）连接测试和 runtime 都会失败。
+            {t("settings.anthropicOnlyDesc")}
           </div>
         </div>
       </div>
@@ -581,7 +582,7 @@ export function WorkspacePanel() {
                   {OPENAI_COMPAT_URL_RE.test(p.baseUrl) && (
                     <div className="mt-1 text-[11px] text-amber-700 flex items-start gap-1">
                       <AlertCircle size={11} className="mt-0.5 shrink-0" />
-                      <span>{OPENAI_COMPAT_WARN}</span>
+                      <span>{t("settings.openaiCompatWarn")}</span>
                     </div>
                   )}
                 </Labeled>
@@ -708,7 +709,7 @@ export function WorkspacePanel() {
                           const tk = `${name}::${m.id}`
                           if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: OPENAI_COMPAT_WARN }))
+                            setTestError((prev) => ({ ...prev, [tk]: t("settings.openaiCompatWarn") }))
                             setTimeout(() => {
                               setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
                               setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })

@@ -3,17 +3,31 @@
  * Shows user info, personal repo status, quick links, and logout.
  */
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { useNavigate } from "react-router-dom"
-import { User, Settings, Kanban, BarChart3, Key, Moon, Sun, Info, Shield, LogOut, Server } from "lucide-react"
+import { User, Settings, Kanban, BarChart3, Key, Moon, Sun, Info, Shield, LogOut, Server, Languages } from "lucide-react"
 import { useWorkspace } from "../ctx"
 import { getPersonalStatus, type PersonalStatus } from "../api"
 import { useTheme } from "../theme"
+import { getStoredLocale, setStoredLocale, type Locale, SUPPORTED_LOCALES } from "../i18n"
 
 export function MePage() {
+  const { t, i18n } = useTranslation()
   const ws = useWorkspace()
   const navigate = useNavigate()
   const { theme, toggle: toggleTheme } = useTheme()
   const [personal, setPersonal] = useState<PersonalStatus | null>(null)
+  const [locale, setLocale] = useState<Locale>(getStoredLocale)
+
+  const toggleLocale = () => {
+    const idx = SUPPORTED_LOCALES.indexOf(locale)
+    const next = SUPPORTED_LOCALES[(idx + 1) % SUPPORTED_LOCALES.length]!
+    setLocale(next)
+    setStoredLocale(next)
+    void i18n.changeLanguage(next)
+  }
+
+  const localeLabel = locale === "zh-CN" ? t("language.zh") : t("language.en")
 
   const user = ws.currentUser
   const isAdmin = user?.role === "admin"
@@ -96,6 +110,11 @@ export function MePage() {
             icon={theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
             label={`Theme: ${theme === "dark" ? "Dark" : "Light"}`}
             onClick={toggleTheme}
+          />
+          <MeRow
+            icon={<Languages size={16} />}
+            label={`${t("language.label")}: ${localeLabel}`}
+            onClick={toggleLocale}
           />
           <MeRow icon={<Info size={16} />} label="About" onClick={() => window.dispatchEvent(new CustomEvent("loopat:open-about"))} />
         </div>

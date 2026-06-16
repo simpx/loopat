@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { useWorkspace } from "@/ctx"
 import { getTiers, refreshTiers, saveTierSettings, createProfile, deleteProfile, type TierInfo, type TiersResponse } from "@/api"
@@ -59,6 +60,7 @@ function managedBadge(managedBy: string) {
 // ── main panel ──
 
 export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boolean }) {
+  const { t } = useTranslation()
   const ws = useWorkspace()
   const isAdmin = ws.currentUser?.role === "admin"
 
@@ -95,13 +97,13 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
     await refresh()
     setSyncing(false)
     setSyncNote(
-      !r ? "刷新失败"
-        : r.updated ? `已拉取最新 (+${r.behind})`
+      !r ? t("settings.refreshFailed")
+        : r.updated ? t("settings.pulledLatest", { count: r.behind })
         : r.note ? r.note
-        : "已是最新",
+        : t("settings.upToDate"),
     )
     setTimeout(() => setSyncNote(null), 3000)
-  }, [refresh])
+  }, [refresh, t])
 
   useEffect(() => { refresh() }, [refresh])
 
@@ -148,7 +150,7 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
           </div>
           <div className="flex-1" />
           {syncNote && <span className="text-[11px] text-gray-400">{syncNote}</span>}
-          <button onClick={refreshFromRemote} disabled={loading || syncing} title="从 knowledge 远程拉取最新 profiles" className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-700 transition-colors">
+          <button onClick={refreshFromRemote} disabled={loading || syncing} title={t("settings.refreshFromRemote")} className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-700 transition-colors">
             <RefreshCw size={13} className={(loading || syncing) ? "animate-spin" : ""} />
           </button>
         </div>

@@ -4,6 +4,7 @@
  * that A2A-created loops use, and (re)generate the service key.
  */
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView, type A2ASkill } from "../../api"
 
 function CopyRow({ label, value }: { label: string; value: string }) {
@@ -23,6 +24,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 }
 
 export function A2ASection() {
+  const { t } = useTranslation()
   const [a2a, setA2A] = useState<A2ASettings | null>(null)
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
@@ -121,12 +123,12 @@ export function A2ASection() {
         {/* Skills editor */}
         <div className="flex items-center justify-between pt-1">
           <span className="text-[11px] text-gray-500">
-            Skills <span className="text-gray-400">— 留空则用内置「开发任务」技能；clients 据 skill 判定能力/流式</span>
+            Skills <span className="text-gray-400">{t("a2a.skillsHint")}</span>
           </span>
           <button onClick={addSkill} className="text-[11px] px-2 h-6 rounded border border-gray-300 text-gray-700 hover:bg-gray-50">+ skill</button>
         </div>
         {skills.length === 0 ? (
-          <div className="text-[11px] text-gray-400 italic">no custom skills（用默认开发技能）</div>
+          <div className="text-[11px] text-gray-400 italic">{t("a2a.noCustomSkills")}</div>
         ) : (
           <div className="space-y-1.5">
             {skills.map((sk, i) => (
@@ -267,6 +269,7 @@ function TokenManager({
   availableVaults: string[]
   onChanged: () => void
 }) {
+  const { t } = useTranslation()
   const [newLabel, setNewLabel] = useState("")
   const [busy, setBusy] = useState(false)
   const [revealed, setRevealed] = useState<{ label: string; token: string } | null>(null)
@@ -283,7 +286,7 @@ function TokenManager({
     <div className="border-t border-gray-100 pt-3 space-y-2">
       <div className="text-[11px] font-medium text-gray-600">
         Per-token profiles
-        <span className="ml-1 font-normal text-gray-400">— 每个 token 可走不同 profile / vault；留空则用上面的默认</span>
+        <span className="ml-1 font-normal text-gray-400">{t("a2a.tokenProfilesHint")}</span>
       </div>
 
       <div className="flex gap-2">
@@ -330,6 +333,7 @@ function TokenRow({
   availableVaults: string[]
   onChanged: () => void
 }) {
+  const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [profiles, setProfiles] = useState<string[]>(token.profiles ?? [])
   const [vault, setVault] = useState(token.vault ?? "")
@@ -359,8 +363,8 @@ function TokenRow({
           <span className="text-[10px] text-gray-400 truncate">{summary}</span>
         </span>
         <span className="flex items-center gap-2 shrink-0">
-          {dirty && <span className="text-[10px] text-amber-600">未保存</span>}
-          <span className="text-[10px] text-gray-400">{open ? "收起" : "配置"}</span>
+          {dirty && <span className="text-[10px] text-amber-600">{t("common.unsaved")}</span>}
+          <span className="text-[10px] text-gray-400">{open ? t("common.collapse") : t("common.configure")}</span>
         </span>
       </button>
 
@@ -386,7 +390,7 @@ function TokenRow({
                 <option value="">(default)</option>
                 {availableVaults.map((v) => <option key={v} value={v}>{v}</option>)}
               </select>
-              <span className="text-[10px] text-gray-400">{profiles.length === 0 ? "用默认 profile" : `${profiles.length} profile`}</span>
+              <span className="text-[10px] text-gray-400">{profiles.length === 0 ? t("a2a.useDefaultProfile") : t("a2a.profileCount", { count: profiles.length })}</span>
             </div>
             <div className="flex items-center gap-2">
               {dirty && <button onClick={save} disabled={busy} className="text-[11px] px-2 h-6 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{busy ? "..." : "save"}</button>}

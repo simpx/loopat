@@ -5,6 +5,7 @@
  * LOOPAT_HOME, server-side).
  */
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { MessageCircle, RefreshCw, X, Sun, Moon, ArrowLeft, EyeOff, Eye } from "lucide-react"
 import { BrowserRouter, Routes, Route, Navigate, NavLink, Outlet, useNavigate, useMatch, useLocation } from "react-router-dom"
 import { TooltipProvider } from "@/components/ui/tooltip"
@@ -37,11 +38,11 @@ import { ThemeProvider, useTheme } from "./theme"
 import { useIsMobile } from "./lib/useIsMobile"
 
 const TABS = [
-  { id: "loop", label: "Loop", icon: "⑂" },
+  { id: "loop", labelKey: "nav.loop", icon: "⑂" },
 
-  { id: "kanban", label: "Focus", icon: "◎" },
-  { id: "context", label: "Context", icon: "⌘" },
-  { id: "chat", label: "Chat", icon: <MessageCircle size={14} /> },
+  { id: "kanban", labelKey: "nav.focus", icon: "◎" },
+  { id: "context", labelKey: "nav.context", icon: "⌘" },
+  { id: "chat", labelKey: "nav.chat", icon: <MessageCircle size={14} /> },
 ] as const
 
 function Layout() {
@@ -54,6 +55,7 @@ function Layout() {
 }
 
 function Shell({ ws }: { ws: WorkspaceState }) {
+  const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
   const isMobile = useIsMobile()
@@ -238,18 +240,18 @@ function Shell({ ws }: { ws: WorkspaceState }) {
           </div>
         )}
         <nav className="hidden md:flex items-center gap-0.5 md:gap-1">
-          {TABS.map((t) => (
+          {TABS.map((tab) => (
             <NavLink
-              key={t.id}
-              to={`/${t.id}`}
+              key={tab.id}
+              to={`/${tab.id}`}
               className={({ isActive }) =>
                 isActive
                   ? "px-2 md:px-3 h-8 rounded text-sm bg-gray-900 text-white flex items-center gap-1.5"
                   : "px-2 md:px-3 h-8 rounded text-sm text-gray-600 hover:bg-gray-100 flex items-center gap-1.5"
               }
             >
-              <span className="opacity-70">{t.icon}</span>
-              <span className="hidden md:inline">{t.label}</span>
+              <span className="opacity-70">{tab.icon}</span>
+              <span className="hidden md:inline">{t(tab.labelKey)}</span>
             </NavLink>
           ))}
         </nav>
@@ -414,7 +416,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
               } catch {}
               setShowUpdateBanner(false)
             }}
-            aria-label="关闭"
+            aria-label={t("common.close")}
           >
             <X className="w-4 h-4" />
           </button>

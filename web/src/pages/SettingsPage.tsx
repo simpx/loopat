@@ -11,6 +11,7 @@
  * can complete setup in place.
  */
 import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useTranslation } from "react-i18next"
 import { useNavigate, useParams } from "react-router-dom"
 import {
   getPersonalStatus,
@@ -57,7 +58,6 @@ const inputClassSm = "w-full px-2 py-1 border border-gray-300 rounded text-[11px
 // fail both the connection test and at runtime. Block client-side before
 // any fetch fires. (Enterprise: Anthropic-only enforcement.)
 const OPENAI_COMPAT_URL_RE = /\/compatible-mode\/v\d+/
-const OPENAI_COMPAT_WARN = "URL 看起来是 OpenAI 兼容端点,loopat 只支持 Anthropic Messages API"
 
 /** Mirror of server `providerEnvVarName` — keep the two in sync.
  *  "Anthropic" → "ANTHROPIC_API_KEY"; "DeepSeek" → "DEEPSEEK_API_KEY". */
@@ -384,6 +384,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   onChanged: () => void
   disabled?: boolean
 }) {
+  const { t } = useTranslation()
   const [draft, setDraft] = useState<ProvidersDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -568,7 +569,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
     for (const n of providerOrder) {
       const p = draft.providers[n]
       if (p && OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
-        setErr(`${n}: ${OPENAI_COMPAT_WARN}`)
+        setErr(`${n}: ${t("settings.openaiCompatWarn")}`)
         return
       }
     }
@@ -648,9 +649,9 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2">
         <AlertCircle size={16} className="text-amber-700 mt-0.5 shrink-0" />
         <div className="text-[13px] text-amber-900 flex-1">
-          <div className="font-medium">只支持 Anthropic 协议</div>
+          <div className="font-medium">{t("settings.anthropicOnlyTitle")}</div>
           <div className="text-[12px] text-amber-800/90 mt-0.5">
-            请求按 Messages API 发出(POST <code className="font-mono">/v1/messages</code>,带 <code className="font-mono">x-api-key</code> + <code className="font-mono">anthropic-version</code> 头)。OpenAI 兼容端点(如百炼 <code className="font-mono">/compatible-mode/v1</code>)连接测试和 runtime 都会失败。
+            {t("settings.anthropicOnlyDesc")}
           </div>
         </div>
       </div>
@@ -723,7 +724,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                   {OPENAI_COMPAT_URL_RE.test(p.baseUrl) && (
                     <div className="mt-1 text-[11px] text-amber-700 flex items-start gap-1">
                       <AlertCircle size={11} className="mt-0.5 shrink-0" />
-                      <span>{OPENAI_COMPAT_WARN}</span>
+                      <span>{t("settings.openaiCompatWarn")}</span>
                     </div>
                   )}
                 </Labeled>
@@ -865,7 +866,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                           const tk = `${name}::${m.id}`
                           if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: OPENAI_COMPAT_WARN }))
+                            setTestError((prev) => ({ ...prev, [tk]: t("settings.openaiCompatWarn") }))
                             setTimeout(() => {
                               setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
                               setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })

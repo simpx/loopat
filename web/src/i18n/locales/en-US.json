@@ -1,0 +1,107 @@
+{
+  "common": {
+    "close": "Close",
+    "save": "Save",
+    "cancel": "Cancel",
+    "copy": "Copy",
+    "copied": "Copied",
+    "refresh": "Refresh",
+    "refreshing": "Refreshing…",
+    "processing": "Processing…",
+    "checking": "Checking…",
+    "continue": "Continue →",
+    "get": "Get →",
+    "loading": "Loading…",
+    "upToDate": "Up to date",
+    "refreshFailed": "Refresh failed",
+    "fillAtLeastOne": "Fill at least one",
+    "unsaved": "Unsaved",
+    "configure": "Configure",
+    "collapse": "Collapse",
+    "syncing": "…"
+  },
+  "nav": {
+    "loop": "Loop",
+    "focus": "Focus",
+    "context": "Context",
+    "chat": "Chat"
+  },
+  "language": {
+    "label": "Language",
+    "en": "English",
+    "zh": "简体中文"
+  },
+  "setupPersonalRepo": {
+    "welcome": "👋 Welcome to loopat",
+    "intro": "Before you start, we recommend setting up a <b>personal repo</b> —",
+    "dataModel": "loopat has a counterintuitive design: the server <b>does not store your data</b>. Your API keys, SSH keys, tokens, notes, and memory all live in your own private GitHub repo, encrypted with keys you hold. This is what makes loopat different from other tools.",
+    "steps": "3 steps, about 2 minutes: create an empty private repo → paste loopat's deploy key → enter the repo URL. When done, come back to this page and AI onboarding will continue automatically.",
+    "configure": "Configure personal repo →",
+    "skip": "Skip (use workspace keys for now)",
+    "skipNote": "After skipping, this prompt won't appear again. But loopat's security model relies on your personal repo — when you want your own credentials and memory, go to Settings → Personal Repo anytime."
+  },
+  "onboarding": {
+    "selectPersonalRepo": "Select personal repo",
+    "loginWithGitHub": "Sign in with GitHub →",
+    "step1CopyCode": "1. Note or copy this code:",
+    "step2Authorize": "2. Open GitHub, enter the code to authorize, then <b>return to this tab</b> — it will continue automatically:",
+    "openGitHubAuth": "Open GitHub authorization →",
+    "waitingAuth": "⏳ Waiting for authorization… After authorizing, return here to select your personal repo. Don't close this page.",
+    "recheckReady": "I've configured it, re-check",
+    "rechecking": "Checking…"
+  },
+  "auth": {
+    "accountPending": "Account {{id}} created. You can log in once an admin activates it."
+  },
+  "kanban": {
+    "saveAndPush": "Save and push to remote",
+    "remoteUpdates": "Remote has {{count}} updates — click ↻ to pull",
+    "remotePlus": "Remote +{{count}}",
+    "pullAndRefresh": "Pull latest from remote and refresh",
+    "conflictAlert": "Saved locally, but conflict with remote ({{files}}). Local copy kept — go to Notes to take remote or resolve manually.",
+    "pushFailed": "Push to remote failed: {{error}}"
+  },
+  "context": {
+    "unsavedBeforeRefresh": "You have unsaved edits — save before refreshing",
+    "remoteUpdated": "Remote updated {{count}} changes",
+    "cloneFailedTitle": "Knowledge repo clone failed",
+    "cloneFailedHint": "This repo is cloned with <b>your own loopat SSH key</b>. Usually the key isn't registered to your Aone account, or your account lacks read access.",
+    "cloneFailedFix": "Fix: ① Register the loopat public key as an <b>Aone Code account-level SSH key</b> (Personal repo onboarding on first login, or add manually to Account SSH Keys); ② Confirm your account has read access (group member / reporter+). Re-enter the loop after fixing and it will re-clone automatically.",
+    "emptyCreateFirst": "empty · click + to create the first file",
+    "pickOrCreate": "Pick a file, or click + to create one"
+  },
+  "editor": {
+    "noFileOpen": "No file open · click one in ▤ workdir",
+    "largeFilePartial": "{{loaded}} / {{total}} · large file, head loaded only (read-only)",
+    "jumpToEnd": "Jump to end",
+    "jumpToEndTitle": "Jump to end of file (last 256 KiB)"
+  },
+  "mcp": {
+    "setupIntro": "Go to",
+    "setupPage": "this page",
+    "setupPaste": "Copy your MCP URL and paste below — it will parse {{envs}} and save to your vault.",
+    "requiredKeys": "required keys",
+    "parsing": "Parsing…",
+    "parseAndSave": "Parse and save"
+  },
+  "settings": {
+    "openaiCompatWarn": "URL looks like an OpenAI-compatible endpoint; loopat only supports the Anthropic Messages API",
+    "anthropicOnlyTitle": "Anthropic protocol only",
+    "anthropicOnlyDesc": "Requests use the Messages API (POST /v1/messages with x-api-key + anthropic-version headers). OpenAI-compatible endpoints (e.g. DashScope /compatible-mode/v1) fail both connection tests and at runtime.",
+    "providerRenamed": "Renamed \"{{oldName}}\" → \"{{newName}}\". Workspace API keys cannot transfer across renames — re-enter the API Key for \"{{newName}}\" before saving.",
+    "refreshFromRemote": "Pull latest profiles from knowledge remote",
+    "refreshFailed": "Refresh failed",
+    "pulledLatest": "Pulled latest (+{{count}})",
+    "upToDate": "Up to date"
+  },
+  "a2a": {
+    "skillsHint": "— leave empty to use built-in \"dev task\" skill; clients infer capabilities/streaming from skills",
+    "noCustomSkills": "no custom skills (using default dev skill)",
+    "tokenProfilesHint": "— each token can use a different profile / vault; leave empty for defaults above",
+    "useDefaultProfile": "use default profile",
+    "profileCount": "{{count}} profile"
+  },
+  "composer": {
+    "sendNowBackground": "Send now (pause background agents)"
+  }
+}

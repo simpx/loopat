@@ -1,4 +1,5 @@
 import { useState, useEffect, type FormEvent } from "react"
+import { useTranslation } from "react-i18next"
 import { useWorkspace } from "../ctx"
 import { getExternalAuthStatus, type ExternalAuthStatus } from "../api"
 
@@ -12,6 +13,7 @@ type Mode = "login" | "register"
  * the repo-picker UI in two places.
  */
 export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
+  const { t } = useTranslation()
   const ws = useWorkspace()
   const [mode, setMode] = useState<Mode>("login")
   const [username, setUsername] = useState("")
@@ -49,7 +51,7 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
       // Pending account: no session was issued — show a notice and bounce
       // back to the login tab. They can't proceed until an admin activates.
       if (r.user && r.user.status === "pending") {
-        setPendingNotice(`账号 ${r.user.id} 已创建,等待管理员激活后即可登录。`)
+        setPendingNotice(t("auth.accountPending", { id: r.user.id }))
         setMode("login")
         setPassword("")
         return

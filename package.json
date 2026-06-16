@@ -48,7 +48,9 @@
     "dogfood:first-run": "playwright test --config dogfood/first-run/playwright.config.ts",
     "dogfood:sync": "playwright test --config dogfood/sync/playwright.config.ts",
     "dogfood:subagent": "playwright test --config dogfood/subagent-model/playwright.config.ts",
-    "dogfood:journeys": "playwright test --config dogfood/journeys.config.ts"
+    "dogfood:journeys": "playwright test --config dogfood/journeys.config.ts",
+    "i18n:scan": "node scripts/i18n-scan.mjs",
+    "i18n:check": "node scripts/i18n-scan.mjs --check"
   },
   "dependencies": {
     "@anthropic-ai/claude-agent-sdk": "^0.3.150",
