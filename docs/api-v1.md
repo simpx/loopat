@@ -181,7 +181,14 @@ DELETE /api/v1/loops/{id}
 
 设置 `archived = true`，杀沙箱，释放磁盘。返回 `204`。
 
-反 archive 和硬删走 web —— **不**在 API 内。
+### Restore loop
+
+```
+POST /api/v1/loops/{id}/restore
+```
+
+恢复已归档的 loop。Session 和沙箱在下一条消息时按需重建。返回 `200` + Loop meta。
+Loop 未归档时返回 `400 not_archived`。
 
 ### 发送消息（并流式接收 turn）
 
@@ -277,6 +284,102 @@ POST /api/v1/loops/{id}/interrupt
 
 取消当前 turn，返回 `202`。所有打开的 SSE 流收到 `event: interrupted` 并关闭。
 
+### 工具调用详情
+
+```
+GET /api/v1/loops/{id}/tools/{toolUseId}
+```
+
+返回指定 `tool_use_id` 的完整 input/output。SSE `tool_call` / `tool_result` 事件只携带截断版（2 KB UTF-8），前端点击展开时用此接口加载完整数据（单项上限 64 KB）。
+
+响应：
+```jsonc
+{
+  "tool_use_id": "toolu_01ABC...",
+  "tool": "Bash",
+  "input": { "command": "ls -la /very/long/path" },
+  "output": "total 48\ndrwxr-xr-x ...",
+  "ok": true,
+  "truncated": false
+}
+```
+
+找不到对应 `tool_use_id` → `404 tool_not_found`。
+
+### Profiles 列表
+
+```
+GET /api/v1/profiles
+```
+
+返回当前用户可用的 profile 列表（来自个人知识库 `profiles/` 目录）。用于 binding 创建页面的下拉选择。
+
+响应：
+```jsonc
+{
+  "profiles": [
+    { "name": "default", "description": "General-purpose coding" },
+    { "name": "review-only" }
+  ]
+}
+```
+
+### Workdir 文件列表
+
+```
+GET /api/v1/loops/{id}/workdir
+```
+
+递归列出 loop 沙箱内的文件。跳过隐藏文件（`.` 开头），最大深度 5 层，最多 500 条。
+
+响应：
+```jsonc
+{
+  "files": [
+    { "path": "src/main.ts", "type": "file", "size": 1234, "mtime": "2026-06-16T..." },
+    { "path": "src", "type": "directory", "size": 0, "mtime": "..." }
+  ],
+  "truncated": false
+}
+```
+
+### Workdir 读取文件
+
+```
+GET /api/v1/loops/{id}/workdir/{path}
+```
+
+读取沙箱内文件。自动检测 text（返回 `encoding: "utf8"`）或 binary（返回 `encoding: "base64"`）。上限 256 KB。
+
+符号链接、路径穿越 → `403 path_escape`。
+
+### Workdir 上传文件
+
+```
+POST /api/v1/loops/{id}/workdir/upload
+Content-Type: multipart/form-data
+
+file=<binary>        # 必填，≤ 10 MB
+path=<subdirectory>  # 可选，目标子目录
+```
+
+响应：`201` `{ "ok": true, "path": "docs/report.pdf", "size": 12345 }`
+
+归档 loop → `400 loop_archived`。
+
+### Workdir 写入文本文件
+
+```
+PUT /api/v1/loops/{id}/workdir/{path}
+Content-Type: application/json
+
+{ "content": "file content here" }
+```
+
+创建或覆盖文本文件（content ≤ 10 MB UTF-8 字节）。自动创建父目录。
+
+符号链接目标 → `403 symlink_blocked`。路径穿越 → `403 path_escape`。
+
 ## SSE 事件参考
 
 每个事件是 `event: <name>\ndata: <json>\n\n`，所有 payload 是 JSON object。`POST /messages` 和 `GET /events` 共用同一套词表。
@@ -288,8 +391,8 @@ POST /api/v1/loops/{id}/interrupt
 | `snapshot` | 仅 `GET /events` 接入且 turn 已在跑 | `{ "turn_id", "assistant_text_so_far", "pending_choice_id" }` | 否 |
 | `assistant_delta` | 可见文本增量 | `{ "text": "..." }` | 否 |
 | `thinking_delta` | extended-thinking 增量（观察）| `{ "text": "..." }` | 否 |
-| `tool_call` | agent 调工具（**只读观察**，不需要回应）| `{ "tool_use_id", "tool", "input_summary"? }` | 否 |
-| `tool_result` | 工具调完 | `{ "tool_use_id", "ok": true }` | 否 |
+| `tool_call` | agent 调工具（**只读观察**，不需要回应）| `{ "tool_use_id", "tool", "input_summary"?, "input"?, "truncated" }` | 否 |
+| `tool_result` | 工具调完 | `{ "tool_use_id", "ok": true, "output"?, "truncated" }` | 否 |
 | `requires_choice` | agent 被卡住，等决定 | `{ "choice_id", "kind", "payload" }` | 否 |
 | `choice_resolved` | choice 被应答（通过 API 或 web）| `{ "choice_id", "source": "api"\|"web" }` | 否 |
 | `done` | turn 正常完成 | `{ "turn_id" }` | **是** |
@@ -449,9 +552,16 @@ POST /api/v1/loops/{id}/interrupt
 | `GET  /api/v1/loops/{id}/messages` | ✅ | `api-v1.ts` | ⚠️ 待补 | — | 断流后离线读历史；hot 走 in-memory session，cold 走磁盘文件 |
 | `POST /api/v1/loops/{id}/choices/{id}` | ✅ | `api-v1.ts` | ✅ | answerPermission, sendAnswers | |
 | `POST /api/v1/loops/{id}/interrupt` | ✅ | `api-v1.ts` | ✅ | onCancel | |
+| `POST /api/v1/loops/{id}/restore` | ✅ | `api-v1.ts` | ✅ | — | 恢复已归档 loop |
+| `GET  /api/v1/loops/{id}/tools/{toolUseId}` | ✅ | `api-v1.ts` | ✅ | — | 工具调用完整 input/output，64KB 上限 |
+| `GET  /api/v1/profiles` | ✅ | `api-v1.ts` | ✅ | — | 用户可用 profile 列表 |
+| `GET  /api/v1/loops/{id}/workdir` | ✅ | `api-v1.ts` | ✅ | — | 文件列表（深度 5，500 条） |
+| `GET  /api/v1/loops/{id}/workdir/{path}` | ✅ | `api-v1.ts` | ✅ | — | 读文件（256KB，symlink 防护） |
+| `POST /api/v1/loops/{id}/workdir/upload` | ✅ | `api-v1.ts` | ✅ | — | multipart 上传（10MB） |
+| `PUT  /api/v1/loops/{id}/workdir/{path}` | ✅ | `api-v1.ts` | ✅ | — | 写文本文件（10MB） |
 | `POST/GET/DELETE /api/v1/me/tokens` | ✅ | `api-v1.ts` + `api-tokens.ts` | ✅ | SettingsPage | cookie-only 已强制 |
 
-测试覆盖：`server/test/api-v1.test.ts` 31 个，`e2e/loop.spec.ts` 含 2 个 v1 端到端（create + send/receive）。
+测试覆盖：`server/test/api-v1.test.ts` ~55 个（含 symlink 父目录逃逸），`e2e/loop.spec.ts` 含 2 个 v1 端到端（create + send/receive）。
 
 ## Web Hybrid 传输（当前 useLoopRuntime）
 

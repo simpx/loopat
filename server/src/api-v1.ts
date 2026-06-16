@@ -32,6 +32,21 @@ import {
   MAX_IMAGES_PER_MESSAGE,
   BASE64_RE,
 } from "./session"
+import { listProfiles } from "./profiles"
+import { extractProfileDescription } from "./tiers"
+import { personalKnowledgeProfileClaudeMdPath, loopWorkdir } from "./paths"
+import { existsSync } from "node:fs"
+import { readFile, readdir, stat, lstat, realpath, mkdir, writeFile } from "node:fs/promises"
+import { join, relative, resolve, normalize, dirname } from "node:path"
+
+// ── Tool detail size limits ──────────────────────────────────────────────
+
+const TOOL_SSE_TRUNCATE_BYTES = 2048       // SSE event: truncate input/output to 2 KB
+const TOOL_QUERY_MAX_BYTES = 64 * 1024     // GET /tools/:id: max 64 KB per field
+const WORKDIR_MAX_DEPTH = 5
+const WORKDIR_MAX_ENTRIES = 500
+const WORKDIR_READ_MAX_BYTES = 256 * 1024   // 256 KB
+const WORKDIR_WRITE_MAX_BYTES = 10 * 1024 * 1024  // 10 MB
 
 // ── ID prefixing ─────────────────────────────────────────────────────────
 
@@ -189,12 +204,15 @@ function mapSdkMessageToV1(msg: any, runtime: LoopRuntime): V1Event[] {
   if (type === "assistant" && Array.isArray(msg.message?.content)) {
     for (const block of msg.message.content) {
       if (block?.type === "tool_use" && typeof block.id === "string") {
+        const trunc = truncateForSse(block.input, TOOL_SSE_TRUNCATE_BYTES)
         out.push({
           event: "tool_call",
           data: {
             tool_use_id: block.id,
             tool: block.name ?? "unknown",
             input_summary: summarizeToolInput(block.input),
+            input: trunc.value,
+            truncated: trunc.truncated,
           },
         })
       }
@@ -204,9 +222,16 @@ function mapSdkMessageToV1(msg: any, runtime: LoopRuntime): V1Event[] {
   if (type === "user" && Array.isArray(msg.message?.content)) {
     for (const block of msg.message.content) {
       if (block?.type === "tool_result" && typeof block.tool_use_id === "string") {
+        const output = extractToolResultContent(block)
+        const trunc = truncateForSse(output, TOOL_SSE_TRUNCATE_BYTES)
         out.push({
           event: "tool_result",
-          data: { tool_use_id: block.tool_use_id, ok: !block.is_error },
+          data: {
+            tool_use_id: block.tool_use_id,
+            ok: !block.is_error,
+            output: trunc.value,
+            truncated: trunc.truncated,
+          },
         })
       }
     }
@@ -286,6 +311,94 @@ function summarizeToolInput(input: unknown): string | undefined {
   } catch {
     return undefined
   }
+}
+
+/** Stringify + truncate a value to `maxBytes` (UTF-8 byte length). Returns { value, truncated }. */
+function truncateForSse(val: unknown, maxBytes: number): { value: unknown; truncated: boolean } {
+  if (val === undefined || val === null) return { value: val, truncated: false }
+  let str: string
+  try {
+    str = typeof val === "string" ? val : JSON.stringify(val)
+  } catch {
+    return { value: "[unserializable]", truncated: false }
+  }
+  const byteLen = Buffer.byteLength(str, "utf8")
+  if (byteLen <= maxBytes) {
+    return { value: val, truncated: false }
+  }
+  // Truncate by UTF-8 bytes, not JS chars — slice the buffer then decode.
+  const buf = Buffer.from(str, "utf8")
+  const truncated = buf.subarray(0, maxBytes).toString("utf8") + "…"
+  return { value: truncated, truncated: true }
+}
+
+/** Extract tool_result output — returns the raw content field for full fidelity.
+ *  Can be a string, array of content blocks, or undefined. */
+function extractToolResultContent(block: any): unknown {
+  if (!block || block.type !== "tool_result") return undefined
+  return block.content  // preserve raw: string | content_block[] | undefined
+}
+
+// ── Workdir path safety ──────────────────────────────────────────────────
+//
+// Resolves a user-supplied relative path within a workdir root, then
+// walks every existing path component from root downward. Any existing
+// component that is a symlink → reject (even if realpath would still land
+// inside root — defence in depth). After the first non-existing component
+// the remaining segments are pure creates, so we only need the deepest
+// existing ancestor's realpath to be within realRoot.
+
+async function safeWorkdirPath(root: string, rawPath: string): Promise<string | null> {
+  const target = resolve(root, normalize(rawPath))
+  // Static check: normalized path must be under root.
+  if (target !== root && !target.startsWith(root + "/")) return null
+
+  const realRoot = await realpath(root).catch(() => root)
+
+  // If target itself exists, realpath must be under realRoot AND no
+  // component on the way may be a symlink.
+  if (existsSync(target)) {
+    const real = await realpath(target).catch(() => null)
+    if (!real) return null
+    if (real !== realRoot && !real.startsWith(realRoot + "/")) return null
+    // Walk every component to catch intermediate symlinks that realpath
+    // would silently resolve (e.g. safe -> /tmp where /tmp is still under
+    // a whitelisted root on some setups).
+    const segments = relative(root, target).split("/")
+    let cursor = root
+    for (const seg of segments) {
+      cursor = join(cursor, seg)
+      if (existsSync(cursor)) {
+        const ls = await lstat(cursor).catch(() => null)
+        if (ls?.isSymbolicLink()) return null
+      }
+    }
+    return target
+  }
+
+  // Target doesn't exist — walk from root downward through existing
+  // ancestors. If any existing ancestor is a symlink → reject. After the
+  // first missing component, the rest are pure creates and safe.
+  const segments = relative(root, target).split("/")
+  let cursor = root
+  for (const seg of segments) {
+    cursor = join(cursor, seg)
+    if (existsSync(cursor)) {
+      const ls = await lstat(cursor).catch(() => null)
+      if (ls?.isSymbolicLink()) return null
+    } else {
+      // First non-existing segment — verify the deepest existing ancestor
+      // (the parent so far) resolves within realRoot.
+      const ancestor = dirname(cursor)
+      if (existsSync(ancestor)) {
+        const realAncestor = await realpath(ancestor).catch(() => null)
+        if (!realAncestor) return null
+        if (realAncestor !== realRoot && !realAncestor.startsWith(realRoot + "/")) return null
+      }
+      break
+    }
+  }
+  return target
 }
 
 // ── Idempotency store ────────────────────────────────────────────────────
@@ -820,6 +933,281 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       session.notifyListeners({ type: "interrupted", turn_id: turnId })
     }
     return c.body(null, 202)
+  })
+
+  // ── Restore archived loop ───────────────────────────────────────────
+
+  v1.post("/loops/:id/restore", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!meta.archived) {
+      return apiError(c, 400, "invalid_request_error", "not_archived", "loop is not archived")
+    }
+    const patched = await patchLoopMeta(id, { archived: false, archivedAt: null } as any)
+    return c.json(metaToApi(patched!))
+  })
+
+  // ── Tool call detail (full input/output on demand) ──────────────────
+
+  v1.get("/loops/:id/tools/:toolUseId", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+    const toolUseId = c.req.param("toolUseId") ?? ""
+
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+
+    // Search history for the matching tool_use (assistant) and tool_result (user) blocks.
+    const sess = peekSession(id)
+    const messages = sess ? await sess.getHistory() : await readHistoryFromDisk(id)
+
+    let toolName: string | undefined
+    let toolInput: unknown
+    let toolOutput: unknown
+    let toolOk: boolean | undefined
+    let found = false
+
+    for (const msg of messages) {
+      const m = msg as any
+      if (!m?.message?.content || !Array.isArray(m.message.content)) continue
+      for (const block of m.message.content) {
+        if (block?.type === "tool_use" && block.id === toolUseId) {
+          toolName = block.name
+          toolInput = block.input
+          found = true
+        }
+        if (block?.type === "tool_result" && block.tool_use_id === toolUseId) {
+          toolOutput = extractToolResultContent(block)
+          toolOk = !block.is_error
+          found = true
+        }
+      }
+    }
+
+    if (!found) {
+      return apiError(c, 404, "not_found_error", "tool_not_found", "tool_use_id not found in history")
+    }
+
+    // Apply per-field byte limit for the query response.
+    const inputStr = toolInput !== undefined ? (typeof toolInput === "string" ? toolInput : JSON.stringify(toolInput)) : undefined
+    const outputStr = toolOutput !== undefined ? (typeof toolOutput === "string" ? toolOutput : JSON.stringify(toolOutput)) : undefined
+    const inputByteLen = inputStr ? Buffer.byteLength(inputStr, "utf8") : 0
+    const outputByteLen = outputStr ? Buffer.byteLength(outputStr, "utf8") : 0
+    const inputTrunc = inputByteLen > TOOL_QUERY_MAX_BYTES
+    const outputTrunc = outputByteLen > TOOL_QUERY_MAX_BYTES
+
+    return c.json({
+      tool_use_id: toolUseId,
+      tool: toolName ?? "unknown",
+      input: inputTrunc ? Buffer.from(inputStr!, "utf8").subarray(0, TOOL_QUERY_MAX_BYTES).toString("utf8") + "…" : toolInput,
+      output: outputTrunc ? Buffer.from(outputStr!, "utf8").subarray(0, TOOL_QUERY_MAX_BYTES).toString("utf8") + "…" : toolOutput,
+      ok: toolOk,
+      truncated: !!(inputTrunc || outputTrunc),
+    })
+  })
+
+  // ── Profiles list ───────────────────────────────────────────────────
+
+  v1.get("/profiles", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const names = await listProfiles(userId)
+    const profiles = await Promise.all(names.map(async (name) => {
+      const mdPath = personalKnowledgeProfileClaudeMdPath(userId, name)
+      const md = existsSync(mdPath) ? await readFile(mdPath, "utf8").catch(() => null) : null
+      return { name, description: extractProfileDescription(md) ?? undefined }
+    }))
+    return c.json({ profiles })
+  })
+
+  // ── Workdir: list files ─────────────────────────────────────────────
+
+  v1.get("/loops/:id/workdir", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+
+    const root = loopWorkdir(id)
+    if (!existsSync(root)) return c.json({ files: [] })
+
+    type FileEntry = { path: string; type: "file" | "directory" | "symlink"; size: number; mtime: string }
+    const files: FileEntry[] = []
+    let count = 0
+
+    async function walk(dir: string, depth: number): Promise<void> {
+      if (depth > WORKDIR_MAX_DEPTH || count >= WORKDIR_MAX_ENTRIES) return
+      let entries
+      try {
+        entries = await readdir(dir, { withFileTypes: true })
+      } catch {
+        return
+      }
+      for (const entry of entries) {
+        if (count >= WORKDIR_MAX_ENTRIES) break
+        if (entry.name.startsWith(".")) continue  // skip hidden
+        const fullPath = join(dir, entry.name)
+        const relPath = relative(root, fullPath)
+        let entryType: "file" | "directory" | "symlink" = "file"
+        let size = 0
+        let mtime = ""
+        try {
+          const s = await lstat(fullPath)
+          if (s.isSymbolicLink()) entryType = "symlink"
+          else if (s.isDirectory()) entryType = "directory"
+          size = s.size
+          mtime = s.mtime.toISOString()
+        } catch {
+          continue
+        }
+        files.push({ path: relPath, type: entryType, size, mtime })
+        count++
+        if (entryType === "directory") {
+          await walk(fullPath, depth + 1)
+        }
+      }
+    }
+
+    await walk(root, 0)
+    return c.json({ files, truncated: count >= WORKDIR_MAX_ENTRIES })
+  })
+
+  // ── Workdir: read file ──────────────────────────────────────────────
+
+  v1.get("/loops/:id/workdir/*", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+
+    // Wildcard param: everything after /workdir/
+    const rawPath = c.req.param("*") ?? ""
+    if (!rawPath) return apiError(c, 400, "invalid_request_error", "missing_path", "file path required")
+
+    const root = loopWorkdir(id)
+    const target = await safeWorkdirPath(root, rawPath)
+    if (!target) return apiError(c, 403, "permission_error", "path_escape", "path outside workdir or symlink escape")
+    if (!existsSync(target)) {
+      return apiError(c, 404, "not_found_error", "file_not_found", "file not found")
+    }
+
+    // lstat doesn't follow symlinks — final check for the target itself.
+    const ls = await lstat(target).catch(() => null)
+    if (!ls) return apiError(c, 404, "not_found_error", "file_not_found", "file not found")
+    if (ls.isSymbolicLink()) {
+      return apiError(c, 403, "permission_error", "symlink_blocked", "symlinks cannot be read via API")
+    }
+    if (ls.isDirectory()) {
+      return apiError(c, 400, "invalid_request_error", "not_a_file", "path is a directory, use the list endpoint")
+    }
+    if (ls.size > WORKDIR_READ_MAX_BYTES) {
+      return c.json({
+        error: { type: "payload_error", code: "file_too_large", message: `file exceeds ${WORKDIR_READ_MAX_BYTES} bytes` },
+        size: ls.size,
+      }, 413)
+    }
+
+    // Try text first; fall back to base64 for binary.
+    const buf = await readFile(target)
+    const isText = !buf.some((b, i) => i < 8192 && b === 0)
+    if (isText) {
+      return c.json({ content: buf.toString("utf8"), encoding: "utf8", size: ls.size })
+    }
+    return c.json({ content: buf.toString("base64"), encoding: "base64", size: ls.size })
+  })
+
+  // ── Workdir: upload file (multipart) ────────────────────────────────
+
+  v1.post("/loops/:id/workdir/upload", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
+
+    const formData = await c.req.formData()
+    const file = formData.get("file")
+    if (!(file instanceof File)) {
+      return apiError(c, 400, "invalid_request_error", "file_required", "multipart field 'file' required")
+    }
+
+    // Optional target directory (relative to workdir root).
+    const rawDir = (formData.get("path") as string) ?? ""
+    const root = loopWorkdir(id)
+    // Use safeWorkdirPath for the target directory (write case — dir may or may not exist).
+    const targetDir = rawDir
+      ? await safeWorkdirPath(root, rawDir)
+      : root
+    if (!targetDir) return apiError(c, 403, "permission_error", "path_escape", "path outside workdir or symlink escape")
+
+    // Sanitize filename: strip path separators and dangerous prefixes.
+    const safeName = file.name.replace(/[/\\]/g, "_").replace(/^\.+/, "_")
+    const filePath = join(targetDir, safeName)
+    // Final check: the full file path must be inside root.
+    if (!filePath.startsWith(root + "/")) {
+      return apiError(c, 403, "permission_error", "path_escape", "filename escapes workdir")
+    }
+
+    const buf = await file.arrayBuffer()
+    if (buf.byteLength > WORKDIR_WRITE_MAX_BYTES) {
+      return apiError(c, 413, "payload_error", "file_too_large", `file exceeds ${WORKDIR_WRITE_MAX_BYTES} bytes`)
+    }
+
+    await mkdir(targetDir, { recursive: true })
+    await writeFile(filePath, new Uint8Array(buf))
+
+    return c.json({ ok: true, path: relative(root, filePath), size: buf.byteLength }, 201)
+  })
+
+  // ── Workdir: write text file ────────────────────────────────────────
+
+  v1.put("/loops/:id/workdir/*", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
+
+    const rawPath = c.req.param("*") ?? ""
+    if (!rawPath) return apiError(c, 400, "invalid_request_error", "missing_path", "file path required")
+
+    const root = loopWorkdir(id)
+    const target = await safeWorkdirPath(root, rawPath)
+    if (!target) return apiError(c, 403, "permission_error", "path_escape", "path outside workdir or symlink escape")
+
+    // Block symlinks at the target itself.
+    if (existsSync(target)) {
+      const ls = await lstat(target).catch(() => null)
+      if (ls?.isSymbolicLink()) {
+        return apiError(c, 403, "permission_error", "symlink_blocked", "cannot write to symlink")
+      }
+    }
+
+    const body = await c.req.json().catch(() => ({}))
+    const content = typeof body.content === "string" ? body.content : undefined
+    if (content === undefined) {
+      return apiError(c, 400, "invalid_request_error", "missing_content", "JSON body must have 'content' string")
+    }
+    if (Buffer.byteLength(content, "utf8") > WORKDIR_WRITE_MAX_BYTES) {
+      return apiError(c, 413, "payload_error", "content_too_large", `content exceeds ${WORKDIR_WRITE_MAX_BYTES} bytes`)
+    }
+
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, content, "utf8")
+
+    const s = await stat(target).catch(() => null)
+    return c.json({ ok: true, path: relative(root, target), size: s?.size ?? content.length })
   })
 
   return v1

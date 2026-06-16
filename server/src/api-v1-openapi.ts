@@ -127,12 +127,52 @@ export const v1OpenApiSpec = {
                   "conflict_error",
                   "rate_limit_error",
                   "internal_error",
+                  "payload_error",
                 ],
               },
               code: { type: "string", example: "loop_not_found" },
               message: { type: "string" },
             },
           },
+        },
+      },
+      Profile: {
+        type: "object",
+        required: ["name"],
+        properties: {
+          name: { type: "string", example: "default" },
+          description: { type: "string", nullable: true, example: "General-purpose coding profile" },
+        },
+      },
+      FileEntry: {
+        type: "object",
+        required: ["path", "type", "size", "mtime"],
+        properties: {
+          path: { type: "string", example: "src/main.ts" },
+          type: { type: "string", enum: ["file", "directory", "symlink"] },
+          size: { type: "integer" },
+          mtime: { type: "string", format: "date-time" },
+        },
+      },
+      ToolDetail: {
+        type: "object",
+        required: ["tool_use_id", "tool", "input", "output", "ok", "truncated"],
+        properties: {
+          tool_use_id: { type: "string", example: "toolu_01ABC..." },
+          tool: { type: "string", example: "Bash" },
+          input: { description: "Raw tool input (object or string). Truncated if > 64 KB." },
+          output: { description: "Raw tool output (string or content blocks). Truncated if > 64 KB." },
+          ok: { type: "boolean", nullable: true, description: "null if no result yet" },
+          truncated: { type: "boolean", description: "True if input or output was truncated at 64 KB" },
+        },
+      },
+      WorkdirWriteResult: {
+        type: "object",
+        required: ["ok", "path", "size"],
+        properties: {
+          ok: { type: "boolean" },
+          path: { type: "string", example: "notes/readme.md" },
+          size: { type: "integer" },
         },
       },
     },
@@ -246,7 +286,7 @@ export const v1OpenApiSpec = {
       },
       delete: {
         summary: "Archive a loop",
-        description: "Soft-delete. Sandbox is killed, meta retained. Unarchive/hard-delete are web-only.",
+        description: "Soft-delete. Sandbox is killed, meta retained. Restore via POST /loops/{id}/restore.",
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         responses: {
           "204": { description: "Archived" },
@@ -402,6 +442,167 @@ export const v1OpenApiSpec = {
         parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
         responses: {
           "202": { description: "Interrupted" },
+        },
+      },
+    },
+    "/loops/{id}/restore": {
+      post: {
+        summary: "Restore an archived loop",
+        description: "Reverses DELETE (archive). The loop becomes active again. Session and sandbox are rebuilt lazily on the next message.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": { description: "Loop restored", content: { "application/json": { schema: { $ref: "#/components/schemas/Loop" } } } },
+          "400": { description: "Loop is not archived", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "403": { description: "Not loop owner", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/loops/{id}/tools/{toolUseId}": {
+      get: {
+        summary: "Get full tool call input/output",
+        description: "Returns the complete tool_use input and tool_result output for a given tool_use_id. Use after SSE delivers a truncated preview.",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          { name: "toolUseId", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Tool call detail", content: { "application/json": { schema: { $ref: "#/components/schemas/ToolDetail" } } } },
+          "403": { description: "Not loop owner", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Loop or tool_use_id not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/profiles": {
+      get: {
+        summary: "List available profiles",
+        description: "Returns profile names from the caller's personal knowledge directory. Each profile has an optional description extracted from its CLAUDE.md frontmatter.",
+        responses: {
+          "200": {
+            description: "Profile list",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: { profiles: { type: "array", items: { $ref: "#/components/schemas/Profile" } } },
+                },
+              },
+            },
+          },
+        },
+      },
+    },
+    "/loops/{id}/workdir": {
+      get: {
+        summary: "List workdir files",
+        description: "Recursively lists files in the loop's sandbox workdir. Skips hidden entries (dotfiles). Max depth 5, max 500 entries.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": {
+            description: "File listing",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    files: { type: "array", items: { $ref: "#/components/schemas/FileEntry" } },
+                    truncated: { type: "boolean", description: "True if listing was capped at 500 entries" },
+                  },
+                },
+              },
+            },
+          },
+          "403": { description: "Not loop owner", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Loop not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/loops/{id}/workdir/upload": {
+      post: {
+        summary: "Upload a file to workdir",
+        description: "Multipart upload. The file is written to the workdir root or to a subdirectory specified by the optional 'path' form field. Filenames are sanitized (path separators stripped, leading dots replaced).",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+          required: true,
+          content: {
+            "multipart/form-data": {
+              schema: {
+                type: "object",
+                required: ["file"],
+                properties: {
+                  file: { type: "string", format: "binary", description: "File to upload (max 10 MB)" },
+                  path: { type: "string", description: "Optional target subdirectory relative to workdir root" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "201": { description: "File uploaded", content: { "application/json": { schema: { $ref: "#/components/schemas/WorkdirWriteResult" } } } },
+          "400": { description: "Loop archived or missing file", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "403": { description: "Not loop owner or path escape", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Loop not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "413": { description: "File too large (>10 MB)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/loops/{id}/workdir/{path}": {
+      get: {
+        summary: "Read a workdir file",
+        description: "Returns file content as UTF-8 text or base64 (auto-detected). Max 256 KB. Symlinks are blocked.",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          { name: "path", in: "path", required: true, schema: { type: "string" }, description: "File path relative to workdir root. May contain slashes (e.g. src/lib/utils.ts). URL-encode slashes as %2F." },
+        ],
+        responses: {
+          "200": {
+            description: "File content",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    content: { type: "string" },
+                    encoding: { type: "string", enum: ["utf8", "base64"] },
+                    size: { type: "integer" },
+                  },
+                },
+              },
+            },
+          },
+          "400": { description: "Path is a directory", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "403": { description: "Not loop owner, path escape, or symlink", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "413": { description: "File too large (>256 KB), truncated content returned", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+      put: {
+        summary: "Write a text file to workdir",
+        description: "Creates or overwrites a text file. Parent directories are created automatically. Symlinks are blocked.",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          { name: "path", in: "path", required: true, schema: { type: "string" }, description: "File path relative to workdir root. May contain slashes (e.g. notes/daily/2026-06-16.md). URL-encode slashes as %2F." },
+        ],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["content"],
+                properties: {
+                  content: { type: "string", maxLength: 10485760, description: "File content (max 10 MB)" },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "File written", content: { "application/json": { schema: { $ref: "#/components/schemas/WorkdirWriteResult" } } } },
+          "400": { description: "Loop archived or missing content", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "403": { description: "Not loop owner, path escape, or symlink", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Loop not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "413": { description: "Content too large (>10 MB)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
         },
       },
     },
