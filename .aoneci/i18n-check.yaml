@@ -39,6 +39,7 @@ jobs:
   i18n-check:
     name: i18n locale completeness
     runs-on: [ aone-hosted, linux, amd64 ]
+    image: reg.docker.alibaba-inc.com/aone-base-global/alios7-nodejs:1.0
     timeout: 5m
     steps:
       - name: Checkout
