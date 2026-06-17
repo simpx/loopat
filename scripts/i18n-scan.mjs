@@ -123,45 +123,77 @@ const hardcoded = scanHardcoded(files)
 const completeness = checkCompleteness()
 const checkOnly = process.argv.includes("--check")
 
-console.log("## 📊 i18n 扫描报告\n")
+function printReport() {
+  console.log("## 📊 i18n 扫描报告\n")
 
-console.log("### 硬编码文本（抽样，已排除 t() 调用）\n")
-console.log("| 文件 | 行号 | 内容 | 建议 key |")
-console.log("|------|------|------|----------|")
-const sample = hardcoded.filter((h) => CHINESE_RE.test(h.text) || h.text.length > 4).slice(0, 40)
-for (const h of sample) {
-  const text = h.text.replace(/\|/g, "\\|").slice(0, 50)
-  console.log(`| ${h.file} | ${h.line} | ${text} | ${h.key} |`)
+  console.log("### 硬编码文本（抽样，已排除 t() 调用）\n")
+  console.log("| 文件 | 行号 | 内容 | 建议 key |")
+  console.log("|------|------|------|----------|")
+  const sample = hardcoded.filter((h) => CHINESE_RE.test(h.text) || h.text.length > 4).slice(0, 40)
+  for (const h of sample) {
+    const text = h.text.replace(/\|/g, "\\|").slice(0, 50)
+    console.log(`| ${h.file} | ${h.line} | ${text} | ${h.key} |`)
+  }
+  if (hardcoded.length > sample.length) {
+    console.log(`\n_…还有 ${hardcoded.length - sample.length} 条未列出_\n`)
+  } else {
+    console.log()
+  }
+
+  console.log("### 语言文件\n")
+  console.log(`已配置 \`web/src/i18n/locales/${BASE_LOCALE}.json\` 及翻译文件\n`)
+
+  console.log("### 翻译完整性\n")
+  for (const r of completeness) {
+    const pct = r.total ? ((r.matched / r.total) * 100).toFixed(1) : "100.0"
+    const icon = r.missing.length === 0 ? "✅" : "⚠️"
+    console.log(`- ${r.locale}: ${r.matched}/${r.total} (${pct}%) ${icon}`)
+    if (r.missing.length) {
+      console.log(`  缺少 ${r.missing.length} 个 key:`)
+      for (const k of r.missing.slice(0, 20)) console.log(`    - ${k}`)
+      if (r.missing.length > 20) console.log(`    …还有 ${r.missing.length - 20} 个`)
+    }
+    if (r.extra?.length) {
+      console.log(`  多余 ${r.extra.length} 个 key（不在 ${BASE_LOCALE} 中）`)
+    }
+  }
+
+  console.log(`\n### 统计\n`)
+  console.log(`- 扫描文件: ${files.length}`)
+  console.log(`- 疑似硬编码: ${hardcoded.length}`)
+  console.log(`- 含中文: ${hardcoded.filter((h) => CHINESE_RE.test(h.text)).length}`)
 }
-if (hardcoded.length > sample.length) {
-  console.log(`\n_…还有 ${hardcoded.length - sample.length} 条未列出_\n`)
+
+function runCheck() {
+  const failures = []
+
+  for (const r of completeness) {
+    if (r.missing.length) {
+      failures.push(`${r.locale} 缺少 ${r.missing.length} 个翻译 key: ${r.missing.slice(0, 5).join(", ")}${r.missing.length > 5 ? " …" : ""}`)
+    }
+  }
+
+  const chineseHits = hardcoded.filter((h) => CHINESE_RE.test(h.text))
+  if (chineseHits.length) {
+    const preview = chineseHits.slice(0, 5).map((h) => `${h.file}:${h.line}`).join(", ")
+    failures.push(`发现 ${chineseHits.length} 处硬编码中文 UI 文本（应改用 t()）: ${preview}${chineseHits.length > 5 ? " …" : ""}`)
+  }
+
+  printReport()
+
+  if (failures.length) {
+    console.error("\n❌ i18n check FAILED\n")
+    for (const f of failures) console.error(`  • ${f}`)
+    console.error("\n修复后本地验证: bun run i18n:check\n")
+    process.exit(1)
+  }
+
+  console.log("\n✅ i18n check passed\n")
+  process.exit(0)
+}
+
+if (checkOnly) {
+  runCheck()
 } else {
-  console.log()
+  printReport()
 }
-
-console.log("### 语言文件\n")
-console.log(`已配置 \`web/src/i18n/locales/${BASE_LOCALE}.json\` 及翻译文件\n`)
-
-console.log("### 翻译完整性\n")
-let failed = false
-for (const r of completeness) {
-  const pct = r.total ? ((r.matched / r.total) * 100).toFixed(1) : "100.0"
-  const icon = r.missing.length === 0 ? "✅" : "⚠️"
-  console.log(`- ${r.locale}: ${r.matched}/${r.total} (${pct}%) ${icon}`)
-  if (r.missing.length) {
-    failed = true
-    console.log(`  缺少 ${r.missing.length} 个 key:`)
-    for (const k of r.missing.slice(0, 20)) console.log(`    - ${k}`)
-    if (r.missing.length > 20) console.log(`    …还有 ${r.missing.length - 20} 个`)
-  }
-  if (r.extra?.length) {
-    console.log(`  多余 ${r.extra.length} 个 key（不在 ${BASE_LOCALE} 中）`)
-  }
-}
-
-console.log(`\n### 统计\n`)
-console.log(`- 扫描文件: ${files.length}`)
-console.log(`- 疑似硬编码: ${hardcoded.length}`)
-console.log(`- 含中文: ${hardcoded.filter((h) => CHINESE_RE.test(h.text)).length}`)
-
-if (checkOnly && failed) process.exit(1)
