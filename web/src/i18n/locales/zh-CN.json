@@ -649,7 +649,9 @@
           "pin": "固定",
           "a_git_ref_commit_reproducible_snapshot": "Git ref / commit，可复现快照",
           "origin_main_a1b2c3d_v1_2": "origin/main, a1b2c3d, v1.2…",
-          "name": "名称"
+          "name": "名称",
+          "no_repos_yet_add_on_context_repos_page": "暂无仓库，请在 Context → Repos 页面添加。",
+          "optional_workdir_leave_none_for_empty": "可选 workdir。留空 / 选择 (none) 表示空 workdir。"
         },
         "PersonalRepoPanel": {
           "import_failed": "导入失败",

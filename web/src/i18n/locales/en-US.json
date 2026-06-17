@@ -649,7 +649,9 @@
           "pin": "Pin",
           "a_git_ref_commit_reproducible_snapshot": "A git ref / commit — reproducible snapshot",
           "origin_main_a1b2c3d_v1_2": "origin/main, a1b2c3d, v1.2…",
-          "name": "Name"
+          "name": "Name",
+          "no_repos_yet_add_on_context_repos_page": "No repos yet — add on Context → Repos page.",
+          "optional_workdir_leave_none_for_empty": "Optional workdir. Leave (none) for empty."
         },
         "PersonalRepoPanel": {
           "import_failed": "import failed",
