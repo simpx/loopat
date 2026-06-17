@@ -1268,12 +1268,71 @@ export async function ensureSandboxSshPerms(user: string, vault: string): Promis
 }
 
 /**
+ * Detect the CNI host-local IPAM "stale lease" failure on `podman start`.
+ *
+ * host-local records every allocated IP as an on-disk lease file and only
+ * releases it on the CNI DEL that runs during `podman stop`. If the previous
+ * shutdown was unclean (server SIGKILL/OOM, podman or host reboot), DEL never
+ * ran and the lease for this exact container ID survives. The next start then
+ * fails with "<ip> has been allocated to <id>, duplicate allocation is not
+ * allowed". netavark surfaces equivalent "failed to allocate" wording.
+ */
+function isStaleNetworkLeaseError(stderr: string): boolean {
+  return /duplicate allocation is not allowed|has been allocated to|failed to allocate for range/i.test(stderr)
+}
+
+/**
+ * Start an already-created container, self-healing against stale CNI/netavark
+ * IP leases left by an unclean prior shutdown (see isStaleNetworkLeaseError).
+ *
+ * Escalation: plain start → `podman container cleanup` (re-runs the teardown
+ * that releases the lease) + retry → as a last resort tear the container down
+ * and recreate it from createArgs to get a fresh IP. The container itself is
+ * disposable (all loop state lives in bind mounts), so recreation is cheap and
+ * safe. Throws if the failure is anything other than a recoverable lease clash.
+ */
+async function startContainerResilient(
+  loopId: string,
+  tag: string,
+  createArgs: string[],
+): Promise<void> {
+  const name = containerName(loopId)
+  let r = await runPodman(["start", name], { allowFail: true })
+  if (r.code === 0) return
+  if (!isStaleNetworkLeaseError(r.stderr)) {
+    throw new Error(`podman start ${name} failed (exit ${r.code}): ${r.stderr.trim()}`)
+  }
+
+  // Stale lease: ask podman to release the wedged network allocation, retry.
+  console.warn(`[podman:${tag}] stale CNI/netavark IP lease on start — running container cleanup + retry`)
+  await runPodman(["container", "cleanup", name], { allowFail: true })
+  r = await runPodman(["start", name], { allowFail: true })
+  if (r.code === 0) return
+  if (!isStaleNetworkLeaseError(r.stderr)) {
+    throw new Error(`podman start ${name} failed after cleanup (exit ${r.code}): ${r.stderr.trim()}`)
+  }
+
+  // cleanup did not clear the lease (older podman, or lease wedged on disk):
+  // tear the container down and recreate it to obtain a fresh IP allocation.
+  console.warn(`[podman:${tag}] cleanup did not clear lease — recreating container to obtain a fresh IP`)
+  await runPodman(["rm", "--force", name], { allowFail: true })
+  await runPodman(["create", ...createArgs])
+  r = await runPodman(["start", name], { allowFail: true })
+  if (r.code !== 0) {
+    throw new Error(`podman start ${name} failed after recreate (exit ${r.code}): ${r.stderr.trim()}`)
+  }
+}
+
+/**
  * Idempotent: bring the container to "running with current config".
  *   - missing       → podman create + start
  *   - stopped, hash matches → start
  *   - stopped, hash drift   → rm + create + start
  *   - running, hash matches → no-op
  *   - running, hash drift   → stop + rm + create + start
+ *
+ * All start steps go through startContainerResilient, which self-heals stale
+ * CNI/netavark IP leases left behind by an unclean prior shutdown.
  */
 export async function ensureContainer(opts: ContainerOptions, progress?: { onProgress?: (msg: string) => void }): Promise<void> {
   return withSpan("ensureContainer", async (span) => {
@@ -1328,9 +1387,9 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
       if (cur.running) await runPodman(["stop", "--time", "5", containerName(opts.loopId)])
       await runPodman(["rm", "--force", containerName(opts.loopId)])
     } else {
-      // Hash matches; just (re)start.
+      // Hash matches; just (re)start (self-healing against stale IP leases).
       console.log(`[podman:${tag}] restarting stopped container`)
-      await runPodman(["start", containerName(opts.loopId)])
+      await startContainerResilient(opts.loopId, tag, createArgs)
       return
     }
   }
@@ -1338,7 +1397,7 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   progress?.onProgress?.("Creating sandbox container…")
   await runPodman(["create", ...createArgs])
   progress?.onProgress?.("Starting sandbox container…")
-  await runPodman(["start", containerName(opts.loopId)])
+  await startContainerResilient(opts.loopId, tag, createArgs)
   }) // end withSpan("ensureContainer")
 }
 
