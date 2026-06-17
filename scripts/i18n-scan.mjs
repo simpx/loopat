@@ -7,9 +7,11 @@
  *   node scripts/i18n-scan.mjs --check    # exit 1 if keys missing (CI)
  */
 import { readFileSync, readdirSync, statSync } from "node:fs"
-import { join, relative } from "node:path"
+import { dirname, join, relative } from "node:path"
+import { fileURLToPath } from "node:url"
 
-const ROOT = join(import.meta.dirname, "..")
+const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
+const ROOT = join(SCRIPT_DIR, "..")
 const WEB_SRC = join(ROOT, "web/src")
 const LOCALES_DIR = join(WEB_SRC, "i18n/locales")
 const BASE_LOCALE = "en-US"
