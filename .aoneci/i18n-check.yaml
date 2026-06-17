@@ -39,7 +39,6 @@ jobs:
   i18n-check:
     name: i18n locale completeness
     runs-on: [ aone-hosted, linux, amd64 ]
-    image: mirrors-ssl.aliyuncs.com/oven/bun:1
     timeout: 5m
     steps:
       - name: Checkout
@@ -48,4 +47,4 @@ jobs:
           fetch-depth: 1
 
       - name: Run i18n scan
-        run: bun run i18n:check
+        run: node scripts/i18n-scan.mjs --check
