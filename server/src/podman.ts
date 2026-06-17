@@ -197,6 +197,19 @@ export type VolumeMount = {
   dst: string
   /** true = read-only; false = read-write (default). */
   ro?: boolean
+  /**
+   * true = this bind is gated on a per-loop *runtime artifact* that gets
+   * materialized during normal operation (compose writing
+   * installed_plugins.json on first session start; chat snapshots written
+   * mid-chat). Such mounts are EXCLUDED from the config hash: their
+   * appearance must NOT flip the hash, or the next ensureContainer would
+   * "config hash drift — recreate" and SIGKILL the in-flight Claude process
+   * that just created the artifact (surfaces to the user as "Unable to
+   * connect to API (ConnectionRefused)"). Same class of bug as the env
+   * exclusion — see hashCreateArgs. The bind is still emitted into the
+   * `podman create` args; it just doesn't participate in drift detection.
+   */
+  incidental?: boolean
 }
 
 /**
@@ -283,6 +296,10 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
       src: loopInstalledPlugins,
       dst: join(sandboxUserPluginsDir, "installed_plugins.json"),
       ro: true,
+      // compose writes this on the FIRST session start (after a PTY may have
+      // already created the container). incidental → excluded from the hash
+      // so its appearance doesn't trigger a destructive recreate. See VolumeMount.
+      incidental: true,
     })
   }
 
@@ -307,10 +324,12 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
     mounts.push({ src: knowledgeRepo, dst: knowledgeRepo })
   }
 
-  // chat snapshots (per-loop, ro). Only mount if populated.
+  // chat snapshots (per-loop, ro). Only mount if populated. Written mid-chat,
+  // so incidental → excluded from the hash (its appearance must not recreate
+  // the container and SIGKILL the running chat). See VolumeMount.
   const chatDir = loopContextChatDir(loopId)
   if (existsSync(chatDir)) {
-    mounts.push({ src: chatDir, dst: V_CONTEXT_CHAT, ro: true })
+    mounts.push({ src: chatDir, dst: V_CONTEXT_CHAT, ro: true, incidental: true })
   }
 
   // host-cli proxy: mount the host-exec socket dir so the loop's `loopat-host`
@@ -540,7 +559,13 @@ function hashCreateArgs(
   h.update(`createdBy:${opts.createdBy}\n`)
   h.update(`vault:${opts.vaultName ?? ""}\n`)
   h.update(`mountAllLoops:${opts.mountAllLoops ? "1" : "0"}\n`)
+  // Skip incidental binds (per-loop runtime artifacts like
+  // installed_plugins.json / chat snapshots). They materialize during normal
+  // operation; hashing them would flip the hash mid-session and force a
+  // recreate that SIGKILLs the in-flight Claude process. Same rationale as
+  // excluding env above. See VolumeMount.incidental.
   for (const m of [...mounts].sort((a, b) => a.dst.localeCompare(b.dst))) {
+    if (m.incidental) continue
     h.update(`vol\t${m.src}\t${m.dst}\t${m.ro ? "ro" : "rw"}\n`)
   }
   for (const ep of [...(opts.ephemeralPorts ?? [])].sort((a, b) => a.internalPort - b.internalPort)) {
