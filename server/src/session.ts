@@ -229,6 +229,7 @@ class LoopSession {
   private usageSession = 0
   private currentDriver: string | null = null
   private gateway: LoopGateway | null = null
+  private gatewayUpstream: string | null = null
 
   constructor(id: string) {
     this.id = id
@@ -427,7 +428,17 @@ class LoopSession {
     // session; reachable from the sandbox at host.containers.internal:<port>.
     // Always route through the gateway (future remap/usage/audit home); trace
     // to disk only when LOOPAT_EGRESS_TRACE — otherwise pure transparent hop.
-    if (!this.gateway) this.gateway = startLoopGateway(loopId, extraEnv.ANTHROPIC_BASE_URL ?? provider.baseUrl, !!process.env.LOOPAT_EGRESS_TRACE)
+    // The gateway pins its upstream at construction (egress-gateway forwards to a
+    // fixed base). Switching model/provider mid-session re-resolves provider.baseUrl
+    // above, so rebuild the gateway whenever the resolved upstream changes —
+    // otherwise requests for the new provider keep hitting the first provider's
+    // endpoint (e.g. a deepseek model forwarded to idealab → "模型不存在").
+    const gatewayUpstream = extraEnv.ANTHROPIC_BASE_URL ?? provider.baseUrl
+    if (!this.gateway || this.gatewayUpstream !== gatewayUpstream) {
+      if (this.gateway) { try { this.gateway.stop() } catch {} }
+      this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE)
+      this.gatewayUpstream = gatewayUpstream
+    }
     extraEnv.ANTHROPIC_BASE_URL = `http://host.containers.internal:${this.gateway.port}`
 
     let modelId: string | undefined = meta.config?.default_model_id
@@ -1423,7 +1434,7 @@ class LoopSession {
     // will be `podman stop`'d after CONTAINER_IDLE_MS unless something else
     // (e.g. PTY subscribers) keeps it active.
     markInactive(this.id, "sdk")
-    if (this.gateway) { try { this.gateway.stop() } catch {}; this.gateway = null }
+    if (this.gateway) { try { this.gateway.stop() } catch {}; this.gateway = null; this.gatewayUpstream = null }
     if (this.q) {
       try { await this.q.interrupt() } catch {}
       this.q = null
