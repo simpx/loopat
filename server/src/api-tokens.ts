@@ -29,7 +29,12 @@ type StoredToken = {
   // expose multiple tokens that each drive a different profile / vault.
   profiles?: string[]
   vault?: string
+  /** Per-token agent-card override (name/description/skills). Served at the
+   *  per-token card URL so one user can expose multiple A2A agents. */
+  card?: { name?: string; description?: string; skills?: A2ASkillStored[] }
 }
+
+export type A2ASkillStored = { id: string; name: string; description: string; tags?: string[]; examples?: string[]; streaming?: boolean }
 
 type TokensFile = {
   // keyed by SHA-256(token plaintext)
@@ -91,6 +96,7 @@ export type ApiTokenView = {
   lastUsedAt?: string
   profiles?: string[]
   vault?: string
+  card?: { name?: string; description?: string; skills?: A2ASkillStored[] }
 }
 
 /** Resolve `Authorization: Bearer la_...` to a userId, or null. */
@@ -129,7 +135,7 @@ export async function resolveApiTokenFull(
 export async function createApiToken(
   userId: string,
   label: string,
-  opts?: { profiles?: string[]; vault?: string },
+  opts?: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkillStored[] } },
 ): Promise<{
   tokenId: string
   token: string
@@ -147,6 +153,7 @@ export async function createApiToken(
       createdAt: new Date().toISOString(),
       ...(opts?.profiles && opts.profiles.length ? { profiles: opts.profiles } : {}),
       ...(opts?.vault ? { vault: opts.vault } : {}),
+      ...(opts?.card ? { card: opts.card } : {}),
     }
     file.tokens[hashToken(token)] = stored
     await writeTokensFile(file)
@@ -159,7 +166,7 @@ export async function createApiToken(
 export async function updateApiToken(
   userId: string,
   tokenId: string,
-  patch: { label?: string; profiles?: string[]; vault?: string },
+  patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkillStored[] } },
 ): Promise<boolean> {
   return withWriteLock(async () => {
     const file = await readTokensFile()
@@ -178,6 +185,11 @@ export async function updateApiToken(
       if (patch.vault) t.vault = patch.vault
       else delete t.vault
     }
+    if (patch.card !== undefined) {
+      const hasCard = patch.card && (patch.card.name || patch.card.description || (patch.card.skills && patch.card.skills.length))
+      if (hasCard) t.card = patch.card
+      else delete t.card
+    }
     await writeTokensFile(file)
     return true
   })
@@ -194,6 +206,7 @@ export async function listApiTokens(userId: string): Promise<ApiTokenView[]> {
       lastUsedAt: t.lastUsedAt,
       profiles: t.profiles,
       vault: t.vault,
+      card: t.card,
     }))
     .sort((a, b) => a.createdAt < b.createdAt ? 1 : -1)
 }
@@ -210,6 +223,15 @@ export async function revokeApiToken(userId: string, tokenId: string): Promise<b
     await writeTokensFile(file)
     return true
   })
+}
+
+/** Look up a token by its (non-secret) tokenId for a user — used by the
+ *  per-token agent-card URL. Returns the stored card override (if any). */
+export async function getTokenCardById(userId: string, tokenId: string): Promise<{ name?: string; description?: string; skills?: A2ASkillStored[] } | null | undefined> {
+  const file = await readTokensFile()
+  const entry = Object.values(file.tokens).find((t) => t.userId === userId && t.tokenId === tokenId)
+  if (!entry) return null            // token not found
+  return entry.card ?? undefined     // found, may have no card override
 }
 
 /** For tests only — drops the in-memory cache. */

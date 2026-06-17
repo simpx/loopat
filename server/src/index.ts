@@ -1644,7 +1644,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
     cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
     endpoint: `${base}/a2a/${encodeURIComponent(userId)}`,
     hasKey: tokens.some((t) => t.label === A2A_KEY_LABEL),
-    tokens: tokens.map((t) => ({ tokenId: t.tokenId, label: t.label, createdAt: t.createdAt, lastUsedAt: t.lastUsedAt, profiles: t.profiles ?? [], vault: t.vault ?? "" })),
+    tokens: tokens.map((t) => ({ tokenId: t.tokenId, label: t.label, createdAt: t.createdAt, lastUsedAt: t.lastUsedAt, profiles: t.profiles ?? [], vault: t.vault ?? "", card: t.card })),
     availableProfiles: await listProfiles(userId),
     availableVaults: listVaults(userId),
     availableRepos,
@@ -1692,8 +1692,23 @@ app.post("/api/a2a/key", requireAuth, async (c) => {
 // ── A2A multi-token management: each token can carry its own profiles/vault ──
 // (per-token override of the user-level A2A defaults). Validate profiles/vault
 // against what the user actually has so a typo can't silently misroute.
-async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?: string[]; vault?: string }> {
-  const out: { profiles?: string[]; vault?: string } = {}
+function sanitizeCardSkills(raw: any): any[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((sk: any) => sk && typeof sk === "object" && typeof sk.id === "string" && sk.id.trim() && typeof sk.name === "string")
+    .slice(0, 20)
+    .map((sk: any) => ({
+      id: sk.id.trim().slice(0, 64),
+      name: String(sk.name).slice(0, 120),
+      description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
+      tags: Array.isArray(sk.tags) ? sk.tags.filter((t: unknown): t is string => typeof t === "string").slice(0, 16).map((t: string) => t.slice(0, 40)) : [],
+      examples: Array.isArray(sk.examples) ? sk.examples.filter((e: unknown): e is string => typeof e === "string").slice(0, 8).map((e: string) => e.slice(0, 500)) : [],
+      streaming: sk.streaming !== false,
+    }))
+}
+
+async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } }> {
+  const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } } = {}
   if (Array.isArray(body.profiles)) {
     const { listProfiles } = await import("./profiles")
     const known = new Set(await listProfiles(userId))
@@ -1702,6 +1717,14 @@ async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?
   if (typeof body.vault === "string") {
     const { listVaults } = await import("./vaults")
     out.vault = (body.vault === "" || listVaults(userId).includes(body.vault)) ? body.vault : ""
+  }
+  if (body.card !== undefined) {
+    const c = (body.card && typeof body.card === "object") ? body.card : {}
+    out.card = {
+      name: typeof c.name === "string" ? c.name.slice(0, 200) : undefined,
+      description: typeof c.description === "string" ? c.description.slice(0, 2000) : undefined,
+      skills: sanitizeCardSkills(c.skills),
+    }
   }
   return out
 }
@@ -1723,7 +1746,7 @@ app.put("/api/a2a/tokens/:tokenId", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const tokenId = c.req.param("tokenId") ?? ""
   const body = await c.req.json().catch(() => ({}))
-  const patch: { label?: string; profiles?: string[]; vault?: string } = await validA2AOverrides(userId, body)
+  const patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } } = await validA2AOverrides(userId, body)
   if (typeof body.label === "string" && body.label.trim()) patch.label = body.label.trim().slice(0, 64)
   const ok = await updateApiToken(userId, tokenId, patch)
   if (!ok) return c.json({ error: "token not found" }, 404)
