@@ -33,6 +33,7 @@ const {
   loopClaudeDir,
   loopContextKnowledge,
   loopContextNotes,
+  loopContextChatDir,
   loopHomeUpper,
   personalDir,
   LOOPAT_INSTALL_DIR,
@@ -255,6 +256,41 @@ describe("buildPodmanCreateArgs — container shape", () => {
     const hashPty = ptyLike.find((s) => s.startsWith("loopat.config-hash="))
     const hashSdk = sdkLike.find((s) => s.startsWith("loopat.config-hash="))
     expect(hashPty).toBe(hashSdk)
+  })
+
+  test("config-hash does NOT change when runtime artifacts appear (regression: ConnectionRefused exit-137 on first chat)", async () => {
+    // PTY attach creates the container BEFORE any chat artifact exists. Then
+    // the first chat: compose writes loops/<id>/.claude/plugins/installed_plugins.json
+    // and chat snapshots land in loopContextChatDir. Those existsSync-gated
+    // binds must NOT change the hash — otherwise the next ensureContainer sees
+    // "config hash drift", recreates the container, and SIGKILLs the in-flight
+    // Claude process (surfaces as "Unable to connect to API (ConnectionRefused)").
+    const hashOf = (args: string[]) => args.find((s) => s.startsWith("loopat.config-hash="))
+
+    // Clean state: neither artifact present.
+    const loopIp = join(loopClaudeDir(LOOP_ID), "plugins", "installed_plugins.json")
+    const chatDir = loopContextChatDir(LOOP_ID)
+    await rm(loopIp, { force: true })
+    await rm(chatDir, { recursive: true, force: true })
+    const before = hashOf(await buildPodmanCreateArgs({ loopId: LOOP_ID, createdBy: USER }))
+
+    // Artifacts materialize (compose + chat snapshot).
+    await mkdir(join(loopClaudeDir(LOOP_ID), "plugins"), { recursive: true })
+    await writeFile(loopIp, JSON.stringify({ version: 1, plugins: {} }))
+    await mkdir(chatDir, { recursive: true })
+    await writeFile(join(chatDir, "root.jsonl"), "{}\n")
+    const after = hashOf(await buildPodmanCreateArgs({ loopId: LOOP_ID, createdBy: USER }))
+
+    expect(before).toBeDefined()
+    expect(after).toBe(before)
+
+    // But the binds ARE still emitted into the create args (functionality intact).
+    const args = await buildPodmanCreateArgs({ loopId: LOOP_ID, createdBy: USER })
+    expect(args.some((a) => a.startsWith(`${loopIp}:`))).toBe(true)
+    expect(args.some((a) => a.includes(`${chatDir}:`))).toBe(true)
+
+    await rm(loopIp, { force: true })
+    await rm(chatDir, { recursive: true, force: true })
   })
 })
 
