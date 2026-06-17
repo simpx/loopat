@@ -324,6 +324,158 @@ GET /api/v1/profiles
 }
 ```
 
+### Personal Context 文件管理
+
+这些接口暴露 Loopat 自己的通用 personal context API，不绑定任何上层产品。调用方可以是 Loopat Web、CLI、网关、机器人或自动化系统。
+
+鉴权仍然只看 `Authorization: Bearer la_xxx`。可选审计头：
+
+```
+X-Loopat-Actor-Id: 123456
+X-Loopat-Actor-Name: Alice
+X-Loopat-Actor-Source: gateway
+```
+
+这些 header **只用于 commit message / audit log，不参与鉴权**。
+
+Personal context 的物理根是 `personal/<user>/`，但 API 只开放以下白名单：
+
+```
+memory/**
+.loopat/.claude/CLAUDE.md
+.loopat/.claude/settings.json
+.loopat/.claude/skills/**
+.loopat/.claude/agents/**
+```
+
+明确禁止：
+
+```
+.loopat/vaults/**
+.loopat/config.json
+.git/**
+../*
+任意 symlink escape
+```
+
+这组接口编辑的是 personal layer，会影响后续新建 loop 的 compose；它不编辑 team/profile context，也不等价于 workdir。
+
+#### 列表
+
+```
+GET /api/v1/context/personal/files?path=memory
+```
+
+响应：
+
+```jsonc
+{
+  "files": [
+    {
+      "path": "memory/project.md",
+      "name": "project.md",
+      "type": "file",
+      "size": 1234,
+      "mtime": "2026-06-17T10:00:00.000Z"
+    }
+  ],
+  "truncated": false
+}
+```
+
+#### 读取
+
+```
+GET /api/v1/context/personal/files/memory/project.md
+```
+
+响应：
+
+```jsonc
+{
+  "path": "memory/project.md",
+  "content": "...",
+  "encoding": "utf8",
+  "size": 1234,
+  "truncated": false
+}
+```
+
+MVP 只支持 UTF-8 文本读取；二进制文件返回 `400 binary_not_supported`。
+
+#### 写入
+
+```
+PUT /api/v1/context/personal/files/memory/project.md
+Content-Type: application/json
+```
+
+```jsonc
+{
+  "content": "新的内容",
+  "message": "update project memory"
+}
+```
+
+写入后只 `git add -- <path>` 并提交当前路径，不会 `git add -A`。
+
+#### 删除
+
+```
+DELETE /api/v1/context/personal/files/memory/old.md
+```
+
+只允许删除文件或空目录。`memory`、`.loopat/.claude`、`skills`、`agents` 等保护根不能删除。
+
+#### 上传
+
+```
+POST /api/v1/context/personal/files/upload
+Content-Type: multipart/form-data
+```
+
+字段：
+
+```
+file: 文件
+path: memory/assets
+```
+
+默认上传到 `memory/`。文件名会去除路径分隔符和前导点。
+
+#### 创建目录
+
+```
+POST /api/v1/context/personal/folders
+Content-Type: application/json
+```
+
+```jsonc
+{ "path": "memory/projects" }
+```
+
+空目录默认不提交到 git。
+
+### Personal Context 同步
+
+同步操作作用于整个 `personal/<user>/` repo，但文件 API 仍只暴露 personal context 白名单。
+
+```
+GET /api/v1/context/personal/sync/status
+POST /api/v1/context/personal/sync/pull
+POST /api/v1/context/personal/sync/push
+```
+
+`pull` body：
+
+```jsonc
+{ "force": false }
+```
+
+冲突或需要 pull/stash 时返回 `409`，并带 `conflict` / `needsPull` / `needsStash` 等字段。
+
+同一个用户的 personal repo 操作通过共享锁串行化，覆盖 v1 context API 和现有 Web personal sync 路径。
+
 ### Workdir 文件列表
 
 ```

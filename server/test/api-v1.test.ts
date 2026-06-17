@@ -25,6 +25,7 @@ const { app } = await import("../src/index")
 const { createUser, createSession, COOKIE_NAME } = await import("../src/auth")
 const { _resetCache } = await import("../src/api-tokens")
 const { dismissOnboarding } = await import("../src/loops")
+const { personalDir } = await import("../src/paths")
 
 const USER_A = "alice"
 const USER_B = "bob"
@@ -149,6 +150,68 @@ describe("auth: cookie vs bearer on /loops", () => {
   test("no auth → 401", async () => {
     const r = await app.request("/api/v1/loops")
     expect(r.status).toBe(401)
+  })
+})
+
+describe("context personal API", () => {
+  beforeAll(async () => {
+    await mkdir(join(personalDir(USER_A), "memory"), { recursive: true })
+  })
+
+  test("writes and reads an allowed personal context file", async () => {
+    const write = await app.request("/api/v1/context/personal/files/memory/chimp-smoke.md", {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "hello personal context" }),
+    })
+    expect(write.status).toBe(200)
+    expect(await write.json()).toMatchObject({ ok: true, path: "memory/chimp-smoke.md" })
+
+    const read = await app.request("/api/v1/context/personal/files/memory/chimp-smoke.md", {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(read.status).toBe(200)
+    expect(await read.json()).toMatchObject({
+      path: "memory/chimp-smoke.md",
+      content: "hello personal context",
+      encoding: "utf8",
+    })
+  })
+
+  test("rejects paths outside the personal context allowlist", async () => {
+    const config = await app.request("/api/v1/context/personal/files/.loopat/config.json", {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "{}" }),
+    })
+    expect(config.status).toBe(403)
+    expect((await config.json()).error.code).toBe("path_not_allowed")
+
+    const traversal = await app.request("/api/v1/context/personal/files/../x", {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "x" }),
+    })
+    expect([403, 404]).toContain(traversal.status)
+  })
+
+  test("rejects symlink parent escape for read and write", async () => {
+    const escapeDir = join(HOME, "outside-personal")
+    await mkdir(escapeDir, { recursive: true })
+    await writeFile(join(escapeDir, "secret.txt"), "secret")
+    await symlink(escapeDir, join(personalDir(USER_A), "memory", "evil")).catch(() => {})
+
+    const read = await app.request("/api/v1/context/personal/files/memory/evil/secret.txt", {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(read.status).toBe(403)
+
+    const write = await app.request("/api/v1/context/personal/files/memory/evil/new.txt", {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "nope" }),
+    })
+    expect(write.status).toBe(403)
   })
 })
 
@@ -725,4 +788,3 @@ describe("workdir symlink parent escape", () => {
     expect(r.status).toBe(403)
   })
 })
-

@@ -33,6 +33,7 @@ import {
 import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel";
 import { A2ASection } from "../components/settings/A2ASection";
 import { SchedulesSection } from "../components/settings/SchedulesSection";
+import { DingTalkBindingSection } from "../components/settings/DingTalkBindingSection";
 // Enterprise admin panels: AdminUsagePanel is an enterprise-only token/member aggregate view.
 import {
   UsersPanel,
@@ -1971,6 +1972,8 @@ function ApiTokensSection() {
           )}
         </p>
       </div>
+
+      <DingTalkBindingSection onTokensChanged={refresh} />
 
       <A2ASection />
     </div>
