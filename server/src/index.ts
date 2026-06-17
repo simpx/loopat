@@ -142,6 +142,50 @@ app.route("/api/v1", buildApiV1())
 import { buildA2A } from "./a2a"
 app.route("/", buildA2A())
 
+// Webhook reverse-proxy — bridge the public front-door to the ops deploy
+// webhook receiver (loopat-ops/deploy/webhook/webhook-server.ts) running on
+// the same box.
+//
+// In dev mode Vite's proxy forwards POST /__deploy → the webhook port. In prod
+// the single bun server IS the front-door (no Vite), so the same request would
+// otherwise fall through to the SPA catch-all. This route restores parity.
+//
+// The webhook port is per-env (daily=9000, pre=9001) — the SAME mapping as
+// webhook-server.ts's DEFAULT_PORT_BY_ENV. The box's app.env injects DEPLOY_ENV
+// (or an explicit DEPLOY_WEBHOOK_PORT override) so this resolves to the local
+// receiver. Auth is unchanged: the X-Deploy-Token header is passed straight
+// through and validated by the webhook server — this route adds no new trust,
+// it only forwards to an already-protected endpoint.
+const WEBHOOK_PORT_BY_ENV: Record<string, number> = { daily: 9000, pre: 9001 }
+const DEPLOY_WEBHOOK_PORT = Number(
+  process.env.DEPLOY_WEBHOOK_PORT ??
+    WEBHOOK_PORT_BY_ENV[process.env.DEPLOY_ENV ?? ""] ??
+    9000,
+)
+const DEPLOY_WEBHOOK_TARGET_HOST = process.env.DEPLOY_WEBHOOK_PROXY_HOST ?? "127.0.0.1"
+
+app.all("/__deploy", async (c) => {
+  const url = new URL(c.req.url)
+  const target = `http://${DEPLOY_WEBHOOK_TARGET_HOST}:${DEPLOY_WEBHOOK_PORT}${url.pathname}${url.search}`
+  try {
+    return await fetch(target, {
+      method: c.req.method,
+      headers: c.req.raw.headers,
+      body: c.req.raw.body,
+      redirect: "manual",
+      // Bun/undici require `duplex` when streaming a request body through fetch;
+      // it isn't in every lib DOM RequestInit, so widen the type rather than
+      // risk an unused-@ts-expect-error when it is present.
+      duplex: "half",
+    } as RequestInit & { duplex: "half" })
+  } catch {
+    return c.json(
+      { ok: false, error: "deploy webhook receiver unreachable", port: DEPLOY_WEBHOOK_PORT },
+      502,
+    )
+  }
+})
+
 // ── workspace serve config ──
 
 function getLocalIp(): string {
