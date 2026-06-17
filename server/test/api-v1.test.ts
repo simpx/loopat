@@ -4,7 +4,7 @@
  * the Playwright e2e suite.
  */
 import { test, expect, describe, beforeAll } from "bun:test"
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, rm, writeFile, symlink } from "node:fs/promises"
 import { join } from "node:path"
 
 process.env.LOOPAT_HOME ??= `/tmp/loopat-api-v1-${process.pid}`
@@ -403,6 +403,324 @@ describe("choices + interrupt validation", () => {
     const r = await app.request(`/api/v1/loops/${id}/interrupt`, {
       method: "POST",
       headers: cookieHeader(SESSION_B),
+    })
+    expect(r.status).toBe(403)
+  })
+})
+
+// ── Restore / Tools / Profiles / Workdir ─────────────────────────────────
+
+describe("POST /loops/{id}/restore", () => {
+  let loopId: string
+
+  beforeAll(async () => {
+    const r = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ title: "restore-me" }),
+    })
+    loopId = (await r.json()).id
+    // Archive it first.
+    await app.request(`/api/v1/loops/${loopId}`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+  })
+
+  test("restore an archived loop → 200", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/restore`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(200)
+    const body = await r.json()
+    expect(body.archived).toBe(false)
+  })
+
+  test("restore a non-archived loop → 400", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/restore`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(400)
+    expect((await r.json()).error.code).toBe("not_archived")
+  })
+
+  test("restore non-owner → 403", async () => {
+    // Archive it again so B can try to restore.
+    await app.request(`/api/v1/loops/${loopId}`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    const r = await app.request(`/api/v1/loops/${loopId}/restore`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_B),
+    })
+    expect(r.status).toBe(403)
+  })
+
+  test("restore unknown loop → 404", async () => {
+    const r = await app.request("/api/v1/loops/loop_deadbeef/restore", {
+      method: "POST",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(404)
+  })
+})
+
+describe("GET /profiles", () => {
+  test("returns array (empty is valid)", async () => {
+    const r = await app.request("/api/v1/profiles", {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(200)
+    const body = await r.json()
+    expect(Array.isArray(body.profiles)).toBe(true)
+  })
+
+  test("requires auth → 401", async () => {
+    const r = await app.request("/api/v1/profiles")
+    expect(r.status).toBe(401)
+  })
+})
+
+describe("GET /loops/{id}/tools/{toolUseId}", () => {
+  let loopId: string
+
+  beforeAll(async () => {
+    const r = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ title: "tool-detail-test" }),
+    })
+    loopId = (await r.json()).id
+  })
+
+  test("unknown tool_use_id → 404", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/tools/tu_nonexistent`, {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(404)
+    expect((await r.json()).error.code).toBe("tool_not_found")
+  })
+
+  test("non-owner → 403", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/tools/tu_anything`, {
+      headers: cookieHeader(SESSION_B),
+    })
+    expect(r.status).toBe(403)
+  })
+})
+
+describe("workdir API", () => {
+  let loopId: string
+  let workdirRoot: string
+
+  beforeAll(async () => {
+    const r = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ title: "workdir-test" }),
+    })
+    loopId = (await r.json()).id
+    // Derive workdir path from LOOPAT_HOME.
+    const rawId = loopId.replace(/^loop_/, "")
+    workdirRoot = join(HOME, "loops", rawId, "workdir")
+    await mkdir(workdirRoot, { recursive: true })
+  })
+
+  test("GET /workdir lists empty dir", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir`, {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(200)
+    const body = await r.json()
+    expect(Array.isArray(body.files)).toBe(true)
+  })
+
+  test("PUT /workdir/{path} creates a text file", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/hello.txt`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "hello world" }),
+    })
+    expect(r.status).toBe(200)
+    const body = await r.json()
+    expect(body.ok).toBe(true)
+    expect(body.path).toBe("hello.txt")
+  })
+
+  test("GET /workdir/{path} reads the file back", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/hello.txt`, {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(200)
+    const body = await r.json()
+    expect(body.content).toBe("hello world")
+    expect(body.encoding).toBe("utf8")
+  })
+
+  test("PUT auto-creates parent dirs", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/sub/deep/file.md`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "# deep" }),
+    })
+    expect(r.status).toBe(200)
+    expect((await r.json()).path).toBe("sub/deep/file.md")
+  })
+
+  test("POST /workdir/upload with multipart", async () => {
+    const formData = new FormData()
+    formData.append("file", new Blob(["binary-content"]), "test.bin")
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/upload`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_A),
+      body: formData,
+    })
+    expect(r.status).toBe(201)
+    const body = await r.json()
+    expect(body.ok).toBe(true)
+    expect(body.path).toBe("test.bin")
+  })
+
+  test("POST /workdir/upload with path subdirectory", async () => {
+    const formData = new FormData()
+    formData.append("file", new Blob(["data"]), "readme.md")
+    formData.append("path", "docs")
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/upload`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_A),
+      body: formData,
+    })
+    expect(r.status).toBe(201)
+    expect((await r.json()).path).toBe("docs/readme.md")
+  })
+
+  test("path traversal blocked: ../etc/passwd", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/..%2F..%2Fetc%2Fpasswd`, {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect([403, 404]).toContain(r.status)
+  })
+
+  test("PUT path traversal blocked", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/..%2F..%2Fetc%2Fevil`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "pwned" }),
+    })
+    expect(r.status).toBe(403)
+    expect((await r.json()).error.code).toBe("path_escape")
+  })
+
+  test("upload path traversal blocked", async () => {
+    const formData = new FormData()
+    formData.append("file", new Blob(["evil"]), "test.txt")
+    formData.append("path", "../../etc")
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/upload`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_A),
+      body: formData,
+    })
+    expect(r.status).toBe(403)
+  })
+
+  test("non-owner blocked on all workdir ops", async () => {
+    for (const path of [
+      `/api/v1/loops/${loopId}/workdir`,
+      `/api/v1/loops/${loopId}/workdir/hello.txt`,
+    ]) {
+      const r = await app.request(path, { headers: cookieHeader(SESSION_B) })
+      expect(r.status).toBe(403)
+    }
+  })
+
+  test("archived loop: write blocked, read allowed", async () => {
+    await app.request(`/api/v1/loops/${loopId}`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    const putR = await app.request(`/api/v1/loops/${loopId}/workdir/blocked.txt`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "nope" }),
+    })
+    expect(putR.status).toBe(400)
+    expect((await putR.json()).error.code).toBe("loop_archived")
+
+    // Read should still work on archived loop.
+    const getR = await app.request(`/api/v1/loops/${loopId}/workdir/hello.txt`, {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(getR.status).toBe(200)
+  })
+})
+
+describe("workdir symlink parent escape", () => {
+  let loopId: string
+  let workdirRoot: string
+  let escapeDir: string
+
+  beforeAll(async () => {
+    // Restore loop from archived state (previous describe archived it).
+    const r = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ title: "symlink-escape-test" }),
+    })
+    loopId = (await r.json()).id
+    const rawId = loopId.replace(/^loop_/, "")
+    workdirRoot = join(HOME, "loops", rawId, "workdir")
+    await mkdir(workdirRoot, { recursive: true })
+
+    // Create an external directory to escape to.
+    escapeDir = join(HOME, "escape-target")
+    await mkdir(escapeDir, { recursive: true })
+    await writeFile(join(escapeDir, "secret.txt"), "SENSITIVE DATA")
+
+    // Create a symlink inside workdir pointing OUTSIDE.
+    const safeLink = join(workdirRoot, "safe")
+    try { await rm(safeLink, { force: true }) } catch {}
+    await symlink(escapeDir, safeLink)
+  })
+
+  test("GET through symlink dir → 403", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/safe/secret.txt`, {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(403)
+    expect((await r.json()).error.code).toBe("path_escape")
+  })
+
+  test("PUT through symlink dir → 403", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/safe/new/evil.txt`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "pwned" }),
+    })
+    expect(r.status).toBe(403)
+    expect((await r.json()).error.code).toBe("path_escape")
+  })
+
+  test("upload path=safe/new → 403", async () => {
+    const formData = new FormData()
+    formData.append("file", new Blob(["evil"]), "evil.txt")
+    formData.append("path", "safe/new")
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/upload`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_A),
+      body: formData,
+    })
+    expect(r.status).toBe(403)
+  })
+
+  test("PUT safe/existing-but-new-name → 403 (intermediate symlink)", async () => {
+    // safe points to /tmp/outside; safe/brand-new.txt: safe exists as symlink.
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/safe/brand-new.txt`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "nope" }),
     })
     expect(r.status).toBe(403)
   })
