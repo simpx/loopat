@@ -12,6 +12,16 @@ function git(key: string, fallback = "unknown") {
 const SERVE_PORT = Number(process.env.LOOPAT_SERVE_PORT ?? 7788)
 const SERVE_DOMAIN = process.env.LOOPAT_SERVE_DOMAIN ?? ""
 
+// Deploy webhook port — per-env (daily=9000, pre=9001), same mapping as the
+// bun server's reverse-proxy and loopat-ops/.../webhook-server.ts. Keep dev
+// (this proxy) and prod (server/src/index.ts) resolving to the same port.
+const WEBHOOK_PORT_BY_ENV: Record<string, number> = { daily: 9000, pre: 9001 }
+const DEPLOY_WEBHOOK_PORT = Number(
+  process.env.DEPLOY_WEBHOOK_PORT ??
+    WEBHOOK_PORT_BY_ENV[process.env.DEPLOY_ENV ?? ""] ??
+    9001,
+)
+
 function previewProxy(): Plugin {
   return {
     name: "loopat-preview-proxy",
@@ -130,7 +140,7 @@ export default defineConfig({
         target: `ws://${process.env.HOST ?? "localhost"}:${process.env.PORT ?? 10001}`,
         ws: true,
       },
-      "/__deploy": { target: `http://${process.env.HOST ?? "localhost"}:9001` },
+      "/__deploy": { target: `http://${process.env.HOST ?? "localhost"}:${DEPLOY_WEBHOOK_PORT}` },
       // External-auth callback paths are matched by the server's catch-all
       // middleware (before the SPA fallback). They must be proxied in dev so
       // Vite doesn't intercept them and serve index.html instead.
