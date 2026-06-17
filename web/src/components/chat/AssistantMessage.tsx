@@ -431,7 +431,15 @@ export default function AssistantMessage() {
     : null;
   const dotTopClass = firstVisiblePart?.type === "text" ? "top-[6px]" : "top-[17px]";
 
+  // assistant-ui's GroupedParts looks parts up by index via tapClientLookup.
+  // During streaming the external-store messages array is reshaped each render
+  // (mergeAssistantStreaks + slice windowing), so a part index can briefly
+  // outrun the current part count and tapClientLookup throws "Index N out of
+  // bounds". Wrap in a silent, self-resetting boundary: swallow the transient
+  // crash and retry once the part count / running state settles.
+  const partsCount = Array.isArray(messageParts) ? messageParts.length : 0;
   const children = (
+    <ErrorBoundary name="GroupedParts" resetKey={partsCount + ":" + isRunning} silent>
     <MessagePrimitive.GroupedParts
       groupBy={(part) => {
         if (part.type === "reasoning")
@@ -558,6 +566,7 @@ export default function AssistantMessage() {
         }
       }}
     </MessagePrimitive.GroupedParts>
+    </ErrorBoundary>
   );
 
   return (
