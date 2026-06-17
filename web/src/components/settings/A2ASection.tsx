@@ -4,7 +4,7 @@
  * that A2A-created loops use, and (re)generate the service key.
  */
 import { useEffect, useState } from "react"
-import { getA2A, saveA2A, regenA2AKey, type A2ASettings } from "../../api"
+import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView, type A2ASkill } from "../../api"
 
 function CopyRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false)
@@ -29,6 +29,7 @@ export function A2ASection() {
   const [profiles, setProfiles] = useState<string[]>([])
   const [vault, setVault] = useState("")
   const [repo, setRepo] = useState("")
+  const [skills, setSkills] = useState<A2ASkill[]>([])
   const [saving, setSaving] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
   const [newKey, setNewKey] = useState<string | null>(null)
@@ -43,8 +44,15 @@ export function A2ASection() {
     setProfiles(r.profiles)
     setVault(r.vault)
     setRepo(r.repo ?? "")
+    setSkills(r.card.skills ?? [])
   }
   useEffect(() => { load() }, [])
+
+  const updateSkill = (i: number, patch: Partial<A2ASkill>) =>
+    setSkills((cur) => cur.map((s, idx) => idx === i ? { ...s, ...patch } : s))
+  const addSkill = () =>
+    setSkills((cur) => [...cur, { id: `skill_${cur.length + 1}`, name: "", description: "", tags: [], streaming: true }])
+  const removeSkill = (i: number) => setSkills((cur) => cur.filter((_, idx) => idx !== i))
 
   const toggleProfile = (p: string) =>
     setProfiles((cur) => (cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p]))
@@ -52,7 +60,7 @@ export function A2ASection() {
   const save = async () => {
     setSaving(true)
     try {
-      const ok = await saveA2A({ card: { name, description }, profiles, vault, repo })
+      const ok = await saveA2A({ card: { name, description, skills }, profiles, vault, repo })
       if (ok) {
         setSavedFlash(true)
         setTimeout(() => setSavedFlash(false), 1500)
@@ -109,6 +117,41 @@ export function A2ASection() {
           rows={2}
           className="w-full px-2 py-1 rounded border border-gray-300 text-[12px] resize-none focus:outline-none focus:border-gray-500"
         />
+
+        {/* Skills editor */}
+        <div className="flex items-center justify-between pt-1">
+          <span className="text-[11px] text-gray-500">
+            Skills <span className="text-gray-400">— 留空则用内置「开发任务」技能；clients 据 skill 判定能力/流式</span>
+          </span>
+          <button onClick={addSkill} className="text-[11px] px-2 h-6 rounded border border-gray-300 text-gray-700 hover:bg-gray-50">+ skill</button>
+        </div>
+        {skills.length === 0 ? (
+          <div className="text-[11px] text-gray-400 italic">no custom skills（用默认开发技能）</div>
+        ) : (
+          <div className="space-y-1.5">
+            {skills.map((sk, i) => (
+              <div key={i} className="rounded border border-gray-200 p-2 space-y-1.5">
+                <div className="flex gap-1.5">
+                  <input value={sk.id} onChange={(e) => updateSkill(i, { id: e.target.value })} placeholder="id (e.g. cs_qa)"
+                    className="w-32 h-7 px-1.5 rounded border border-gray-200 text-[11px] font-mono focus:outline-none focus:border-gray-400" />
+                  <input value={sk.name} onChange={(e) => updateSkill(i, { name: e.target.value })} placeholder="name"
+                    className="flex-1 h-7 px-1.5 rounded border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
+                  <button onClick={() => removeSkill(i)} className="text-[11px] text-red-600 hover:text-red-700 px-1">remove</button>
+                </div>
+                <textarea value={sk.description} onChange={(e) => updateSkill(i, { description: e.target.value })} placeholder="what this skill does"
+                  rows={2} className="w-full px-1.5 py-1 rounded border border-gray-200 text-[11px] resize-none focus:outline-none focus:border-gray-400" />
+                <div className="flex items-center gap-3">
+                  <input value={(sk.tags ?? []).join(", ")} onChange={(e) => updateSkill(i, { tags: e.target.value.split(",").map((t) => t.trim()).filter(Boolean) })}
+                    placeholder="tags (comma-separated)" className="flex-1 h-6 px-1.5 rounded border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
+                  <label className="flex items-center gap-1 text-[11px] text-gray-600 shrink-0">
+                    <input type="checkbox" checked={sk.streaming !== false} onChange={(e) => updateSkill(i, { streaming: e.target.checked })} />
+                    streaming
+                  </label>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
       </div>
 
       {/* Default profiles + vault */}
@@ -170,7 +213,7 @@ export function A2ASection() {
           disabled={saving}
           className="text-[12px] px-3 h-8 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
         >
-          {saving ? "Saving..." : "Save"}
+          {saving ? "Saving…" : "Save"}
         </button>
         {savedFlash && <span className="text-[11px] text-green-700">saved</span>}
       </div>
@@ -186,11 +229,11 @@ export function A2ASection() {
             disabled={keyBusy}
             className="text-[11px] px-2 h-6 rounded border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-40"
           >
-            {keyBusy ? "..." : a2a.hasKey ? "regenerate" : "generate"}
+            {keyBusy ? "…" : a2a.hasKey ? "regenerate" : "generate"}
           </button>
         </div>
         <p className="text-[11px] text-gray-500 leading-relaxed">
-          The orchestrator presents this token (<code className="bg-gray-100 px-1 rounded text-[10px]">Authorization: Bearer ...</code>) to call your agent. Calls run as you, with your providers/keys.
+          The orchestrator presents this token (<code className="bg-gray-100 px-1 rounded text-[10px]">Authorization: Bearer …</code>) to call your agent. Calls run as you, with your providers/keys.
         </p>
         {newKey && (
           <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 space-y-1">
@@ -199,6 +242,198 @@ export function A2ASection() {
           </div>
         )}
       </div>
+
+      {/* Per-token profiles: each token can drive a different profile/vault */}
+      <TokenManager
+        tokens={a2a.tokens ?? []}
+        availableProfiles={a2a.availableProfiles}
+        availableVaults={a2a.availableVaults}
+        endpoint={a2a.endpoint}
+        onChanged={load}
+      />
+    </div>
+  )
+}
+
+/** Multiple A2A tokens, each with its own profile/vault override (falls back to
+ *  the user-level defaults above when left empty). */
+function TokenManager({
+  tokens,
+  availableProfiles,
+  availableVaults,
+  endpoint,
+  onChanged,
+}: {
+  tokens: A2ATokenView[]
+  availableProfiles: string[]
+  availableVaults: string[]
+  endpoint: string
+  onChanged: () => void
+}) {
+  const [newLabel, setNewLabel] = useState("")
+  const [busy, setBusy] = useState(false)
+  const [revealed, setRevealed] = useState<{ label: string; token: string } | null>(null)
+
+  const create = async () => {
+    if (busy) return
+    setBusy(true)
+    const r = await createA2AToken({ label: newLabel.trim() || "a2a-token" })
+    setBusy(false)
+    if (r) { setRevealed({ label: newLabel.trim() || "a2a-token", token: r.token }); setNewLabel(""); onChanged() }
+  }
+
+  return (
+    <div className="border-t border-gray-100 pt-3 space-y-2">
+      <div className="text-[11px] font-medium text-gray-600">
+        Per-token profiles
+        <span className="ml-1 font-normal text-gray-400">— 每个 token 可走不同 profile / vault；留空则用上面的默认</span>
+      </div>
+
+      <div className="flex gap-2">
+        <input
+          value={newLabel}
+          onChange={(e) => setNewLabel(e.target.value)}
+          placeholder="new token label (e.g. customer-service)"
+          className="flex-1 text-[12px] px-2 h-7 rounded border border-gray-200 focus:outline-none focus:border-gray-400"
+        />
+        <button onClick={create} disabled={busy}
+          className="text-[11px] px-2.5 h-7 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">
+          {busy ? "..." : "+ token"}
+        </button>
+      </div>
+
+      {revealed && (
+        <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 space-y-1">
+          <div className="text-[11px] text-amber-800">token「{revealed.label}」— copy now, shown once:</div>
+          <CopyRow label="Token" value={revealed.token} />
+        </div>
+      )}
+
+      {tokens.length === 0 ? (
+        <div className="text-[11px] text-gray-400 italic">no tokens yet</div>
+      ) : (
+        <div className="space-y-2">
+          {tokens.map((t) => (
+            <TokenRow key={t.tokenId} token={t} availableProfiles={availableProfiles} availableVaults={availableVaults} endpoint={endpoint} onChanged={onChanged} />
+          ))}
+        </div>
+      )}
+    </div>
+  )
+}
+
+function TokenRow({
+  token,
+  availableProfiles,
+  availableVaults,
+  endpoint,
+  onChanged,
+}: {
+  token: A2ATokenView
+  availableProfiles: string[]
+  availableVaults: string[]
+  endpoint: string
+  onChanged: () => void
+}) {
+  const [open, setOpen] = useState(false)
+  const [profiles, setProfiles] = useState<string[]>(token.profiles ?? [])
+  const [vault, setVault] = useState(token.vault ?? "")
+  const [cardName, setCardName] = useState(token.card?.name ?? "")
+  const [cardDesc, setCardDesc] = useState(token.card?.description ?? "")
+  const [cardSkills, setCardSkills] = useState<A2ASkill[]>(token.card?.skills ?? [])
+  const [busy, setBusy] = useState(false)
+  const card = { name: cardName, description: cardDesc, skills: cardSkills }
+  const cardDirty = JSON.stringify(card) !== JSON.stringify({ name: token.card?.name ?? "", description: token.card?.description ?? "", skills: token.card?.skills ?? [] })
+  const dirty = JSON.stringify([...profiles].sort()) !== JSON.stringify([...(token.profiles ?? [])].sort()) || vault !== (token.vault ?? "") || cardDirty
+
+  const toggle = (p: string) => setProfiles((cur) => cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p])
+  const save = async () => { setBusy(true); await updateA2AToken(token.tokenId, { profiles, vault, card }); setBusy(false); onChanged() }
+  const remove = async () => { if (!confirm(`Delete token「${token.label}」?`)) return; setBusy(true); await deleteA2AToken(token.tokenId); setBusy(false); onChanged() }
+  const updSkill = (i: number, patch: Partial<A2ASkill>) => setCardSkills((cur) => cur.map((s, idx) => idx === i ? { ...s, ...patch } : s))
+  const addSkill = () => setCardSkills((cur) => [...cur, { id: `skill_${cur.length + 1}`, name: "", description: "", tags: [], streaming: true }])
+  const rmSkill = (i: number) => setCardSkills((cur) => cur.filter((_, idx) => idx !== i))
+  const cardUrl = `${endpoint}/token/${token.tokenId}/agent-card.json`
+
+  // Collapsed summary of the saved (not in-progress) config.
+  const summary =
+    (token.card?.name ? `card: ${token.card.name} · ` : "") +
+    (token.profiles && token.profiles.length ? token.profiles.join(", ") : "default profile") +
+    (token.vault ? ` · vault ${token.vault}` : "")
+
+  return (
+    <div className="rounded border border-gray-200">
+      {/* Header row — click to expand */}
+      <button
+        type="button"
+        onClick={() => setOpen((o) => !o)}
+        className="w-full flex items-center justify-between px-2.5 py-1.5 hover:bg-gray-50 text-left"
+      >
+        <span className="flex items-center gap-2 min-w-0">
+          <span className={`text-gray-400 text-[10px] transition-transform ${open ? "rotate-90" : ""}`}>▶</span>
+          <span className="text-[12px] font-medium text-gray-700 shrink-0">{token.label}</span>
+          <span className="text-[10px] text-gray-400 truncate">{summary}</span>
+        </span>
+        <span className="flex items-center gap-2 shrink-0">
+          {dirty && <span className="text-[10px] text-amber-600">未保存</span>}
+          <span className="text-[10px] text-gray-400">{open ? "收起" : "配置"}</span>
+        </span>
+      </button>
+
+      {open && (
+        <div className="px-2.5 pb-2 pt-1 space-y-1.5 border-t border-gray-100">
+          <div className="flex flex-wrap gap-1">
+            {availableProfiles.length === 0 ? (
+              <span className="text-[11px] text-gray-400 italic">no profiles in knowledge repo</span>
+            ) : availableProfiles.map((p) => (
+              <button key={p} onClick={() => toggle(p)}
+                className={profiles.includes(p)
+                  ? "text-[11px] px-2 h-6 rounded border border-gray-800 bg-gray-800 text-white"
+                  : "text-[11px] px-2 h-6 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"}>
+                {p}
+              </button>
+            ))}
+          </div>
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <span className="text-[11px] text-gray-400">vault</span>
+              <select value={vault} onChange={(e) => setVault(e.target.value)}
+                className="text-[11px] px-1.5 h-6 rounded border border-gray-200">
+                <option value="">(default)</option>
+                {availableVaults.map((v) => <option key={v} value={v}>{v}</option>)}
+              </select>
+              <span className="text-[10px] text-gray-400">{profiles.length === 0 ? "用默认 profile" : `${profiles.length} profile`}</span>
+            </div>
+            <div className="flex items-center gap-2">
+              {dirty && <button onClick={save} disabled={busy} className="text-[11px] px-2 h-6 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{busy ? "..." : "save"}</button>}
+              <button onClick={remove} disabled={busy} className="text-[11px] text-red-600 hover:text-red-700">delete</button>
+            </div>
+          </div>
+
+          {/* Per-token agent card — this token exposes its own agent identity */}
+          <div className="border-t border-gray-100 pt-1.5 space-y-1.5">
+            <div className="text-[10px] font-medium text-gray-500">Agent card（此 token 对外身份；留空则用用户级 card）</div>
+            <input value={cardName} onChange={(e) => setCardName(e.target.value)} placeholder="card name (e.g. SRE 诊断助手)"
+              className="w-full h-6 px-1.5 rounded border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
+            <textarea value={cardDesc} onChange={(e) => setCardDesc(e.target.value)} placeholder="description（这个 agent 对外能干啥）" rows={2}
+              className="w-full px-1.5 py-1 rounded border border-gray-200 text-[11px] resize-none focus:outline-none focus:border-gray-400" />
+            <div className="flex items-center justify-between">
+              <span className="text-[10px] text-gray-400">skills</span>
+              <button onClick={addSkill} className="text-[10px] px-1.5 h-5 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">+ skill</button>
+            </div>
+            {cardSkills.map((sk, i) => (
+              <div key={i} className="flex items-center gap-1">
+                <input value={sk.id} onChange={(e) => updSkill(i, { id: e.target.value })} placeholder="id"
+                  className="w-24 h-5 px-1 rounded border border-gray-200 text-[10px] font-mono" />
+                <input value={sk.name} onChange={(e) => updSkill(i, { name: e.target.value })} placeholder="name"
+                  className="flex-1 h-5 px-1 rounded border border-gray-200 text-[10px]" />
+                <label className="flex items-center gap-0.5 text-[10px] text-gray-500"><input type="checkbox" checked={sk.streaming !== false} onChange={(e) => updSkill(i, { streaming: e.target.checked })} />流式</label>
+                <button onClick={() => rmSkill(i)} className="text-[10px] text-red-500">×</button>
+              </div>
+            ))}
+            <div className="text-[10px] text-gray-400 break-all">card URL: <code className="bg-gray-50 px-1 rounded">{cardUrl}</code></div>
+          </div>
+        </div>
+      )}
     </div>
   )
 }

@@ -175,7 +175,7 @@ has an API:
 
 ## Example C — an internal platform
 
-An internal platform (Aone, an in-house Gitee, etc.) is a loopat backend the
+An internal platform (internal-git, an in-house Gitee, etc.) is a loopat backend the
 moment it can satisfy the five-capability contract. To integrate one, wire up:
 
 - **an OAuth app / SSO** so loopat can authenticate users (capability 1);

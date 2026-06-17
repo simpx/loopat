@@ -1,6 +1,6 @@
 import { existsSync, statSync } from "node:fs"
-import { mkdir, readFile, writeFile } from "node:fs/promises"
-import { dirname, join } from "node:path"
+import { mkdir, readFile, realpath, rm, writeFile } from "node:fs/promises"
+import { dirname, join, normalize, isAbsolute } from "node:path"
 import {
   personalLoopatConfigPath,
   personalLoopatDir,
@@ -8,6 +8,7 @@ import {
   personalVaultDir,
   personalVaultEnvPath,
   personalVaultEnvsDir,
+  personalVaultMountsHomeDir,
   workspaceDir,
   workspaceLoopatRoot,
   personalKnowledgeLoopatRoot,
@@ -39,18 +40,51 @@ export type WorkspaceClaudeJson = {
   enabledPlugins?: Record<string, boolean>
 }
 
+export type ModelTier = "opus" | "sonnet" | "haiku"
+
+/** Infer tier from an Anthropic model ID. Returns undefined for non-Anthropic models. */
+export function inferTier(modelId: string): ModelTier | undefined {
+  if (/^claude-opus-/i.test(modelId)) return "opus"
+  if (/^claude-sonnet-/i.test(modelId)) return "sonnet"
+  if (/^claude-haiku-/i.test(modelId)) return "haiku"
+  return undefined
+}
+
+/** Resolve tier for a model: explicit tier wins, then infer from ID. */
+export function resolveTier(model: ModelEntry): ModelTier | undefined {
+  return model.tier ?? inferTier(model.id)
+}
+
 /** A model entry within a provider's model list. */
 export type ModelEntry = {
   id: string
+  /** Per-model enable toggle (enterprise flat-toggle model — default true). */
   enabled?: boolean
   /** Per-model context-window override (takes precedence over provider-level). */
   maxContextTokens?: number
+  tier?: ModelTier
+}
+
+/** On-disk models can be a plain string or a structured object. */
+export type ModelEntryDisk =
+  | string
+  | { id: string; enabled?: boolean; maxContextTokens?: number; tier?: ModelTier }
+
+/** Normalize a disk model entry to the canonical ModelEntry shape. */
+export function normalizeModelEntry(m: ModelEntryDisk): ModelEntry {
+  if (typeof m === "string") return { id: m, enabled: true }
+  return {
+    id: m.id,
+    enabled: m.enabled !== false,
+    ...(m.maxContextTokens ? { maxContextTokens: m.maxContextTokens } : {}),
+    ...(m.tier ? { tier: m.tier } : {}),
+  }
 }
 
 export type ProviderPreset = {
   name: string
   baseUrl: string
-  models: string[]
+  models: ModelEntryDisk[]
 }
 
 export type MiseToolPreset = {
@@ -72,7 +106,7 @@ export type PresetsData = {
  */
 export type ProviderConfigDisk = {
   model?: string          // legacy single-model; migrated to models[] on read
-  models?: ModelEntry[]   // canonical multi-model format
+  models?: ModelEntryDisk[]
   baseUrl: string
   apiKey?: string
   /** Which HTTP auth header the resolved key is sent as. "bearer" →
@@ -80,13 +114,19 @@ export type ProviderConfigDisk = {
    *  x-api-key (ANTHROPIC_API_KEY). Needed for Anthropic-compatible
    *  gateways (e.g. bailian claude-code-proxy) that only accept Bearer. */
   authScheme?: "bearer"
+  /** Provider-level context-window override. */
   maxContextTokens?: number
   enabled?: boolean       // provider-level toggle, default true
+  /** Per-tier model. Written → passed as ANTHROPIC_DEFAULT_*_MODEL; absent → CC native. */
+  opus_model?: string
+  sonnet_model?: string
+  haiku_model?: string
+  /** Subagent model → CLAUDE_CODE_SUBAGENT_MODEL. Absent → CC native. */
+  agent_model?: string
 }
 
 /** Runtime/resolved shape — apiKey is the actual string after resolution. */
 export type ProviderConfig = {
-  /** Canonical model list (at least one entry after migration). */
   models: ModelEntry[]
   baseUrl: string
   /** Resolved at load time: `${VAR}` references in the disk apiKey are
@@ -106,11 +146,22 @@ export type ProviderConfig = {
    */
   maxContextTokens?: number
   enabled: boolean
+  opus_model?: string
+  sonnet_model?: string
+  haiku_model?: string
+  agent_model?: string
 }
 
 export type RemoteSpec = {
   /** clone URL; empty string or omitted = local-only, don't clone */
   git?: string
+  /** Structured repo ref for git-host PR/MR creation (cross-review). Stored
+   *  explicitly rather than parsed from `git`: GitLab nested namespaces
+   *  (group/subgroup/project) make URL parsing fragile. `owner` is the full
+   *  namespace path, `name` the project. Optional — when absent, the cross-
+   *  review path falls back to parsing the repo's origin URL. */
+  owner?: string
+  name?: string
 }
 
 /** A repo registered for spawn-loop use, cloned to context/repos/<name>/. */
@@ -185,38 +236,6 @@ export type OperatorMount = {
  * Per-user pieces (sandbox, providers, default provider) live in
  * personal/<user>/.loopat/config.json — see PersonalConfig.
  */
-/**
- * Workspace-wide git provider for auto-provisioning users' personal repos.
- * admin-configured single provider (antcode or github). When set, registering
- * users can opt into "managed repo" — server uses `token` to create a repo
- * under `groupPath` and attach a deploy key. `token` is stored as plaintext
- * here (admin-only file, never echoed to non-admin clients).
- */
-export type GitProviderConfig = {
-  kind: "antcode" | "github"
-  /** REST API root WITHOUT a version suffix. Examples:
-   *    antcode → "https://code.alibaba-inc.com/api"  (provider adds /v3)
-   *    github  → "https://api.github.com"
-   *  For back-compat a trailing /v3 or /v4 is stripped at use time. */
-  apiBase: string
-  /** Group / org under which user repos are created. */
-  groupPath: string
-  /** Service-account token with create-project + manage-deploy-keys scope.
-   *  Empty string = unconfigured (provider effectively off). */
-  token: string
-  /** Repo name template. `{username}` is replaced at provision time. */
-  repoNameTemplate: string
-  /** Deploy key title template. `{username}` is replaced. */
-  deployKeyTitle: string
-  /** SSH host for git URLs (e.g. "code.alibaba-inc.com"). */
-  sshHost: string
-  /** SSH user (typically "git"). */
-  sshUser: string
-  /** Optional ssh-keyscan line(s) pre-seeded into sandbox known_hosts so the
-   *  first push doesn't prompt. Admin pastes from `ssh-keyscan <host>`. */
-  knownHostsEntry?: string
-}
-
 export type WorkspaceConfig = {
   /** Workspace-default entry pointer to the knowledge repo. The notes remote
    *  lives INSIDE the knowledge repo's .loopat/config.json (KnowledgeConfig) —
@@ -240,8 +259,6 @@ export type WorkspaceConfig = {
   serveHttps?: boolean
   /** Custom port to show in share URL (does not affect actual server listen port). */
   serveDisplayPort?: number
-  /** Admin-configured git provider for managed personal repos. */
-  gitProvider?: GitProviderConfig
   /** Enable standard serve (subdomain-based, serve-rs). */
   serveEnabled?: boolean
   /** Enable dynamic port forwarding (port-proxy). */
@@ -265,6 +282,16 @@ export type WorkspaceConfig = {
 }
 
 /**
+ * Per-user onboarding state — tracks whether the first-run onboarding has
+ * been started / completed for this user.
+ */
+export type OnboardingState = {
+  status: "started" | "done"
+  loopId?: string
+  at: string
+}
+
+/**
  * Personal config (personal/<user>/.loopat/config.json): per-user, kept in
  * each driver's personal/ tree.
  *
@@ -283,12 +310,6 @@ export type WorkspaceConfig = {
  *     `vault/mounts/home/<rel>/...` is auto-bound at $HOME/<rel>/...
  *     There is no `envs` or `mounts` field — filesystem layout IS the spec.
  */
-export type OnboardingState = {
-  status: "started" | "done"
-  loopId?: string
-  at: string
-}
-
 export type PersonalConfigDisk = {
   /** Mixed: "default" key is a string, all other keys are providers. */
   providers: Record<string, ProviderConfigDisk | string>
@@ -336,18 +357,52 @@ export function parseDefault(raw: string): { providerName: string; modelId?: str
   }
 }
 
+/**
+ * Pick a provider from personal + workspace configs given a candidate list,
+ * applying the priority order:
+ *   1. explicit candidates (caller-supplied: WS override, loop.meta.config)
+ *   2. personal config's `default` field
+ *   3. workspace config's `default` field
+ *   4. enumeration (personal first, then workspace)
+ *
+ * `requireKey=true` skips providers with empty apiKey and keeps walking.
+ * Returns null when no match found.
+ */
+export function pickProvider(
+  pCfg: { default: string; providers: Record<string, ProviderConfig> },
+  wCfg: { default?: string; providers?: Record<string, ProviderConfig> },
+  candidateNames: (string | null | undefined)[],
+  requireKey: boolean,
+): { name: string; provider: ProviderConfig } | null {
+  const names = [
+    ...candidateNames,
+    pCfg.default ? parseDefault(pCfg.default).providerName : undefined,
+    wCfg.default ? parseDefault(wCfg.default).providerName : undefined,
+    ...Object.keys(pCfg.providers),
+    ...Object.keys(wCfg.providers ?? {}),
+  ].filter(Boolean) as string[]
+  const seen = new Set<string>()
+  for (const name of names) {
+    if (seen.has(name)) continue
+    seen.add(name)
+    const p = pCfg.providers[name] ?? wCfg.providers?.[name]
+    if (p && p.enabled !== false && (!requireKey || p.apiKey)) return { name, provider: p }
+  }
+  return null
+}
+
 /** Preset providers with Anthropic-compatible endpoints. loopat uses the
  *  Claude Agent SDK which speaks the Anthropic Messages API — only providers
  *  that expose an Anthropic-compatible endpoint work directly.
  *  Each provider is disabled by default; the user supplies an API key. */
-import { PROVIDER_PRESETS } from "./presets"
+import { DEFAULT_PROVIDER_PRESETS } from "./presets"
 
 function buildPresetProviders(): Record<string, ProviderConfig> {
   return Object.fromEntries(
-    PROVIDER_PRESETS.map(p => [
+    DEFAULT_PROVIDER_PRESETS.map(p => [
       p.name,
       {
-        models: p.models.map(id => ({ id, enabled: true })),
+        models: p.models.map(m => normalizeModelEntry(m as ModelEntryDisk)),
         baseUrl: p.baseUrl,
         apiKey: "",
         enabled: false,
@@ -356,13 +411,20 @@ function buildPresetProviders(): Record<string, ProviderConfig> {
   )
 }
 
+function firstPresetDefault(): string {
+  const first = DEFAULT_PROVIDER_PRESETS[0]
+  if (!first) return ""
+  const firstModel = normalizeModelEntry(first.models[0] as ModelEntryDisk)
+  return `${first.name}/${firstModel.id}`
+}
+
 const WORKSPACE_TEMPLATE: WorkspaceConfig = {
   knowledge: { git: "" },
   providers: buildPresetProviders(),
 }
 
 const PERSONAL_TEMPLATE: PersonalConfig = {
-  default: PROVIDER_PRESETS[0] ? `${PROVIDER_PRESETS[0].name}/${PROVIDER_PRESETS[0].models[0]}` : "",
+  default: firstPresetDefault(),
   providers: buildPresetProviders(),
   vaultEnvs: {},
   repos: [],
@@ -373,11 +435,11 @@ const PERSONAL_TEMPLATE: PersonalConfig = {
 const PERSONAL_DISK_TEMPLATE: PersonalConfigDisk = {
   providers: (() => {
     const providers: Record<string, ProviderConfigDisk | string> = {
-      default: PROVIDER_PRESETS[0] ? `${PROVIDER_PRESETS[0].name}/${PROVIDER_PRESETS[0].models[0]}` : "",
+      default: firstPresetDefault(),
     }
-    for (const p of PROVIDER_PRESETS) {
+    for (const p of DEFAULT_PROVIDER_PRESETS) {
       providers[p.name] = {
-        models: p.models.map(id => ({ id, enabled: true })),
+        models: p.models.map(m => normalizeModelEntry(m as ModelEntryDisk)),
         baseUrl: p.baseUrl,
         enabled: false,
       }
@@ -409,7 +471,7 @@ export async function loadConfig(): Promise<WorkspaceConfig> {
   const parsed = JSON.parse(raw) as WorkspaceConfig
   // Normalize legacy single-model providers to canonical models[] format.
   if (parsed.providers) {
-    for (const [name, p] of Object.entries(parsed.providers)) {
+    for (const [, p] of Object.entries(parsed.providers)) {
       const disk = p as any
       if (!disk.models && disk.model) {
         ;(p as any).models = [{ id: disk.model, enabled: true }]
@@ -515,10 +577,11 @@ export async function loadPersonalConfig(
       const vaultPath = join(personalVaultDir(user, vault), (p.apiKey as any).vault as string)
       try { apiKey = (await readFile(vaultPath, "utf8")).trim() } catch {}
     }
-    // Normalize legacy single-model to canonical models[] format.
-    const models: ModelEntry[] = p.models && p.models.length > 0
-      ? p.models.map(m => ({ id: m.id, enabled: m.enabled !== false }))
-      : (p.model ? [{ id: p.model, enabled: true }] : [])
+    // Normalize: mixed string|object → canonical ModelEntry[]; legacy single
+    // `model` migrates to a one-element list.
+    const models: ModelEntry[] = Array.isArray(p.models) && p.models.length > 0
+      ? p.models.map(m => normalizeModelEntry(m as ModelEntryDisk))
+      : (p.model ? [normalizeModelEntry(p.model)] : [])
     providers[name] = {
       models,
       baseUrl: typeof p.baseUrl === "string" ? p.baseUrl.trim() : p.baseUrl,
@@ -526,6 +589,10 @@ export async function loadPersonalConfig(
       enabled: p.enabled !== false,
       ...(p.authScheme === "bearer" ? { authScheme: "bearer" as const } : {}),
       ...(p.maxContextTokens ? { maxContextTokens: p.maxContextTokens } : {}),
+      ...(typeof p.opus_model === "string" && p.opus_model ? { opus_model: p.opus_model } : {}),
+      ...(typeof p.sonnet_model === "string" && p.sonnet_model ? { sonnet_model: p.sonnet_model } : {}),
+      ...(typeof p.haiku_model === "string" && p.haiku_model ? { haiku_model: p.haiku_model } : {}),
+      ...(typeof p.agent_model === "string" && p.agent_model ? { agent_model: p.agent_model } : {}),
     }
   }
 
@@ -545,8 +612,20 @@ export async function loadPersonalConfig(
 // The user's A2A agent: editable card fields + which profiles/vault loops
 // created by A2A use. No secrets (the credential is the user's API token), so
 // it's plain JSON next to config.json. `$LOOPAT_HOME/personal/<user>/.loopat/a2a.json`.
+export type A2ASkill = {
+  id: string
+  name: string
+  description: string
+  tags?: string[]
+  examples?: string[]
+  /** Whether this skill advertises SSE streaming (text/event-stream) in its
+   *  outputModes — clients (e.g. 研小喵) gate streaming on this. Default true. */
+  streaming?: boolean
+}
 export type A2AUserConfig = {
-  card?: { name?: string; description?: string }
+  // `skills`: custom A2A skills advertised on the agent card. Empty/absent =>
+  // the built-in "general development task" skill (see a2a.ts agentCard).
+  card?: { name?: string; description?: string; skills?: A2ASkill[] }
   profiles?: string[]
   vault?: string
   /** Default repo (name from PersonalConfig.repos) for loops created via A2A.
@@ -583,6 +662,23 @@ export function getActiveProvider(cfg: PersonalConfig): { name: string; provider
   const { providerName } = parseDefault(raw)
   if (!providerName || !cfg.providers[providerName]) return null
   return { name: providerName, provider: cfg.providers[providerName] }
+}
+
+export function getModelByTier(
+  provider: ProviderConfig,
+  tier: ModelTier,
+): ModelEntry | undefined {
+  const exact = provider.models.find(m => resolveTier(m) === tier)
+  if (exact) return exact
+  const fallbackOrder: ModelTier[] =
+    tier === "haiku"  ? ["sonnet", "opus"] :
+    tier === "opus"   ? ["sonnet"] :
+                        ["opus", "haiku"]
+  for (const fb of fallbackOrder) {
+    const m = provider.models.find(m => resolveTier(m) === fb)
+    if (m) return m
+  }
+  return provider.models[0]
 }
 
 /**
@@ -709,6 +805,11 @@ export async function savePersonalDisk(
       if (p.authScheme !== undefined && p.authScheme !== "bearer") {
         return { ok: false, error: `provider "${name}" authScheme must be "bearer" if set` }
       }
+      for (const f of ["opus_model", "sonnet_model", "haiku_model", "agent_model"] as const) {
+        if (p[f] !== undefined && (typeof p[f] !== "string" || !p[f])) {
+          return { ok: false, error: `provider "${name}" ${f} must be a non-empty string` }
+        }
+      }
     }
     const defName = patch.providers.default
     if (typeof defName === "string" && defName) {
@@ -783,6 +884,123 @@ export async function deleteVaultEnv(user: string, vault: string, name: string):
   clearPersonalCache(user)
 }
 
+/**
+ * Validate + normalize a $HOME-relative mount path. The path the user types in
+ * the Mount tab (e.g. `.npmrc`, `.config/foo/bar.toml`) is bound at
+ * `$HOME/<rel>` at spawn time via the `mounts/home/<rel>` convention. We must
+ * reject anything that would escape the mounts dir (absolute paths, `..`
+ * segments) so a malicious path can't write outside the vault.
+ * Returns the cleaned relative path, or null if invalid.
+ */
+function normalizeMountRel(rel: string): string | null {
+  const trimmed = rel.trim().replace(/^\/+/, "")
+  if (!trimmed) return null
+  if (isAbsolute(trimmed)) return null
+  const norm = normalize(trimmed)
+  if (norm === ".." || norm.startsWith("../") || norm.includes("/../") || norm.startsWith("/")) return null
+  if (norm === "." || norm === "") return null
+  return norm
+}
+
+/**
+ * realpath-based containment guard. `normalizeMountRel` only does string-level
+ * checks; it can't see a pre-existing symlink under `mounts/home/` that points
+ * outside the vault. If such a symlink exists, a write/delete through it would
+ * escape. Resolve both the mounts base and the target's parent dir and assert
+ * the parent stays inside the base. If the parent doesn't exist yet (e.g. we
+ * just mkdir'd it, or nothing's there to delete) there's no symlink to follow,
+ * so we allow it. Defense in depth on top of `normalizeMountRel`.
+ */
+async function mountParentEscapes(mountsBase: string, target: string): Promise<boolean> {
+  try {
+    const realBase = await realpath(mountsBase)
+    const realParent = await realpath(dirname(target))
+    return realParent !== realBase && !realParent.startsWith(realBase + "/")
+  } catch {
+    // mountsBase or parent doesn't exist yet → no symlink risk → allow.
+    return false
+  }
+}
+
+/**
+ * Write a mount file into the vault's `mounts/home/<rel>`. Bound at
+ * `$HOME/<rel>` in every loop the user spawns. Content is plain bytes; on
+ * commit/push the git-crypt filter (`.gitattributes` covers `.loopat/vaults/**`)
+ * encrypts it at rest. Caller must push afterwards to persist to origin.
+ */
+export async function writeVaultMount(
+  user: string,
+  vault: string,
+  rel: string,
+  content: Uint8Array | string,
+): Promise<{ ok: true; path: string } | { ok: false; error: string }> {
+  const safe = normalizeMountRel(rel)
+  if (!safe) return { ok: false, error: `invalid mount path "${rel}"` }
+  const mountsBase = personalVaultMountsHomeDir(user, vault)
+  const writeAt = join(mountsBase, safe)
+  await mkdir(dirname(writeAt), { recursive: true })
+  // realpath escape guard: a pre-existing symlink under mounts/home/ could make
+  // the resolved parent land outside the vault. Reject before writing.
+  if (await mountParentEscapes(mountsBase, writeAt)) {
+    return { ok: false, error: `mount path escapes vault: "${rel}"` }
+  }
+  await writeFile(writeAt, content)
+  clearPersonalCache(user)
+  return { ok: true, path: writeAt }
+}
+
+/** Delete a mount file. No-op if missing. Returns false on invalid path. */
+export async function deleteVaultMount(
+  user: string,
+  vault: string,
+  rel: string,
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const safe = normalizeMountRel(rel)
+  if (!safe) return { ok: false, error: `invalid mount path "${rel}"` }
+  const mountsBase = personalVaultMountsHomeDir(user, vault)
+  const p = join(mountsBase, safe)
+  // Same realpath escape guard as writeVaultMount: refuse to delete through a
+  // pre-existing symlink that resolves outside the vault.
+  if (await mountParentEscapes(mountsBase, p)) {
+    return { ok: false, error: `mount path escapes vault: "${rel}"` }
+  }
+  if (existsSync(p)) {
+    await rm(p, { force: true })
+  }
+  clearPersonalCache(user)
+  return { ok: true }
+}
+
+/**
+ * List mount files in the vault's `mounts/home/`, returned as $HOME-relative
+ * paths (POSIX separators). Recurses into subdirs. Used by the onboarding /
+ * settings Mount tab to echo already-mounted files.
+ */
+export async function listVaultMounts(user: string, vault: string): Promise<string[]> {
+  const root = personalVaultMountsHomeDir(user, vault)
+  if (!existsSync(root)) return []
+  const { readdir } = await import("node:fs/promises")
+  const out: string[] = []
+  async function walk(dir: string, prefix: string): Promise<void> {
+    let entries
+    try {
+      entries = await readdir(dir, { withFileTypes: true })
+    } catch {
+      return
+    }
+    for (const e of entries) {
+      const rel = prefix ? `${prefix}/${e.name}` : e.name
+      if (e.isDirectory()) {
+        await walk(join(dir, e.name), rel)
+      } else if (e.isFile()) {
+        out.push(rel)
+      }
+    }
+  }
+  await walk(root, "")
+  return out.sort()
+}
+
 async function readPersonalDisk(user: string): Promise<PersonalConfigDisk> {
   const path = personalLoopatConfigPath(user)
   if (!existsSync(path)) {
@@ -805,7 +1023,7 @@ async function readPersonalDisk(user: string): Promise<PersonalConfigDisk> {
  */
 export async function savePersonalConfig(user: string, cfg: {
   default?: string
-  providers?: Record<string, { model?: string; models?: ModelEntry[]; baseUrl: string; apiKey?: string; maxContextTokens?: number; enabled?: boolean }>
+  providers?: Record<string, { model?: string; models?: ModelEntryDisk[]; baseUrl: string; apiKey?: string; authScheme?: "bearer"; maxContextTokens?: number; enabled?: boolean; opus_model?: string; sonnet_model?: string; haiku_model?: string; agent_model?: string }>
 }): Promise<void> {
   const disk = await readPersonalDisk(user)
   const existingDefault = typeof disk.providers.default === "string" ? disk.providers.default : ""
@@ -838,15 +1056,20 @@ export async function savePersonalConfig(user: string, cfg: {
         // No new key, no existing key → leave field unset (provider disabled).
         apiKeyField = undefined
       }
-      const models: ModelEntry[] = p.models && p.models.length > 0
-        ? p.models.map(m => ({ id: m.id, ...(m.enabled === false ? { enabled: false } : {}) }))
-        : (p.model ? [{ id: p.model, enabled: true }] : [])
+      const models: ModelEntry[] = Array.isArray(p.models) && p.models.length > 0
+        ? p.models.map(m => normalizeModelEntry(m as ModelEntryDisk))
+        : (p.model ? [normalizeModelEntry(p.model)] : [])
       rebuilt[name] = {
         baseUrl: p.baseUrl,
         ...(apiKeyField !== undefined ? { apiKey: apiKeyField } : {}),
         ...(models.length > 0 ? { models } : {}),
+        ...(p.authScheme === "bearer" ? { authScheme: "bearer" as const } : {}),
         ...(p.maxContextTokens ? { maxContextTokens: p.maxContextTokens } : {}),
         ...(p.enabled === false ? { enabled: false } : {}),
+        ...(p.opus_model ? { opus_model: p.opus_model } : {}),
+        ...(p.sonnet_model ? { sonnet_model: p.sonnet_model } : {}),
+        ...(p.haiku_model ? { haiku_model: p.haiku_model } : {}),
+        ...(p.agent_model ? { agent_model: p.agent_model } : {}),
       }
     }
     disk.providers = rebuilt
@@ -897,12 +1120,13 @@ export async function saveWorkspaceConfig(cfg: Partial<WorkspaceConfig>): Promis
       const incoming = p as any
       // Normalize to canonical models[] format.
       const models: ModelEntry[] = incoming.models?.length > 0
-        ? incoming.models.map((m: any) => ({ id: m.id, ...(m.enabled === false ? { enabled: false } : {}) }))
+        ? incoming.models.map((m: any) => normalizeModelEntry(m as ModelEntryDisk))
         : existingProv?.models ?? (incoming.model ? [{ id: incoming.model, enabled: true }] : [])
       nextProviders[name] = {
         models,
         baseUrl: incoming.baseUrl ?? existingProv?.baseUrl ?? "",
-        ...(incoming.maxContextTokens ? { maxContextTokens: incoming.maxContextTokens } : {}),
+        ...(incoming.authScheme === "bearer" ? { authScheme: "bearer" as const } : (existingProv?.authScheme ? { authScheme: existingProv.authScheme } : {})),
+        ...(incoming.maxContextTokens ? { maxContextTokens: incoming.maxContextTokens } : (existingProv?.maxContextTokens ? { maxContextTokens: existingProv.maxContextTokens } : {})),
         apiKey: incoming.apiKey || existingProv?.apiKey || "",
         enabled: incoming.enabled !== undefined ? incoming.enabled : (existingProv?.enabled ?? true),
       } as any
@@ -915,12 +1139,6 @@ export async function saveWorkspaceConfig(cfg: Partial<WorkspaceConfig>): Promis
   if (cfg.serveWithPort !== undefined) merged.serveWithPort = cfg.serveWithPort
   if (cfg.serveHttps !== undefined) merged.serveHttps = cfg.serveHttps
   if (cfg.serveDisplayPort !== undefined) merged.serveDisplayPort = cfg.serveDisplayPort
-  if (cfg.gitProvider !== undefined) {
-    const incoming = cfg.gitProvider
-    const existing = merged.gitProvider
-    const token = incoming.token.length > 0 ? incoming.token : (existing?.token ?? "")
-    merged.gitProvider = { ...incoming, token }
-  }
   if (cfg.serveEnabled !== undefined) merged.serveEnabled = cfg.serveEnabled
   if (cfg.serveDynamicEnabled !== undefined) merged.serveDynamicEnabled = cfg.serveDynamicEnabled
   if (cfg.serveDynamicDomain !== undefined) merged.serveDynamicDomain = cfg.serveDynamicDomain

@@ -2,344 +2,349 @@
 
 import "@assistant-ui/react-markdown/styles/dot.css";
 import "katex/dist/katex.min.css";
-import "katex/dist/contrib/mhchem.mjs";
-import "katex/dist/contrib/copy-tex.mjs";
-import "remark-github-blockquote-alert/alert.css";
+// mhchem extends KaTeX with chemistry macros (\ce, \pu); copy-tex makes a
+// selection copy the underlying TeX rather than the rendered glyphs. Both are
+// side-effect modules that patch the shared KaTeX instance / document.
+import "katex/contrib/mhchem";
+import "katex/contrib/copy-tex";
 
 import {
+  type CodeHeaderProps,
   MarkdownTextPrimitive,
+  type SyntaxHighlighterProps,
   unstable_memoizeMarkdownComponents as memoizeMarkdownComponents,
   useIsMarkdownCodeBlock,
-  type SyntaxHighlighterProps,
 } from "@assistant-ui/react-markdown";
-import { useMessagePartText } from "@assistant-ui/react";
+import { useAuiState } from "@assistant-ui/react";
 import ReactMarkdown from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import remarkCjkFriendly from "remark-cjk-friendly";
-import remarkAlert from "remark-github-blockquote-alert";
+import { remarkAlert } from "@/lib/remarkAlert";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
-import rehypeScalableSvg from "@/lib/rehypeScalableSvg";
-import { visit, SKIP } from "unist-util-visit";
-import type { Root } from "hast";
-import { sanitizeSvg, isSvgContent } from "@/lib/sanitizeSvg";
-import { processLatexBrackets } from "@/lib/processLatexBrackets";
-import { memo, useCallback, useMemo, useRef, useState } from "react";
-import { CheckIcon, CopyIcon, Download } from "lucide-react";
-import { cn } from "@/lib/utils";
-import { mermaidLanguageComponents } from "./MermaidBlock";
-import { plantumlLanguageComponents } from "./PlantUMLBlock";
-import { graphvizLanguageComponents } from "./GraphvizBlock";
-import SvgRenderer from "./SvgRenderer";
-import CitationTooltip, { type CitationInfo } from "./CitationTooltip";
+import type { PluggableList } from "unified";
 import {
-  CodeBlockStoreProvider,
-  CodeHeader as EnhancedCodeHeader,
-  EnhancedPre,
-  EnhancedCode,
-  EnhancedSyntaxHighlighter,
-  HtmlSyntaxHighlighter,
-} from "./HtmlArtifactCard";
+  Fragment,
+  isValidElement,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react";
+import {
+  CheckIcon,
+  ChevronsDownUpIcon,
+  ChevronsUpDownIcon,
+  CopyIcon,
+  WrapTextIcon,
+} from "lucide-react";
+import { cn } from "@/lib/utils";
+import { processLatexBrackets } from "@/lib/processLatexBrackets";
+import { isSvgContent } from "@/lib/sanitizeSvg";
+import { rehypeScalableSvg, rehypeStripUnsafe } from "@/lib/rehypeScalableSvg";
+import {
+  setTall,
+  toggleCollapsed,
+  toggleWrap,
+  useCodeBlockUi,
+} from "@/lib/codeBlockUiStore";
+import { HtmlArtifactCard } from "./HtmlArtifactCard";
+import { TableWithToolbar } from "./TableWithToolbar";
+import { CitationLink } from "./CitationTooltip";
+import { FencedSvg, SvgRenderer } from "./SvgRenderer";
+import { MermaidBlock } from "./MermaidBlock";
+import { PlantUMLBlock } from "./PlantUMLBlock";
+import { GraphvizBlock } from "./GraphvizBlock";
 
-/* ─── Plugin chains ─── */
+/** Vertical height (px) past which a code block is offered collapsed. */
+const COLLAPSE_THRESHOLD_PX = 400;
+/** Minimum line count before a gutter of line numbers is drawn. */
+const GUTTER_MIN_LINES = 5;
 
-const remarkPlugins: import("unified").PluggableList = [
-  remarkGfm,
-  [remarkMath, { singleDollarTextMath: true }],
-  remarkCjkFriendly,
-  [remarkAlert, { tagName: "blockquote" }],
-];
-
-/* ─── Raw-HTML gating ───
- *
- * rehype-raw is only added to the chain when the message actually contains
- * one of the raw HTML tags we support (svg, details, tables, …).  Pure-text
- * messages skip it entirely — avoiding the parse cost and XSS surface for the
- * common case.  Mirrors cherry-studio's `ALLOWED_ELEMENTS.test()` gate.
- */
-const RAW_HTML_TAG_RE =
+// Raw-HTML parsing is opt-in per message: rehype-raw is only worth the cost
+// when the source actually contains one of the inline tags we care about.
+const RAW_HTML_HINT =
   /<(svg|details|summary|sup|sub|br|abbr|table|thead|tbody|tr|th|td)\b/i;
 
-/** Elements that can execute or embed arbitrary content — stripped from raw HTML. */
-const DANGEROUS_TAGS = new Set([
-  "script",
-  "iframe",
-  "object",
-  "embed",
-  "foreignobject",
-]);
-
-/**
- * Sanitize the HAST produced by rehype-raw: drop dangerous elements and any
- * inline event-handler (on*) attributes.  Only relevant when rehype-raw runs.
- */
-function rehypeSanitizeRawHtml() {
-  return (tree: Root) => {
-    visit(tree, "element", (node, index, parent) => {
-      if (
-        DANGEROUS_TAGS.has(node.tagName.toLowerCase()) &&
-        parent &&
-        typeof index === "number"
-      ) {
-        parent.children.splice(index, 1);
-        return [SKIP, index];
-      }
-      const props = node.properties;
-      if (props) {
-        for (const key of Object.keys(props)) {
-          if (key.toLowerCase().startsWith("on")) delete props[key];
-        }
-      }
-    });
-  };
-}
-
-const baseRehypePlugins: import("unified").PluggableList = [
-  rehypeKatex,
-  rehypeScalableSvg,
+const REMARK_PLUGINS: PluggableList = [
+  remarkGfm,
+  remarkCjkFriendly,
+  [remarkMath, { singleDollarTextMath: true }],
+  remarkAlert,
 ];
-
-const rawRehypePlugins: import("unified").PluggableList = [
+const REHYPE_PLAIN: PluggableList = [rehypeKatex, rehypeScalableSvg];
+const REHYPE_WITH_RAW: PluggableList = [
   rehypeRaw,
-  rehypeSanitizeRawHtml,
+  rehypeStripUnsafe,
   rehypeKatex,
   rehypeScalableSvg,
 ];
-
-function getRehypePlugins(text: string): import("unified").PluggableList {
-  return RAW_HTML_TAG_RE.test(text) ? rawRehypePlugins : baseRehypePlugins;
-}
 
 /** Raw HTML elements never allowed through, even when rehype-raw is active. */
-const disallowedElements = ["iframe", "script"];
+const DISALLOWED_ELEMENTS = ["iframe", "script"];
 
-/* ─── Code header with language label, wrap toggle, and copy button ─── */
+function getRehypePlugins(text: string): PluggableList {
+  return RAW_HTML_HINT.test(text) ? REHYPE_WITH_RAW : REHYPE_PLAIN;
+}
 
-const CodeHeader: React.FC<{ node?: unknown; language?: string; code: string }> = ({
-  language,
-  code,
-  ...rest
-}) => <EnhancedCodeHeader language={language} code={code} {...rest} />;
-
-/* ─── Table with hover toolbar (copy + CSV export) ─── */
-
-function TableWithToolbar({
-  className,
-  ...props
-}: React.ComponentProps<"table">) {
-  const wrapperRef = useRef<HTMLDivElement>(null);
-  const [copied, setCopied] = useState(false);
-
-  const getTable = useCallback(
-    () => wrapperRef.current?.querySelector("table") ?? null,
-    [],
+const MarkdownTextImpl = () => {
+  const part = useAuiState((s) => s.part);
+  const isTextLike = part.type === "text" || part.type === "reasoning";
+  const text = isTextLike ? (part as { text: string }).text : "";
+  const allowRaw = RAW_HTML_HINT.test(text);
+  const rehypePlugins = useMemo(
+    () => (allowRaw ? REHYPE_WITH_RAW : REHYPE_PLAIN),
+    [allowRaw],
   );
 
-  const tableToMarkdown = useCallback(() => {
-    const table = getTable();
-    if (!table) return "";
-    const rows = Array.from(table.rows);
-    if (rows.length === 0) return "";
-    const headerCells = Array.from(rows[0].cells).map(
-      (c) => c.textContent?.trim() ?? "",
-    );
-    const header = "| " + headerCells.join(" | ") + " |";
-    const separator = "| " + headerCells.map(() => "---").join(" | ") + " |";
-    const body = rows
-      .slice(1)
-      .map(
-        (row) =>
-          "| " +
-          Array.from(row.cells)
-            .map((c) => c.textContent?.trim() ?? "")
-            .join(" | ") +
-          " |",
-      )
-      .join("\n");
-    return [header, separator, body].filter(Boolean).join("\n");
-  }, [getTable]);
-
-  const tableToHtml = useCallback(
-    () => getTable()?.outerHTML ?? "",
-    [getTable],
-  );
-
-  const tableToCsv = useCallback(() => {
-    const table = getTable();
-    if (!table) return "";
-    return Array.from(table.rows)
-      .map((row) =>
-        Array.from(row.cells)
-          .map((c) => {
-            const text = c.textContent?.trim() ?? "";
-            if (
-              text.includes(",") ||
-              text.includes('"') ||
-              text.includes("\n")
-            ) {
-              return '"' + text.replace(/"/g, '""') + '"';
-            }
-            return text;
-          })
-          .join(","),
-      )
-      .join("\n");
-  }, [getTable]);
-
-  const handleCopy = useCallback(async () => {
-    const md = tableToMarkdown();
-    const html = tableToHtml();
-    try {
-      await navigator.clipboard.write([
-        new ClipboardItem({
-          "text/plain": new Blob([md], { type: "text/plain" }),
-          "text/html": new Blob([html], { type: "text/html" }),
-        }),
-      ]);
-    } catch {
-      await navigator.clipboard.writeText(md);
-    }
-    setCopied(true);
-    setTimeout(() => setCopied(false), 2000);
-  }, [tableToMarkdown, tableToHtml]);
-
-  const handleExportCsv = useCallback(() => {
-    const csv = tableToCsv();
-    const blob = new Blob([csv], { type: "text/csv;charset=utf-8" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "table.csv";
-    a.click();
-    URL.revokeObjectURL(url);
-  }, [tableToCsv]);
+  if (!isTextLike) return null;
 
   return (
-    <div ref={wrapperRef} className="group/table relative my-2 overflow-x-auto">
-      <table
-        className={cn(
-          "min-w-full border-separate border-spacing-0",
-          className,
-        )}
-        {...props}
-      />
-      {/* Hover toolbar */}
-      <div
-        data-copy-ignore=""
-        className="absolute right-1 top-1 z-10 flex gap-1 opacity-0 transition-opacity duration-150 group-hover/table:opacity-100"
-      >
+    <MarkdownTextPrimitive
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={rehypePlugins}
+      preprocess={processLatexBrackets}
+      disallowedElements={DISALLOWED_ELEMENTS}
+      className="aui-md"
+      components={defaultComponents}
+      componentsByLanguage={componentsByLanguage}
+    />
+  );
+};
+
+export const MarkdownBlock = memo(MarkdownTextImpl);
+
+/* ─── Code header with language label and copy button ─── */
+
+const CodeHeader: React.FC<CodeHeaderProps> = ({ language, code }) => {
+  const key = code ?? "";
+  const { wrap } = useCodeBlockUi(key);
+  const { isCopied, copyToClipboard } = useClipboard();
+  const onCopy = () => {
+    if (!code || isCopied) return;
+    copyToClipboard(code);
+  };
+
+  return (
+    <div className="flex items-center justify-between gap-2 rounded-t-lg border border-gray-700 border-b-0 bg-gray-800 px-3 py-1.5 text-xs">
+      <span className="font-medium text-gray-400 lowercase">
+        {language || "text"}
+      </span>
+      <div data-copy-ignore className="flex select-none items-center gap-1">
         <button
           type="button"
-          onClick={handleCopy}
-          className="flex items-center gap-1 rounded bg-white/90 px-1.5 py-1 text-gray-500 shadow-sm ring-1 ring-gray-200 backdrop-blur-sm transition-colors hover:bg-white hover:text-gray-700"
-          title="Copy table"
-        >
-          {copied ? (
-            <CheckIcon className="h-3 w-3 text-emerald-500" />
-          ) : (
-            <CopyIcon className="h-3 w-3" />
+          onClick={() => toggleWrap(key)}
+          aria-pressed={wrap}
+          title="Toggle soft wrap"
+          className={cn(
+            "flex items-center gap-1 rounded px-1.5 py-0.5 text-gray-400 transition-colors hover:bg-gray-700 hover:text-gray-200",
+            wrap && "text-gray-200",
           )}
+        >
+          <WrapTextIcon className="h-3 w-3" />
+          <span className="text-[10px]">Wrap</span>
         </button>
         <button
           type="button"
-          onClick={handleExportCsv}
-          className="flex items-center gap-1 rounded bg-white/90 px-1.5 py-1 text-gray-500 shadow-sm ring-1 ring-gray-200 backdrop-blur-sm transition-colors hover:bg-white hover:text-gray-700"
-          title="Export CSV"
+          onClick={onCopy}
+          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-gray-400 transition-colors hover:bg-gray-700 hover:text-gray-200"
         >
-          <Download className="h-3 w-3" />
+          {isCopied ? (
+            <CheckIcon className="h-3 w-3 text-emerald-400" />
+          ) : (
+            <CopyIcon className="h-3 w-3" />
+          )}
+          <span className="text-[10px]">{isCopied ? "Copied" : "Copy"}</span>
         </button>
       </div>
     </div>
   );
+};
+
+/* ─── Per-language code block overrides ─── */
+
+// Languages whose blocks render as bespoke widgets suppress the code header.
+const NoCodeHeader = () => null;
+
+// ```svg → always an image.
+const SvgFencedBlock = ({ code }: SyntaxHighlighterProps) => <FencedSvg svg={code} />;
+
+// ```xml → an image when it is actually SVG, otherwise a normal code block.
+const XmlBlock = ({ code, node, components }: SyntaxHighlighterProps) => {
+  if (isSvgContent(code)) return <FencedSvg svg={code} />;
+  const { Pre, Code } = components;
+  return (
+    <Pre>
+      <Code node={node}>{code}</Code>
+    </Pre>
+  );
+};
+
+const XmlHeader = ({ language, code }: CodeHeaderProps) =>
+  isSvgContent(code) ? null : <CodeHeader language={language} code={code} />;
+
+const componentsByLanguage = {
+  html: { SyntaxHighlighter: HtmlArtifactCard, CodeHeader: NoCodeHeader },
+  svg: { SyntaxHighlighter: SvgFencedBlock, CodeHeader: NoCodeHeader },
+  xml: { SyntaxHighlighter: XmlBlock, CodeHeader: XmlHeader },
+  mermaid: { SyntaxHighlighter: MermaidBlock, CodeHeader: NoCodeHeader },
+  plantuml: { SyntaxHighlighter: PlantUMLBlock, CodeHeader: NoCodeHeader },
+  dot: { SyntaxHighlighter: GraphvizBlock, CodeHeader: NoCodeHeader },
+  graphviz: { SyntaxHighlighter: GraphvizBlock, CodeHeader: NoCodeHeader },
+};
+
+/* ─── Clipboard hook ─── */
+
+function useClipboard({ copiedDuration = 2000 } = {}) {
+  const [isCopied, setIsCopied] = useState(false);
+
+  const copyToClipboard = (value: string) => {
+    if (!value) return;
+    navigator.clipboard.writeText(value).then(() => {
+      setIsCopied(true);
+      setTimeout(() => setIsCopied(false), copiedDuration);
+    });
+  };
+
+  return { isCopied, copyToClipboard };
 }
 
-/* ─── Citation-aware link ─── */
+/* ─── Shared code-block body: gutter, wrap, collapse ─── */
 
-function CitationLink({
+// The <pre> receives its <code> child as a React element; pull the raw source
+// back out so the header, the scroller and the gutter all key off one string.
+function readCodeText(children: React.ReactNode): string {
+  if (isValidElement(children)) {
+    const inner = (children.props as { children?: unknown }).children;
+    if (typeof inner === "string") return inner;
+  }
+  return "";
+}
+
+const CodeBlockPre = ({
   className,
   children,
-  href,
-  title,
-  ...rest
-}: React.ComponentProps<"a">) {
-  // Detect citation links: text like [1], [2], etc.
-  const textStr =
-    typeof children === "string"
-      ? children
-      : Array.isArray(children)
-        ? children.map(String).join("")
-        : "";
-  const isCitation = /^\s*\[\d+\]\s*$/.test(textStr);
+  ...props
+}: React.ComponentProps<"pre">) => {
+  const key = readCodeText(children);
+  const { wrap, collapsed, tall } = useCodeBlockUi(key);
+  const scrollerRef = useRef<HTMLPreElement>(null);
 
-  if (isCitation && href) {
-    let hostname = href;
-    try {
-      hostname = new URL(href).hostname;
-    } catch {
-      /* keep href as fallback */
-    }
-    const citation: CitationInfo = {
-      title: (title as string) || hostname,
-      url: href,
-      snippet: (title as string) || undefined,
-    };
+  useEffect(() => {
+    const el = scrollerRef.current;
+    if (!el) return;
+    const measure = () =>
+      setTall(key, el.scrollHeight > COLLAPSE_THRESHOLD_PX);
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(el);
+    return () => observer.disconnect();
+  }, [key]);
+
+  const clamped = tall && collapsed;
+
+  return (
+    <div className="relative">
+      <pre
+        ref={scrollerRef}
+        className={cn(
+          "overflow-x-auto rounded-t-none rounded-b-lg border border-gray-700 border-t-0 bg-gray-900 p-3 text-xs leading-relaxed text-gray-200",
+          wrap && "whitespace-pre-wrap break-words",
+          clamped && "overflow-y-hidden",
+          className,
+        )}
+        style={clamped ? { maxHeight: COLLAPSE_THRESHOLD_PX } : undefined}
+        {...props}
+      >
+        {children}
+      </pre>
+      {clamped && (
+        <div
+          data-copy-ignore
+          aria-hidden
+          className="pointer-events-none absolute inset-x-0 bottom-0 h-16 rounded-b-lg bg-gradient-to-t from-gray-900 to-transparent"
+        />
+      )}
+      {tall && (
+        <div className="mt-1 flex justify-center">
+          <button
+            type="button"
+            data-copy-ignore
+            onClick={() => toggleCollapsed(key)}
+            className="flex select-none items-center gap-1 rounded-full border border-gray-700 bg-gray-800 px-2.5 py-0.5 text-[10px] text-gray-300 transition-colors hover:bg-gray-700"
+          >
+            {collapsed ? (
+              <ChevronsUpDownIcon className="h-3 w-3" />
+            ) : (
+              <ChevronsDownUpIcon className="h-3 w-3" />
+            )}
+            {collapsed ? "Show more" : "Show less"}
+          </button>
+        </div>
+      )}
+    </div>
+  );
+};
+
+const CodeBlockCode = ({
+  className,
+  children,
+  ...props
+}: React.ComponentProps<"code">) => {
+  const isCodeBlock = useIsMarkdownCodeBlock();
+  const text = typeof children === "string" ? children : "";
+  const { wrap } = useCodeBlockUi(text);
+
+  if (!isCodeBlock) {
     return (
-      <CitationTooltip citation={citation}>
-        <a
-          className={cn(
-            "text-blue-600 underline underline-offset-2 hover:text-blue-500",
-            className,
-          )}
-          href={href}
-          target="_blank"
-          rel="noopener noreferrer"
-          title={title}
-          {...rest}
-        >
-          {children}
-        </a>
-      </CitationTooltip>
+      <code
+        className={cn(
+          "rounded-md border border-gray-200 bg-gray-100 px-1.5 py-0.5 font-mono text-[0.85em] text-gray-800",
+          className,
+        )}
+        {...props}
+      >
+        {children}
+      </code>
     );
   }
 
-  return (
-    <a
-      className={cn(
-        "text-blue-600 underline underline-offset-2 hover:text-blue-500",
-        className,
-      )}
-      // href/title are destructured out of props above (for the citation
-      // branch), so they are NOT in `rest` — without re-passing them this
-      // anchor rendered with no href at all: looked like a link, didn't click.
-      href={href}
-      title={title}
-      target="_blank"
-      rel="noopener noreferrer"
-      {...rest}
-    >
-      {children}
-    </a>
-  );
-}
-
-/* ─── Alert-type to Tailwind class map ─── */
-
-const alertStyles: Record<string, string> = {
-  note: "border-blue-400 bg-blue-50 text-blue-900 not-italic",
-  tip: "border-emerald-400 bg-emerald-50 text-emerald-900 not-italic",
-  important: "border-violet-400 bg-violet-50 text-violet-900 not-italic",
-  warning: "border-amber-400 bg-amber-50 text-amber-900 not-italic",
-  caution: "border-red-400 bg-red-50 text-red-900 not-italic",
-};
-
-function alertClassFromClassName(className?: string): string | undefined {
-  if (!className) return undefined;
-  for (const [type, cls] of Object.entries(alertStyles)) {
-    if (className.includes(`markdown-alert-${type}`)) return cls;
+  const lines = text.replace(/\n$/, "").split("\n");
+  if (lines.length < GUTTER_MIN_LINES) {
+    return (
+      <code className={className} {...props}>
+        {children}
+      </code>
+    );
   }
-  return undefined;
-}
+
+  const gutterWidth = `${String(lines.length).length + 1}ch`;
+  const lineWhitespace = wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre";
+
+  return (
+    <code
+      className={cn("grid", className)}
+      style={{ gridTemplateColumns: "auto minmax(0, 1fr)" }}
+      {...props}
+    >
+      {lines.map((line, index) => (
+        <Fragment key={index}>
+          <span
+            data-copy-ignore
+            aria-hidden
+            className="sticky left-0 select-none bg-gray-900 pr-3 text-right text-gray-600 tabular-nums"
+            style={{ minWidth: gutterWidth }}
+          >
+            {index + 1}
+          </span>
+          <span className={lineWhitespace}>{`${line}\n`}</span>
+        </Fragment>
+      ))}
+    </code>
+  );
+};
 
 /* ─── Custom markdown components ─── */
 
@@ -390,20 +395,15 @@ const defaultComponents = memoizeMarkdownComponents({
     />
   ),
   a: CitationLink,
-  blockquote: ({ className, ...props }: React.ComponentProps<"blockquote">) => {
-    const alertCls = alertClassFromClassName(className);
-    return (
-      <blockquote
-        className={cn(
-          alertCls
-            ? cn("my-2.5 border-s-4 ps-3 pe-3 py-2 rounded-md", alertCls)
-            : "my-2.5 border-gray-300 border-s-2 ps-3 text-gray-500 italic",
-          className,
-        )}
-        {...props}
-      />
-    );
-  },
+  blockquote: ({ className, ...props }: React.ComponentProps<"blockquote">) => (
+    <blockquote
+      className={cn(
+        "my-2.5 border-gray-300 border-s-2 ps-3 text-gray-500 italic",
+        className,
+      )}
+      {...props}
+    />
+  ),
   ul: ({ className, ...props }: React.ComponentProps<"ul">) => (
     <ul
       className={cn(
@@ -423,7 +423,10 @@ const defaultComponents = memoizeMarkdownComponents({
     />
   ),
   hr: ({ className, ...props }: React.ComponentProps<"hr">) => (
-    <hr className={cn("my-2 border-gray-200", className)} {...props} />
+    <hr
+      className={cn("my-2 border-gray-200", className)}
+      {...props}
+    />
   ),
   table: TableWithToolbar,
   th: ({ className, ...props }: React.ComponentProps<"th">) => (
@@ -462,39 +465,21 @@ const defaultComponents = memoizeMarkdownComponents({
       {...props}
     />
   ),
-  pre: EnhancedPre as React.FC<React.ComponentProps<"pre"> & { node?: unknown }>,
-  code: function Code({
-    className,
-    node,
-    ...props
-  }: React.ComponentProps<"code"> & { node?: unknown }) {
-    const isCodeBlock = useIsMarkdownCodeBlock();
-    if (!isCodeBlock) {
-      return (
-        <code
-          className={cn(
-            "rounded-md border border-gray-200 bg-gray-100 px-1.5 py-0.5 font-mono text-[0.85em] text-gray-800",
-            className,
-          )}
-          {...props}
-        />
-      );
-    }
-    return (
-      <EnhancedCode
-        className={className}
-        codeString={typeof props.children === "string" ? props.children : ""}
-        {...props}
-      />
-    );
-  },
+  pre: CodeBlockPre,
+  code: CodeBlockCode,
   svg: SvgRenderer,
   CodeHeader,
-  SyntaxHighlighter: EnhancedSyntaxHighlighter as React.ComponentType<any>,
 });
 
-/* ─── Plain components for ReactMarkdown (no assistant-ui hooks) ─── */
-
+/* ─── Plain components for ReactMarkdown (no assistant-ui hooks) ───
+ *
+ * Enterprise (inner) smooth-streaming path: AssistantMessage renders
+ * `<MarkdownFromText>` from a plain `text` prop driven by `useSmoothStream`,
+ * which lives outside the assistant-ui part context. The assistant-ui-bound
+ * code / pre components above rely on hooks (`useIsMarkdownCodeBlock`,
+ * `useCodeBlockUi`) that aren't available there, so the streaming renderer
+ * uses these context-free overrides while reusing every other component.
+ */
 const plainComponents: Record<string, React.ComponentType<any>> = {
   ...defaultComponents,
   code: ({
@@ -525,53 +510,20 @@ const plainComponents: Record<string, React.ComponentType<any>> = {
   ),
 };
 
-/* ─── Fenced SVG block (```svg, or ```xml whose content is an <svg>) ─── */
-
-function SvgCodeBlock({ code }: { code: string }) {
-  const html = useMemo(() => sanitizeSvg(code), [code]);
-  if (!html) return null;
-  return (
-    <div
-      className="my-2 flex justify-center overflow-x-auto rounded-lg border border-gray-200 p-3 dark:border-gray-700 [&_svg]:h-auto [&_svg]:max-w-full"
-      dangerouslySetInnerHTML={{ __html: html }}
-    />
-  );
-}
-
-/** ```svg → always render as an SVG image (no code header). */
-const svgLanguageComponents = {
-  SyntaxHighlighter: ({ code }: SyntaxHighlighterProps) => (
-    <SvgCodeBlock code={code} />
-  ),
-  CodeHeader: () => null,
-};
-
-/**
- * ```xml → render as an SVG image when the content is an <svg> document,
- * otherwise fall through to the normal syntax-highlighted code block.
+/* ─── Render markdown from a text prop (for smooth streaming) ───
+ *
+ * Enterprise-only export consumed by AssistantMessage's `useSmoothStream`
+ * pipeline. Keep its plugin chain in sync with `MarkdownBlock`.
  */
-const xmlLanguageComponents = {
-  SyntaxHighlighter: (props: SyntaxHighlighterProps) =>
-    isSvgContent(props.code) ? (
-      <SvgCodeBlock code={props.code} />
-    ) : (
-      <EnhancedSyntaxHighlighter {...props} />
-    ),
-  CodeHeader: ({ language, code }: { language?: string; code: string }) =>
-    isSvgContent(code) ? null : <CodeHeader language={language} code={code} />,
-};
-
-/* ─── Render markdown from a text prop (for smooth streaming) ─── */
-
 export const MarkdownFromText = memo(({ text }: { text: string }) => {
   const processed = useMemo(() => processLatexBrackets(text), [text]);
   const rehypePlugins = useMemo(() => getRehypePlugins(processed), [processed]);
   return (
     <div className="aui-md">
       <ReactMarkdown
-        remarkPlugins={remarkPlugins}
+        remarkPlugins={REMARK_PLUGINS}
         rehypePlugins={rehypePlugins}
-        disallowedElements={disallowedElements}
+        disallowedElements={DISALLOWED_ELEMENTS}
         components={plainComponents}
       >
         {processed}
@@ -579,37 +531,3 @@ export const MarkdownFromText = memo(({ text }: { text: string }) => {
     </div>
   );
 });
-
-/* ─── Main MarkdownBlock (reads text from assistant-ui context) ─── */
-
-const MarkdownTextImpl = () => {
-  const { text } = useMessagePartText();
-  const rehypePlugins = useMemo(() => getRehypePlugins(text), [text]);
-  const componentsByLanguage = useMemo(
-    () => ({
-      mermaid: mermaidLanguageComponents,
-      plantuml: plantumlLanguageComponents,
-      dot: graphvizLanguageComponents,
-      graphviz: graphvizLanguageComponents,
-      html: { SyntaxHighlighter: HtmlSyntaxHighlighter },
-      svg: svgLanguageComponents,
-      xml: xmlLanguageComponents,
-    }),
-    [],
-  );
-  return (
-    <CodeBlockStoreProvider>
-      <MarkdownTextPrimitive
-        remarkPlugins={remarkPlugins}
-        rehypePlugins={rehypePlugins}
-        disallowedElements={disallowedElements}
-        preprocess={processLatexBrackets}
-        className="aui-md"
-        components={defaultComponents}
-        componentsByLanguage={componentsByLanguage}
-      />
-    </CodeBlockStoreProvider>
-  );
-};
-
-export const MarkdownBlock = memo(MarkdownTextImpl);

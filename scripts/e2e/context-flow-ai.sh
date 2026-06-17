@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 #
-# e2e scenario #3 — context flow driven by a REAL AI (idealab), over a real ssh
+# e2e scenario #3 — context flow driven by a REAL AI (anthropic), over a real ssh
 # remote, authenticated with the user's vault key. Black-box: drives the loop
 # entirely through `npx loopat@latest` + the v1 REST API, like a real client.
 #
@@ -16,14 +16,14 @@
 # the SAME bare repo. In production the ssh host has one address everyone
 # reaches; this split is purely a fixture artifact.
 #
-# Requires: node/npx + podman (+ a running podman machine on macOS) + an idealab
-# API key (IDEALAB_KEY, default: the host's dashscope vault). Safe + self-
+# Requires: node/npx + podman (+ a running podman machine on macOS) + an anthropic
+# API key (ANTHROPIC_KEY, default: the host's example vault). Safe + self-
 # contained: throwaway LOOPAT_HOME + container + network, removed on exit (trap).
 # Run: bash scripts/e2e/context-flow-ai.sh
 set -e
 
-IDEALAB_KEY="${IDEALAB_KEY:-$HOME/.dashscope/personal/simpx/.loopat/vaults/default/envs/IDEALAB_API_KEY}"
-[ -s "$IDEALAB_KEY" ] || { echo "FAIL: idealab key not found at $IDEALAB_KEY (set IDEALAB_KEY=...)"; exit 1; }
+ANTHROPIC_KEY="${ANTHROPIC_KEY:-$HOME/.example/personal/simpx/.loopat/vaults/default/envs/ANTHROPIC_API_KEY}"
+[ -s "$ANTHROPIC_KEY" ] || { echo "FAIL: anthropic key not found at $ANTHROPIC_KEY (set ANTHROPIC_KEY=...)"; exit 1; }
 
 H=/tmp/loopat-e2e-ai-$$; P=10094; PORT=2227
 WS=$(basename "$H"); NET=loopat-$WS; CTR=loopat-e2e-ai-ssh-$$
@@ -63,9 +63,9 @@ git clone -q "$HOST_URL" "$H/seed"
 ( cd "$H/seed" && echo seed > SEED.md && git -c user.email=h@x -c user.name=h add -A && git -c user.email=h@x -c user.name=h commit -qm seed && git push -q origin HEAD:main )
 unset GIT_SSH_COMMAND
 
-# workspace: idealab provider + vault key + host config (display-clone, host url)
+# workspace: anthropic provider + vault key + host config (display-clone, host url)
 mkdir -p "$H/personal/simpx/.loopat/vaults/default/envs" "$H/personal/simpx/.loopat/vaults/default/mounts/home/.ssh"
-cp "$IDEALAB_KEY" "$H/personal/simpx/.loopat/vaults/default/envs/IDEALAB_API_KEY"
+cp "$ANTHROPIC_KEY" "$H/personal/simpx/.loopat/vaults/default/envs/ANTHROPIC_API_KEY"
 cp "$H/vault" "$H/personal/simpx/.loopat/vaults/default/mounts/home/.ssh/id"; chmod 600 "$H/personal/simpx/.loopat/vaults/default/mounts/home/.ssh/id"
 printf '{"knowledge":{"git":""},"notes":{"git":"%s"},"providers":{},"repos":[]}\n' "$HOST_URL" > "$H/config.json"
 
@@ -75,12 +75,12 @@ for i in $(seq 1 90); do curl -fsS "localhost:$P/api/auth/me" >/dev/null 2>&1 &&
 echo "server up"
 curl -fsS -c "$H/cj" -X POST "localhost:$P/api/auth/register" -H 'content-type: application/json' -d '{"username":"simpx","password":"test1234"}' >/dev/null
 
-# write personal config with a given notes url (idealab provider stays fixed)
+# write personal config with a given notes url (anthropic provider stays fixed)
 set_notes_url() {
   python3 - "$1" "$H/personal/simpx/.loopat/config.json" <<'PY'
 import json,sys
 url, path = sys.argv[1], sys.argv[2]
-json.dump({"providers":{"default":"idealab/claude-opus-4-7","idealab":{"baseUrl":"https://idealab.alibaba-inc.com/api/anthropic","models":[{"id":"claude-opus-4-7","enabled":True}],"apiKey":"${IDEALAB_API_KEY}","enabled":True}},"notes":{"git":url}}, open(path,"w"))
+json.dump({"providers":{"default":"anthropic/claude-opus-4-7","anthropic":{"baseUrl":"https://api.anthropic.com","models":[{"id":"claude-opus-4-7","enabled":True}],"apiKey":"${ANTHROPIC_API_KEY}","enabled":True}},"notes":{"git":url}}, open(path,"w"))
 PY
 }
 api() { curl -fsS -H "authorization: Bearer $TOK" "$@"; }

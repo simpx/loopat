@@ -1,27 +1,20 @@
 import DOMPurify from "dompurify";
 
 /**
- * Detect whether a raw code-fence string is actually an SVG document.
- * Mirrors cherry-studio's CodeBlock.tsx detection: an optional XML prolog
- * followed by an opening <svg> tag.
- */
-const SVG_START_RE = /^\s*(?:<\?xml[\s\S]*?\?>\s*)?<svg[\s>]/i;
-
-export function isSvgContent(code: string): boolean {
-  return SVG_START_RE.test(code);
-}
-
-/**
- * Sanitize a raw SVG string before injecting it via dangerouslySetInnerHTML.
- * Uses DOMPurify's SVG profiles so <script>, event handlers, and other
- * non-SVG vectors are stripped while legitimate SVG/SVG-filter markup is kept.
+ * Sanitise an SVG string before it is injected as raw markup. DOMPurify is
+ * restricted to the SVG and SVG-filter profiles so only drawing primitives
+ * survive — scripts, event handlers and foreign content are dropped.
  *
- * Returns "" when no DOM is available (e.g. SSR) so callers render nothing
- * rather than unsanitized markup.
+ * Returns an empty string outside the browser (no DOM to purify against).
  */
 export function sanitizeSvg(svg: string): string {
   if (typeof window === "undefined") return "";
   return DOMPurify.sanitize(svg, {
     USE_PROFILES: { svg: true, svgFilters: true },
   });
+}
+
+/** True when the text looks like a standalone SVG document. */
+export function isSvgContent(code: string): boolean {
+  return /^\s*(?:<\?xml[\s\S]*?\?>\s*)?<svg[\s>]/i.test(code);
 }

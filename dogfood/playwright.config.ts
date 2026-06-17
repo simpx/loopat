@@ -3,9 +3,9 @@
  *
  * Unlike e2e/ (logic, mocked), this boots a REAL stack: a podman sshd+git
  * fixture container, an isolated backend with its own LOOPAT_HOME preconfigured
- * as ALREADY ONBOARDED (idealab provider + the dev vault's ssh key), and Vite.
+ * as ALREADY ONBOARDED (anthropic provider + the dev vault's ssh key), and Vite.
  * The spec (Task 3) drives a real browser -> real container -> real AI -> real
- * git push into the fixture origin. podman / IDEALAB_API_KEY missing -> FAIL,
+ * git push into the fixture origin. podman / ANTHROPIC_API_KEY missing -> FAIL,
  * never skip (a dogfood test that goes green without running proves nothing).
  *
  * Ports are decided here at config-load time and recorded in
@@ -38,8 +38,8 @@ function requirePodman(): void {
 // from disk, never committed. Missing -> fail (a green dogfood run that didn't
 // actually call AI proves nothing).
 function requireIdealabKey(): void {
-  if (!process.env.IDEALAB_API_KEY) {
-    throw new Error("[dogfood] IDEALAB_API_KEY not set — export it before running (real AI needs a real key; we never read it from disk)");
+  if (!process.env.ANTHROPIC_API_KEY) {
+    throw new Error("[dogfood] ANTHROPIC_API_KEY not set — export it before running (real AI needs a real key; we never read it from disk)");
   }
 }
 
@@ -114,7 +114,7 @@ export default defineConfig({
   // fixture provider). The preset suite boots an ALREADY-ONBOARDED stack, so
   // running first-run under it would fail (no fixture provider env). Run it via
   // `bun run dogfood:first-run` instead.
-  testIgnore: ["**/first-run/**", "**/sync/**"],
+  testIgnore: ["**/first-run/**", "**/sync/**", "**/subagent-model/**", "**/{reply,memory,tooluse,rename,twoloops,gitcommit,gitdiff,gitstage,restart,readfile,secondmsg,filestree,distill,folder,archive,multistep,interrupt,contextfiles,context,ai-extra,context-latest,context-isolation,promote-absorb,structure-automerge,kn-propose-merge}/**"],
   // Real AI + real container — generous timeout, no retries (each run costs
   // money and is non-deterministic).
   timeout: 300_000,

@@ -27,7 +27,7 @@ docs/context-flow.md 的两条边(① pull / ② promote)在真实 loop 上的�
 ## 实现
 
 `scripts/e2e/context-flow-ai.sh` — 黑盒:`npx loopat@latest` 起 server + v1 REST API
-(register → token → createLoop → messages SSE)driving 真 loop;idealab 真 AI 在 podman
+(register → token → createLoop → messages SSE)driving 真 loop;anthropic 真 AI 在 podman
 沙箱里改 notes + promote;ssh fixture(`git-ssh-server`)+ vault key。
 
 rootless podman 下沙箱与 host 看 ssh server 的地址不同(沙箱只能容器名、host 只能 published

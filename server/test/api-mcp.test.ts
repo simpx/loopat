@@ -238,6 +238,80 @@ describe("POST /api/mcp-auth/start — input validation", () => {
     const j = await r.json() as any
     expect(j.error).toMatch(/Authorization: Bearer/)
   })
+
+  // Inline serverConfig (onboarding path) — backend uses the passed config
+  // directly without reading any loop's settings.json from disk.
+  test("accepts inline serverConfig without a real loopId (no disk lookup)", async () => {
+    const r = await app.request("/api/mcp-auth/start", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(await authedHeaders()) },
+      body: JSON.stringify({
+        serverName: "coop",
+        // no loopId — purely inline config (onboarding)
+        serverConfig: {
+          type: "http",
+          url: "https://example.invalid/mcp",
+          headers: { Authorization: "Bearer ${COOP_TOKEN}" },
+        },
+      }),
+    })
+    // Must NOT fail with "not found in merged settings" — proving the inline
+    // branch is taken. It still 400s later (Bearer template OK, but the URL is
+    // unreachable so protected-resource discovery fails), with a different msg.
+    expect(r.status).toBe(400)
+    const j = await r.json() as any
+    expect(j.error).not.toMatch(/not found in loop's merged settings/)
+    expect(j.error).toMatch(/protected-resource|unreachable|discover/)
+  })
+
+  test("rejects inline stdio serverConfig (OAuth only http/sse)", async () => {
+    const r = await app.request("/api/mcp-auth/start", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(await authedHeaders()) },
+      body: JSON.stringify({
+        serverName: "local",
+        serverConfig: { type: "stdio", command: "foo" },
+      }),
+    })
+    expect(r.status).toBe(400)
+    const j = await r.json() as any
+    expect(j.error).not.toMatch(/not found in loop's merged settings/)
+    expect(j.error).toMatch(/only http\/sse support OAuth/)
+  })
+
+  // Precedence: serverConfig wins over loopId when both are supplied.
+  // Even though the loopId refers to a real loop with a real settings.json,
+  // the inline serverConfig is used directly and the disk lookup is skipped.
+  // Observable: the error is NOT "not found in loop's merged settings" (which
+  // would only appear if the disk path were taken).
+  test("serverConfig takes precedence over loopId when both are supplied", async () => {
+    const loopId = "api-mcp-0000-0000-0000-000000000023"
+    await setupLoop(loopId)
+    // The loop has "github" in its merged settings, but we supply a serverConfig
+    // for a completely unknown name "inline-wins". If serverConfig takes precedence
+    // the handler skips the disk lookup and proceeds with the inline config.
+    const r = await app.request("/api/mcp-auth/start", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...(await authedHeaders()) },
+      body: JSON.stringify({
+        serverName: "inline-wins",
+        loopId,
+        serverConfig: {
+          type: "http",
+          url: "https://example.invalid/mcp",
+          headers: { Authorization: "Bearer ${INLINE_TOKEN}" },
+        },
+      }),
+    })
+    // If loopId path were taken: "inline-wins" not in loop settings → "not found
+    // in loop's merged settings". If serverConfig path is taken: proceeds to
+    // protected-resource discovery (fails, different error). The latter proves
+    // serverConfig takes precedence.
+    expect(r.status).toBe(400)
+    const j = await r.json() as any
+    expect(j.error).not.toMatch(/not found in loop's merged settings/)
+    expect(j.error).toMatch(/protected-resource|unreachable|discover/)
+  }, { timeout: 15000 })
 })
 
 describe("DELETE /api/envs/:name — removes vault env (= Forget MCP token)", () => {

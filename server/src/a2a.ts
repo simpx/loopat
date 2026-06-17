@@ -15,7 +15,7 @@
 import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
 import { randomBytes } from "node:crypto"
-import { resolveApiToken } from "./api-tokens"
+import { resolveApiToken, resolveApiTokenFull, getTokenCardById } from "./api-tokens"
 import { loadA2AConfig, type A2AUserConfig } from "./config"
 import { getLoop } from "./loops"
 import {
@@ -40,10 +40,40 @@ function resolvePublicUrl(c: Context): string {
   return `${proto}://${host}`
 }
 
-function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig) {
-  const name = cfg.card?.name?.trim() || `Loopat Agent (${user})`
-  const description = cfg.card?.description?.trim() ||
+const DEFAULT_A2A_SKILL = {
+  id: "loopat_dev_turn",
+  name: "General development task",
+  description:
+    "Run one development task in a loopat sandbox: write/edit code, read the repo, run commands, research, and return the result. Multi-turn within a conversation (reuse contextId to continue).",
+  tags: ["coding", "agent", "dev", "sandbox"],
+  examples: ["Add a health-check endpoint to the repo and make the tests pass."],
+  inputModes: ["text/plain", "application/json"],
+  outputModes: ["text/plain", "text/event-stream"],
+}
+
+type CardOverride = { name?: string; description?: string; skills?: Array<{ id: string; name: string; description: string; tags?: string[]; examples?: string[]; streaming?: boolean }> }
+function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig, override?: CardOverride) {
+  // Per-token card override (if any) wins over the user-level card.
+  const name = override?.name?.trim() || cfg.card?.name?.trim() || `Loopat Agent (${user})`
+  const description = override?.description?.trim() || cfg.card?.description?.trim() ||
     "Self-hosted AI workspace (Claude Agent SDK). Runs development tasks in an isolated sandbox: writing code, reading repos, editing files, running commands, and researching."
+  // Custom skills if configured (token override first, else user-level), else
+  // the built-in dev skill. Each skill's outputModes carry text/event-stream
+  // only when it advertises streaming (clients gate SSE on this).
+  const customSkills = (override?.skills && override.skills.length) ? override.skills : cfg.card?.skills
+  const skills = (customSkills && customSkills.length)
+    ? customSkills.map((sk) => ({
+        id: sk.id,
+        name: sk.name,
+        description: sk.description,
+        tags: sk.tags ?? [],
+        ...(sk.examples && sk.examples.length ? { examples: sk.examples } : {}),
+        inputModes: ["text/plain", "application/json"],
+        outputModes: sk.streaming === false ? ["text/plain"] : ["text/plain", "text/event-stream"],
+      }))
+    : [DEFAULT_A2A_SKILL]
+  // Advertise SSE at the card level if ANY skill streams.
+  const anyStreaming = skills.some((sk) => sk.outputModes.includes("text/event-stream"))
   return {
     protocolVersion: A2A_PROTOCOL_VERSION,
     name,
@@ -51,25 +81,14 @@ function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig) {
     url: `${publicUrl}/a2a/${encodeURIComponent(user)}`,
     version: "1.0.0",
     preferredTransport: "JSONRPC",
-    capabilities: { streaming: true, pushNotifications: false, stateTransitionHistory: false },
+    capabilities: { streaming: anyStreaming, pushNotifications: false, stateTransitionHistory: false },
     defaultInputModes: ["text/plain", "application/json"],
-    defaultOutputModes: ["text/plain", "text/event-stream"],
+    defaultOutputModes: anyStreaming ? ["text/plain", "text/event-stream"] : ["text/plain"],
     securitySchemes: {
       bearer: { type: "http", scheme: "bearer", description: "A loopat API token belonging to this user." },
     },
     security: [{ bearer: [] }],
-    skills: [
-      {
-        id: "loopat_dev_turn",
-        name: "General development task",
-        description:
-          "Run one development task in a loopat sandbox: write/edit code, read the repo, run commands, research, and return the result. Multi-turn within a conversation (reuse contextId to continue).",
-        tags: ["coding", "agent", "dev", "sandbox"],
-        examples: ["Add a health-check endpoint to the repo and make the tests pass."],
-        inputModes: ["text/plain", "application/json"],
-        outputModes: ["text/plain", "text/event-stream"],
-      },
-    ],
+    skills,
   }
 }
 
@@ -658,6 +677,23 @@ export function buildA2A() {
   a.get("/a2a/:user/.well-known/agent-card.json", cardHandler)
   a.get("/a2a/:user/agent.json", cardHandler) // legacy filename alias
 
+  // Per-token agent card: one user can expose multiple A2A agents, one per
+  // token, each with its own name/description/skills. tokenId is the non-secret
+  // short id (tok_…). The card's call url stays /a2a/:user — the orchestrator
+  // presents the matching token there, which also selects its profile/vault.
+  const tokenCardHandler = async (c: Context) => {
+    const user = c.req.param("user")
+    const tokenId = c.req.param("tokenId")
+    if (!user || !tokenId) return c.json({ error: "not found" }, 404)
+    const override = await getTokenCardById(user, tokenId)
+    if (override === null) return c.json({ error: "token not found" }, 404)
+    const cfg = await loadA2AConfig(user)
+    return c.json(agentCard(user, resolvePublicUrl(c), cfg, override ?? undefined))
+  }
+  a.get("/a2a/:user/token/:tokenId/agent-card.json", tokenCardHandler)
+  a.get("/a2a/:user/token/:tokenId/.well-known/agent-card.json", tokenCardHandler)
+  a.get("/a2a/:user/token/:tokenId/agent.json", tokenCardHandler)
+
   a.post("/a2a/:user", async (c) => {
     const user = c.req.param("user")
     const rpc = await c.req.json().catch(() => null)
@@ -667,14 +703,22 @@ export function buildA2A() {
     }
     // Per-user auth: the caller must present THIS user's loopat API token.
     const auth = c.req.header("authorization") ?? null
-    const tokenUser = await resolveApiToken(auth)
-    if (!tokenUser) {
+    const tok = await resolveApiTokenFull(auth)
+    if (!tok) {
       return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32000, message: "unauthorized: present a loopat API token" } }, 401)
     }
-    if (tokenUser !== user) {
+    if (tok.userId !== user) {
       return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32000, message: "token does not belong to this agent" } }, 403)
     }
-    const cfg = await loadA2AConfig(user)
+    const userCfg = await loadA2AConfig(user)
+    // Per-token overrides win over the user-level A2A defaults. profiles/vault
+    // come from the SERVER-SIDE token record only — the request body can't set
+    // them (ParsedMsg has no profile field), so a caller can't escalate.
+    const cfg = {
+      ...userCfg,
+      profiles: tok.profiles && tok.profiles.length ? tok.profiles : userCfg.profiles,
+      vault: tok.vault || userCfg.vault,
+    }
     const parsed = parseMessage(rpc.params)
     // Allow import-only messages (no text, only import data parts).
     if (!parsed.text && parsed.importParts.length === 0) {

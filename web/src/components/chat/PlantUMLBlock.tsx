@@ -1,139 +1,130 @@
-import { memo, useState } from "react";
-import { CodeIcon, ImageIcon } from "lucide-react";
-import pako from "pako";
+"use client";
+
+import { type SyntaxHighlighterProps } from "@assistant-ui/react-markdown";
+import { deflateRaw } from "pako";
+import { CodeIcon, EyeIcon } from "lucide-react";
+import { useState } from "react";
+import { cn } from "@/lib/utils";
+import { sanitizeSvg } from "@/lib/sanitizeSvg";
 import { useDebouncedRender } from "@/lib/useDebouncedRender";
 
-/* ─── PlantUML encoding ───
- * PlantUML's custom base64: deflate the source then encode with a 6-bit
- * alphabet (no padding chars). Matches the canonical Java encoder in
- * net.sourceforge.plantuml.code.TranscoderImpl.
- */
+// PRIVACY: the diagram source is deflated and sent to a PlantUML server to be
+// rendered into SVG — nothing is rendered locally, so the text of every
+// ```plantuml block leaves the browser. The endpoint defaults to the public
+// server but can be pointed at a self-hosted instance via the
+// VITE_PLANTUML_SERVER build-time env var. The rendered card names the host
+// it talked to so the destination is never hidden from the user.
+const PLANTUML_SERVER = (
+  (import.meta as { env?: Record<string, string | undefined> }).env
+    ?.VITE_PLANTUML_SERVER || "https://www.plantuml.com/plantuml"
+).replace(/\/+$/, "");
 
-const PLANTUML_ALPHABET =
-  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
-
-function encode3bytes(b1: number, b2: number, b3: number): string {
-  return (
-    PLANTUML_ALPHABET[b1 >> 2] +
-    PLANTUML_ALPHABET[((b1 & 0x3) << 4) | (b2 >> 4)] +
-    PLANTUML_ALPHABET[((b2 & 0xf) << 2) | (b3 >> 6)] +
-    PLANTUML_ALPHABET[b3 & 0x3f]
-  );
+function serverHost(): string {
+  try {
+    return new URL(PLANTUML_SERVER).host;
+  } catch {
+    return PLANTUML_SERVER;
+  }
 }
 
-function encodePlantUml(code: string): string {
-  const deflated = pako.deflate(new TextEncoder().encode(code));
-  // Pad to multiple of 3 with zero bytes (matches Java encoder behaviour)
-  const remainder = deflated.length % 3;
-  const padded =
-    remainder === 0
-      ? deflated
-      : new Uint8Array([...deflated, ...new Array(3 - remainder).fill(0)]);
+// PlantUML's own 6-bit alphabet — deliberately not standard base64.
+const ALPHABET =
+  "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz-_";
 
+/** Encode deflated bytes using PlantUML's 3-byte → 4-char transform. */
+function encodePlantUml(bytes: Uint8Array): string {
   let out = "";
-  for (let i = 0; i < padded.length; i += 3) {
-    out += encode3bytes(padded[i]!, padded[i + 1]!, padded[i + 2]!);
+  for (let i = 0; i < bytes.length; i += 3) {
+    const b1 = bytes[i];
+    const b2 = i + 1 < bytes.length ? bytes[i + 1] : 0;
+    const b3 = i + 2 < bytes.length ? bytes[i + 2] : 0;
+    out += ALPHABET[(b1 >> 2) & 0x3f];
+    out += ALPHABET[(((b1 & 0x3) << 4) | (b2 >> 4)) & 0x3f];
+    out += ALPHABET[(((b2 & 0xf) << 2) | (b3 >> 6)) & 0x3f];
+    out += ALPHABET[b3 & 0x3f];
   }
   return out;
 }
 
-/* ─── Renderer ─── */
-
-const PLANTUML_BASE = "https://www.plantuml.com/plantuml";
-
-async function renderPlantUml(code: string): Promise<string> {
-  const encoded = encodePlantUml(code);
-  const url = `${PLANTUML_BASE}/svg/${encoded}`;
-
-  const res = await fetch(url);
-  if (!res.ok) {
-    if (res.status === 400) {
-      throw new Error("PlantUML syntax error");
-    }
-    if (res.status === 500) {
-      throw new Error("PlantUML server error");
-    }
-    throw new Error(`PlantUML request failed (${res.status})`);
+async function fetchDiagram(source: string): Promise<string> {
+  // PlantUML's server inflates with a raw (header-less) DEFLATE stream, so we
+  // compress with deflateRaw rather than the zlib-wrapped deflate.
+  const encoded = encodePlantUml(deflateRaw(source, { level: 9 }));
+  let response: Response;
+  try {
+    response = await fetch(`${PLANTUML_SERVER}/svg/${encoded}`);
+  } catch {
+    throw new Error("Could not reach the PlantUML server");
   }
-  return res.text();
+  if (!response.ok) {
+    if (response.status >= 500) throw new Error("PlantUML server error");
+    if (response.status >= 400) throw new Error("PlantUML syntax error");
+    throw new Error("PlantUML request failed");
+  }
+  return sanitizeSvg(await response.text());
 }
 
-/* ─── Exported components ─── */
+const headerButton =
+  "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-gray-400 transition-colors hover:bg-gray-700 hover:text-gray-200";
 
-export const plantumlLanguageComponents = {
-  SyntaxHighlighter: ({ code }: { code: string }) => (
-    <PlantUMLBlock code={code} />
-  ),
-  CodeHeader: () => null,
-};
-
-export const PlantUMLBlock = memo(function PlantUMLBlock({
-  code,
-}: {
-  code: string;
-}) {
+export const PlantUMLBlock = ({ code }: SyntaxHighlighterProps) => {
   const [showSource, setShowSource] = useState(false);
-  const { html, error, isLoading } = useDebouncedRender(
-    code,
-    renderPlantUml,
-    300,
-  );
-
-  if (error) {
-    return (
-      <div className="my-2 rounded-lg border border-red-300 bg-red-50 p-3 dark:border-red-900 dark:bg-red-950/30">
-        <p className="mb-1 text-xs font-medium text-red-600 dark:text-red-400">
-          {error}
-        </p>
-        <pre className="overflow-x-auto text-xs text-gray-700 whitespace-pre-wrap dark:text-gray-300">
-          {code}
-        </pre>
-      </div>
-    );
-  }
+  const { html, error, isLoading } = useDebouncedRender(code, fetchDiagram, 300);
+  const sourceVisible = showSource || error !== null;
 
   return (
-    <div className="my-2 rounded-lg border border-gray-200 dark:border-gray-700">
-      <div className="flex items-center justify-between border-b border-gray-200 px-3 py-1.5 dark:border-gray-700">
-        <span className="text-xs font-medium text-gray-500 dark:text-gray-400">
-          plantuml
-        </span>
+    <div className="my-2 overflow-hidden rounded-lg border border-gray-700 bg-gray-900">
+      <div
+        data-copy-ignore
+        className="flex select-none items-center justify-between gap-2 border-gray-700 border-b bg-gray-800 px-3 py-1.5 text-xs"
+      >
+        <span className="font-medium text-gray-400 lowercase">plantuml</span>
         <button
           type="button"
           onClick={() => setShowSource((v) => !v)}
-          className="flex items-center gap-1 rounded px-1.5 py-0.5 text-xs text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700 dark:text-gray-400 dark:hover:bg-gray-800 dark:hover:text-gray-200"
+          aria-pressed={showSource}
+          className={cn(headerButton, showSource && "text-gray-200")}
         >
-          {showSource ? (
-            <>
-              <ImageIcon className="h-3 w-3" />
-              <span>Preview</span>
-            </>
+          {sourceVisible ? (
+            <EyeIcon className="h-3 w-3" />
           ) : (
-            <>
-              <CodeIcon className="h-3 w-3" />
-              <span>Source</span>
-            </>
+            <CodeIcon className="h-3 w-3" />
           )}
+          <span>{sourceVisible ? "Preview" : "Source"}</span>
         </button>
       </div>
-      {showSource ? (
-        <pre className="overflow-x-auto bg-gray-900 p-3 text-xs leading-relaxed text-gray-200 rounded-b-lg">
-          <code>{code}</code>
-        </pre>
+
+      {sourceVisible ? (
+        <div>
+          {error !== null && (
+            <div className="border-red-500/40 border-b bg-red-500/10 px-3 py-1.5 text-[11px] text-red-300">
+              {error}
+            </div>
+          )}
+          <pre className="overflow-x-auto p-3 text-gray-200 text-xs leading-relaxed">
+            {code}
+          </pre>
+        </div>
       ) : (
-        <div className="flex min-h-[40px] justify-center overflow-x-auto p-3">
+        <div className="p-3">
           {isLoading && !html ? (
-            <span className="text-xs text-gray-400 dark:text-gray-500">
-              Rendering…
-            </span>
-          ) : html ? (
-            <div
-              className="[&>svg]:max-w-full"
-              dangerouslySetInnerHTML={{ __html: html }}
-            />
-          ) : null}
+            <div className="text-gray-500 text-xs">Rendering diagram…</div>
+          ) : (
+            <>
+              <div
+                className="flex justify-center [&>svg]:h-auto [&>svg]:max-w-full"
+                dangerouslySetInnerHTML={{ __html: html }}
+              />
+              <div
+                data-copy-ignore
+                className="mt-2 select-none text-center text-[10px] text-gray-500"
+              >
+                Rendered via {serverHost()} — diagram source is sent there
+              </div>
+            </>
+          )}
         </div>
       )}
     </div>
   );
-});
+};

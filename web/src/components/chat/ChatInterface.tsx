@@ -76,6 +76,8 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
   // always sees the latest values without re-subscribing.
   const hasHistoryRef = useRef(hasHistory);
   hasHistoryRef.current = hasHistory;
+  const showHistoryRef = useRef(showHistory);
+  showHistoryRef.current = showHistory;
   const hasOlderRef = useRef(hasOlderMessages);
   hasOlderRef.current = hasOlderMessages;
 
@@ -152,13 +154,25 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
     let mo: MutationObserver | null = null;
     const observeAll = () => {
       io.disconnect();
-      visible.clear();
       const els = inner.querySelectorAll<HTMLElement>('[data-role="user"][data-message-id]');
+      // Prune IDs no longer in the DOM instead of clearing — avoids a
+      // flash to null between clear and IntersectionObserver re-firing.
+      const currentIds = new Set<string>();
+      els.forEach((el) => {
+        const id = el.dataset.messageId;
+        if (id) currentIds.add(id);
+      });
+      for (const id of visible) {
+        if (!currentIds.has(id)) visible.delete(id);
+      }
       els.forEach((el) => io.observe(el));
     };
     observeAll();
     mo = new MutationObserver(() => observeAll());
-    mo.observe(inner, { childList: true, subtree: true });
+    // Only watch direct childList changes (message-level add/remove), not
+    // subtree mutations — subtree:true fires on every text delta during
+    // streaming, causing dozens of observeAll() calls per second.
+    mo.observe(inner, { childList: true });
     return () => {
       io.disconnect();
       mo?.disconnect();
@@ -184,7 +198,7 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
     let frames = 0;
     const tick = () => {
       if (cancelled) return;
-      const el = containerRef.current?.querySelector(`[data-message-id="${scrollTarget}"]`) as HTMLElement | null;
+      const el = containerRef.current?.querySelector(`[data-message-id="${CSS.escape(scrollTarget)}"]`) as HTMLElement | null;
       if (el) {
         el.scrollIntoView({ block: "start", behavior: "smooth" });
         setScrollTarget(null);
@@ -343,10 +357,6 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
       anchor.active = false;
       // Keep userScrolledUp true so the bottom-snap doesn't yank.
       userScrolledUp = true;
-      // Re-baseline the anchor's "oldScrollHeight" so a follow-up resize
-      // (async markdown/highlight) can extend compensation without a fight.
-      // Disabled because over-compensation causes worse jitter; relying on
-      // single-shot compensation matches the original "small jitter" feel.
       return true;
     };
     const ro = new ResizeObserver(() => {
@@ -381,6 +391,34 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
     }
     prevLoading.current = loadingHistory;
   }, [loadingHistory]);
+
+  // When showHistory toggles, preserve the user's visible scroll position
+  // so prepended/removed messages don't cause a jump.
+  useEffect(() => {
+    if (!scrollAnchorRef.current.active) return;
+    const vp = vpRef.current;
+    if (!vp) return;
+    const { oldScrollTop, oldScrollHeight } = scrollAnchorRef.current;
+    scrollAnchorRef.current.active = false;
+    requestAnimationFrame(() => {
+      const delta = vp.scrollHeight - oldScrollHeight;
+      vp.scrollTop = oldScrollTop + delta;
+    });
+  }, [showHistory]);
+
+  // When loadMore increases renderCount, preserve scroll position so
+  // older messages appearing at top don't cause a jump.
+  useEffect(() => {
+    if (!loadMoreAnchorRef.current.active) return;
+    const vp = vpRef.current;
+    if (!vp) return;
+    const { oldScrollTop, oldScrollHeight } = loadMoreAnchorRef.current;
+    loadMoreAnchorRef.current.active = false;
+    requestAnimationFrame(() => {
+      const delta = vp.scrollHeight - oldScrollHeight;
+      vp.scrollTop = oldScrollTop + delta;
+    });
+  }, [hasOlderMessages]);
 
   // Reset loading spinner after messages render.
   useEffect(() => {

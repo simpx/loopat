@@ -1,66 +1,135 @@
+import type { Element, Root } from "hast";
+import { SKIP, visit } from "unist-util-visit";
+
 /**
- * Rehype plugin: make inline SVGs scale responsively inside markdown.
+ * Two small HAST passes used by the markdown renderer when raw HTML is enabled.
  *
- * 1. SVGs with numeric px width/height but no viewBox:
- *    - Derive a viewBox from the dimensions
- *    - Set width="100%" and remove height (preserves aspect ratio)
+ * `rehypeStripUnsafe` is a defensive scrub: it removes elements that can run
+ * code or load external content and deletes every inline event handler.
  *
- * 2. SVGs with unit-based dimensions (em, rem, %, pt …):
- *    - Add data-needs-measurement="true" so a runtime component can
- *      measure the rendered bounding rect and patch the viewBox.
- *    - Set a max-width style from the original width attribute.
- *
- * 3. SVGs that already have a viewBox are left alone.
+ * `rehypeScalableSvg` makes inline `<svg>` graphics behave responsively by
+ * giving them a viewBox and a fluid width, deferring to a runtime measurement
+ * when the intrinsic size is expressed in non-pixel units.
  */
 
-import type { Root, Element, Properties } from "hast";
-import { visit } from "unist-util-visit";
+const UNSAFE_TAGS = new Set([
+  "script",
+  "iframe",
+  "object",
+  "embed",
+  "foreignobject",
+  // Navigation / submission / metadata elements that can redirect the page,
+  // rebase relative URLs, or phish even without any script.
+  "form",
+  "base",
+  "meta",
+  "link",
+]);
 
-/** Return true when `value` is a plain number (possibly with trailing px). */
-function isNumericPx(value: string | undefined): value is string {
-  if (!value) return false;
-  return /^\d+(\.\d+)?(px)?$/.test(value.trim());
+// Attributes that carry a URL we must not let navigate to or execute. Compared
+// case-insensitively so it covers the various HAST property spellings
+// (href, xlinkHref, formAction, …).
+const URL_ATTRS = new Set([
+  "href",
+  "src",
+  "action",
+  "formaction",
+  "xlinkhref",
+  "poster",
+  "background",
+]);
+
+// data:image/* is a legitimate inline image; any other scheme below can run
+// code or smuggle markup through a navigation.
+const SAFE_DATA_URL = /^\s*data:image\//i;
+const DANGEROUS_URL = /^\s*(?:javascript|vbscript|data):/i;
+
+function isDangerousUrl(value: unknown): boolean {
+  if (typeof value !== "string") return false;
+  if (SAFE_DATA_URL.test(value)) return false;
+  return DANGEROUS_URL.test(value);
 }
 
-/** Extract the numeric portion of a px-like value. */
-function toNumber(value: string): number {
-  return parseFloat(value.replace(/px$/, "").trim());
-}
-
-function str(v: Properties[string]): string | undefined {
-  return typeof v === "string" ? v : undefined;
-}
-
-export default function rehypeScalableSvg() {
+export function rehypeStripUnsafe() {
   return (tree: Root) => {
-    visit(tree, "element", (node: Element) => {
-      if (node.tagName !== "svg") return;
-
-      if (!node.properties) node.properties = {};
-      const props = node.properties;
-
-      const rawWidth = str(props.width);
-      const rawHeight = str(props.height);
-      const hasViewBox = str(props.viewBox) !== undefined && str(props.viewBox) !== "";
-
-      // Case 1: numeric px dimensions, no viewBox — derive one.
-      if (!hasViewBox && isNumericPx(rawWidth) && isNumericPx(rawHeight)) {
-        const w = toNumber(rawWidth!);
-        const h = toNumber(rawHeight!);
-        if (w > 0 && h > 0) {
-          props.viewBox = `0 0 ${w} ${h}`;
-          props.width = "100%";
-          delete props.height;
+    visit(tree, "element", (node: Element, index, parent) => {
+      if (UNSAFE_TAGS.has(node.tagName.toLowerCase())) {
+        if (parent && typeof index === "number") {
+          parent.children.splice(index, 1);
+          return [SKIP, index];
         }
       }
-      // Case 2: unit-based dimensions — flag for runtime measurement.
-      else if (!hasViewBox && (rawWidth || rawHeight)) {
+      const props = node.properties;
+      if (props) {
+        for (const key of Object.keys(props)) {
+          if (/^on/i.test(key)) {
+            delete props[key];
+            continue;
+          }
+          if (URL_ATTRS.has(key.toLowerCase()) && isDangerousUrl(props[key])) {
+            delete props[key];
+          }
+        }
+      }
+      return undefined;
+    });
+  };
+}
+
+type Dimension = { kind: "px"; value: number } | { kind: "unit" } | null;
+
+function measureDimension(value: unknown): Dimension {
+  if (typeof value === "number") return { kind: "px", value };
+  if (typeof value !== "string") return null;
+  const text = value.trim();
+  if (text === "") return null;
+  const pixels = /^(\d+(?:\.\d+)?)(?:px)?$/i.exec(text);
+  if (pixels) return { kind: "px", value: Number(pixels[1]) };
+  if (/(?:em|rem|%|pt|ex|ch|vw|vh|vmin|vmax|cm|mm|in|pc|q)$/i.test(text)) {
+    return { kind: "unit" };
+  }
+  return null;
+}
+
+function asCssLength(value: unknown): string | undefined {
+  if (typeof value === "number") return `${value}px`;
+  if (typeof value === "string" && value.trim()) return value.trim();
+  return undefined;
+}
+
+function appendStyle(existing: unknown, addition: string): string {
+  const base = typeof existing === "string" ? existing.trim().replace(/;$/, "") : "";
+  return base ? `${base}; ${addition}` : addition;
+}
+
+export function rehypeScalableSvg() {
+  return (tree: Root) => {
+    visit(tree, "element", (node: Element) => {
+      if (node.tagName.toLowerCase() !== "svg") return;
+      const props = (node.properties ??= {});
+
+      const hasViewBox =
+        props.viewBox != null && String(props.viewBox).trim() !== "";
+      if (hasViewBox) return; // (c) already scalable — leave alone.
+
+      const width = measureDimension(props.width);
+      const height = measureDimension(props.height);
+
+      // (a) Concrete pixel box with no viewBox: derive one and go fluid.
+      if (width?.kind === "px" && height?.kind === "px") {
+        props.viewBox = `0 0 ${width.value} ${height.value}`;
+        props.width = "100%";
+        delete props.height;
+        return;
+      }
+
+      // (b) Sized in relative units: flag for a post-mount measurement and
+      // keep the original width as an upper bound.
+      if (width?.kind === "unit" || height?.kind === "unit") {
         props["data-needs-measurement"] = "true";
-        if (rawWidth) {
-          const existingStyle = str(props.style) ?? "";
-          props.style = existingStyle
-            ? `${existingStyle};max-width:${rawWidth}`
-            : `max-width:${rawWidth}`;
+        const original = asCssLength(props.width);
+        if (original) {
+          props.style = appendStyle(props.style, `max-width:${original}`);
         }
       }
     });

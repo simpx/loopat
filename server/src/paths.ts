@@ -62,6 +62,7 @@ export const loopWorkdir = (id: string) => join(loopDir(id), "workdir")
 // imports/ subdir holds files uploaded by external clients (e.g. loopatctl
 // replay) — historical CC sessions, design docs, etc. Lives inside workdir/
 // so the sandbox can Read them without an extra bind-mount.
+// (Enterprise extension — wires server/src/imports.ts.)
 export const loopImportedDir = (id: string) => join(loopWorkdir(id), "imported")
 export const loopImportsManifestPath = (id: string) => join(loopImportedDir(id), "manifest.json")
 /** Path to an import's payload file. The extension comes from the filename
@@ -84,9 +85,12 @@ export const loopMetaPath = (id: string) => join(loopDir(id), "meta.json")
 export const uiDir = (user: string) => join(LOOPAT_HOME, "ui", user)
 export const uiNotesDir = (user: string) => join(uiDir(user), "notes")
 export const loopHistoryPath = (id: string) => join(loopDir(id), "messages.jsonl")
+export const loopTracePath = (id: string) => join(loopDir(id), "trace.jsonl")
+export const loopUsagePath = (id: string) => join(loopDir(id), "usage.jsonl")
 export const loopChatHistoryPath = (id: string) => join(loopDir(id), "chat_history.jsonl")
 
 export const chatDbPath = () => join(LOOPAT_HOME, "chat.db")
+export const usageDbPath = () => join(LOOPAT_HOME, "usage.db")
 
 export const personalMemoryDir = (user: string) => join(personalDir(user), "memory")
 export const workspaceMemoryDir = () => join(workspaceNotesDir(), "memory")
@@ -170,13 +174,17 @@ export const hostSecretsDir = (user: string) => join(LOOPAT_HOME, "host-secrets"
 export const hostDeployKeyPath = (user: string) => join(hostSecretsDir(user), "deploy-key")
 export const hostDeployKeyPubPath = (user: string) => join(hostSecretsDir(user), "deploy-key.pub")
 export const personalGitCryptKeyPath = (user: string) => join(hostSecretsDir(user), "git-crypt.key")
+/** Marker file — when present the onboarding gate is dismissed even if incomplete. */
+export const onboardingDismissedPath = (user: string) => join(hostSecretsDir(user), "onboarding-dismissed")
 
 // Workspace-level fallback SSH key for team-context clones (knowledge / notes).
 // Ops drops a read-only keypair here; users whose vault has no key yet fall
 // back to it for the SHARED context repos only (never for user repos / push).
 // "_workspace" can't collide with a real user: usernames must start alnum.
+// (Enterprise extension — used for team-context clones.)
 export const workspaceContextKeyPath = () => join(LOOPAT_HOME, "host-secrets", "_workspace", "team-context-key")
 export const personalTokenUsagePath = (user: string) => join(personalLoopatDir(user), "token-usage.json")
+// (Enterprise extension — wires server/src/token-member-aggregate.ts admin usage cache.)
 export const memberAggregateCachePath = () => join(LOOPAT_HOME, "cache", "member-aggregate.json")
 export const workspaceSecretsDir = () => join(workspaceDir(), "secrets")
 

@@ -61,6 +61,53 @@ export default defineConfig({
       "@": fileURLToPath(new URL("./src", import.meta.url)),
     },
   },
+  // These heavy deps are reached ONLY through the lazy chunks for the Terminal
+  // (xterm) and Editor (CodeMirror) panels in LoopPage. Without pre-bundling
+  // them at cold start, Vite first discovers them when the panel is opened,
+  // triggers a deps re-optimization + full-page reload, and aborts the
+  // in-flight dynamic import — surfacing as
+  //   "Failed to fetch dynamically imported module: .../Terminal.tsx".
+  // Listing them here forces them into the cold-start prebundle so opening the
+  // panel never re-optimizes. (See plans/2026-06-13-buc-onboarding-bugfixes.md B9.)
+  optimizeDeps: {
+    include: [
+      // Terminal.tsx
+      "@xterm/xterm",
+      "@xterm/addon-fit",
+      "@xterm/addon-webgl",
+      "@xterm/addon-search",
+      "@xterm/addon-clipboard",
+      "@xterm/addon-unicode11",
+      "@xterm/addon-ligatures",
+      // Editor.tsx → CodeEditor (CodeMirror 6)
+      "codemirror",
+      "@codemirror/state",
+      "@codemirror/view",
+      "@codemirror/language",
+      "@codemirror/lint",
+      "@codemirror/lang-python",
+      "@codemirror/lang-markdown",
+      "@codemirror/lang-javascript",
+      "@codemirror/lang-json",
+      // legacy-modes has no root export — only "./mode/*" subpaths, so each
+      // imported mode (see CodeEditor.tsx) must be listed individually.
+      "@codemirror/legacy-modes/mode/toml",
+      "@codemirror/legacy-modes/mode/yaml",
+      "@codemirror/legacy-modes/mode/shell",
+      "@codemirror/legacy-modes/mode/dockerfile",
+      "@codemirror/legacy-modes/mode/ruby",
+      "@codemirror/legacy-modes/mode/go",
+      "@codemirror/legacy-modes/mode/swift",
+      "@codemirror/legacy-modes/mode/sass",
+      "@codemirror/legacy-modes/mode/protobuf",
+      "@codemirror/legacy-modes/mode/css",
+      "@codemirror/legacy-modes/mode/xml",
+      "@codemirror/legacy-modes/mode/sql",
+      "@codemirror/legacy-modes/mode/rust",
+      "@codemirror/legacy-modes/mode/clike",
+      "@lezer/highlight",
+    ],
+  },
   build: {
     rolldownOptions: {
       output: {
@@ -84,6 +131,12 @@ export default defineConfig({
         ws: true,
       },
       "/__deploy": { target: `http://${process.env.HOST ?? "localhost"}:9001` },
+      // External-auth callback paths are matched by the server's catch-all
+      // middleware (before the SPA fallback). They must be proxied in dev so
+      // Vite doesn't intercept them and serve index.html instead.
+      // The fixture provider uses "/fixture-sso-callback"; production
+      // extensions use their own callbackPath. Add any here for local dev.
+      "/fixture-sso-callback": { target: `http://${process.env.HOST ?? "localhost"}:${process.env.PORT ?? 10001}` },
     },
   },
 })

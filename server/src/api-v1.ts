@@ -23,7 +23,15 @@ import {
   userOnboarding,
   type LoopMeta,
 } from "./loops"
-import { getSession, peekSession, readHistoryFromDisk, type LoopSessionMessageListener } from "./session"
+import {
+  getSession,
+  peekSession,
+  readHistoryFromDisk,
+  type LoopSessionMessageListener,
+  type ImageInput,
+  MAX_IMAGES_PER_MESSAGE,
+  BASE64_RE,
+} from "./session"
 
 // ── ID prefixing ─────────────────────────────────────────────────────────
 
@@ -49,22 +57,25 @@ function choiceIdFromApi(apiId: string): string {
 
 // ── Auth: cookie OR Bearer ───────────────────────────────────────────────
 
-async function resolveCaller(c: Context): Promise<string | null> {
+async function resolveCaller(c: Context): Promise<{ userId: string; via: "session" | "token" } | null> {
   // Try cookie session first (web same-origin), then Bearer token.
   const sessionUser = getRequestUserId(c)
-  if (sessionUser) return sessionUser
+  if (sessionUser) return { userId: sessionUser, via: "session" }
   const auth = c.req.header("authorization") ?? null
-  return await resolveApiToken(auth)
+  const tokenUser = await resolveApiToken(auth)
+  if (tokenUser) return { userId: tokenUser, via: "token" }
+  return null
 }
 
 const requireApiAuth: MiddlewareHandler = async (c, next) => {
-  const userId = await resolveCaller(c)
-  if (!userId) {
+  const caller = await resolveCaller(c)
+  if (!caller) {
     return c.json({
       error: { type: "authentication_error", code: "missing_credentials", message: "missing or invalid credentials" },
     }, 401)
   }
-  c.set("userId", userId)
+  c.set("userId", caller.userId)
+  c.set("apiAuthVia", caller.via)
   await next()
 }
 
@@ -88,6 +99,7 @@ function metaToApi(meta: LoopMeta, opts: { withRuntime: boolean } = { withRuntim
     profiles: meta.config?.profiles ?? [],
     vault: meta.config?.vault ?? "default",
     repo: meta.repo ?? null,
+    versions: meta.versions ?? null,
   }
   if (opts.withRuntime) {
     const session = getSession(meta.id)
@@ -312,7 +324,7 @@ function hashRequest(content: string): string {
 
 // ── App ──────────────────────────────────────────────────────────────────
 
-type Variables = { userId: string }
+type Variables = { userId: string; apiAuthVia: "session" | "token" }
 
 export function buildApiV1(): Hono<{ Variables: Variables }> {
   const v1 = new Hono<{ Variables: Variables }>()
@@ -359,12 +371,17 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
   v1.post("/loops", requireApiAuth, async (c) => {
     const userId = c.get("userId") as string
-    // Onboarding gate: when the active provider requires onboarding, block loop
-    // creation until it's complete — same gate as the legacy POST /api/loops.
-    // (Without this, the UI's v1 create path bypasses the onboarding gate.)
-    const ob = await userOnboarding(userId)
-    if (ob.gated && !ob.done) {
-      return apiError(c, 403, "permission_error", "onboarding_incomplete", "onboarding incomplete")
+    // Onboarding gate applies only to INTERACTIVE (cookie-session) new users —
+    // the UI's v1 create path would otherwise bypass the same gate as the legacy
+    // POST /api/loops. Programmatic API-token clients are exempt (D1): a token
+    // implies an already-set-up account, and headless callers have no onboarding
+    // UI to satisfy. Already-onboarded session users pass naturally (!ob.done).
+    const authVia = c.get("apiAuthVia") as "session" | "token" | undefined
+    if (authVia === "session") {
+      const ob = await userOnboarding(userId)
+      if (ob.gated && !ob.done) {
+        return apiError(c, 403, "permission_error", "onboarding_incomplete", "onboarding incomplete")
+      }
     }
     const body = await c.req.json().catch(() => ({}))
     const title = typeof body.title === "string" ? body.title.trim() : ""
@@ -380,6 +397,19 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       return apiError(c, 400, "invalid_request_error", "metadata_too_large", "metadata exceeds 16 KB")
     }
 
+    // context: freshness as pure git refs. string → applies to all; object →
+    // per-component { personal, knowledge, notes }. Omit → "HEAD" (cached, fast).
+    const ctxRaw = (body as any).context
+    const context = typeof ctxRaw === "string"
+      ? { personal: ctxRaw, knowledge: ctxRaw, notes: ctxRaw }
+      : (ctxRaw && typeof ctxRaw === "object")
+        ? { personal: ctxRaw.personal, knowledge: ctxRaw.knowledge, notes: ctxRaw.notes }
+        : undefined
+
+    // createLoop throws on bad inputs the caller can fix — most commonly a repo
+    // that isn't in the user's roster or can't be cloned (no access / wrong url
+    // / host-key). Return a structured 4xx instead of letting it bubble to a
+    // bare 500 Internal Server Error.
     let meta
     try {
       meta = await internalCreateLoop({
@@ -388,12 +418,9 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
         profiles,
         vault,
         repo,
+        context,
       })
     } catch (e: any) {
-      // createLoop throws on bad inputs the caller can fix — most commonly a
-      // repo that isn't in the user's roster or can't be cloned (no access /
-      // wrong url / host-key). Return a structured 4xx instead of letting it
-      // bubble to a bare 500 Internal Server Error.
       const msg = e?.message ?? "loop create failed"
       const notFound = /not found/i.test(msg)
       return apiError(
@@ -535,13 +562,11 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
     // ── Image attachments (optional) ──
     const ALLOWED_MEDIA = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
-    const MAX_IMAGES = 5
     const MAX_IMAGE_BASE64_LEN = Math.ceil(10 * 1024 * 1024 * 4 / 3) // 10 MB raw → ~13.3 MB base64
-    type ImageInput = { mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp"; data: string; filename?: string }
     let images: ImageInput[] | undefined
     if (Array.isArray(body.images) && body.images.length > 0) {
-      if (body.images.length > MAX_IMAGES) {
-        return apiError(c, 400, "invalid_request_error", "too_many_images", `images exceeds ${MAX_IMAGES} per message`)
+      if (body.images.length > MAX_IMAGES_PER_MESSAGE) {
+        return apiError(c, 400, "invalid_request_error", "too_many_images", `images exceeds ${MAX_IMAGES_PER_MESSAGE} per message`)
       }
       const parsed: ImageInput[] = []
       for (let i = 0; i < body.images.length; i++) {
@@ -560,6 +585,9 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
         }
         if (data.length > MAX_IMAGE_BASE64_LEN) {
           return apiError(c, 400, "invalid_request_error", "image_too_large", `images[${i}] exceeds 10 MB`)
+        }
+        if (!BASE64_RE.test(data)) {
+          return apiError(c, 400, "invalid_request_error", "image_data_invalid", `images[${i}].data is not valid base64`)
         }
         const filename = typeof (raw as any).filename === "string" ? (raw as any).filename : undefined
         parsed.push({ mediaType: mt as ImageInput["mediaType"], data, ...(filename ? { filename } : {}) })

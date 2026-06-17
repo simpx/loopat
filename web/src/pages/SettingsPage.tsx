@@ -31,15 +31,16 @@ import {
 } from "../api"
 import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel"
 import { A2ASection } from "../components/settings/A2ASection"
-import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel, GitProviderPanel } from "../components/dialog/AdminDialog"
+// Enterprise admin panels: AdminUsagePanel is an enterprise-only token/member aggregate view.
+import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel } from "../components/dialog/AdminDialog"
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
 import { PresetsPanel } from "../components/settings/PresetsPanel"
 import { AdminUsagePanel } from "../components/settings/AdminUsagePanel"
-import { getAdminPresets, type ProviderPreset } from "../api"
+import { getAdminPresets, normalizePresetModel, type ProviderPreset } from "../api"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
-import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, GitBranch, Bookmark, GripVertical } from "lucide-react"
+import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, Bookmark, GripVertical } from "lucide-react"
 import { DndContext, closestCenter, PointerSensor, TouchSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
 import { SortableContext, useSortable, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
@@ -54,7 +55,7 @@ const inputClassSm = "w-full px-2 py-1 border border-gray-300 rounded text-[11px
 // OpenAI-compat endpoints (e.g. DashScope /compatible-mode/v1) speak the
 // OpenAI Chat Completions shape, not Anthropic's Messages API — they will
 // fail both the connection test and at runtime. Block client-side before
-// any fetch fires.
+// any fetch fires. (Enterprise: Anthropic-only enforcement.)
 const OPENAI_COMPAT_URL_RE = /\/compatible-mode\/v\d+/
 const OPENAI_COMPAT_WARN = "URL 看起来是 OpenAI 兼容端点,loopat 只支持 Anthropic Messages API"
 
@@ -65,7 +66,7 @@ function providerEnvVarName(providerName: string): string {
   return `${sanitized || "PROVIDER"}_API_KEY`
 }
 
-type TabId = "personal-repo" | "providers" | "shell" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-git-provider" | "admin-presets" | "admin-usage"
+type TabId = "personal-repo" | "providers" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-presets" | "admin-usage"
 
 const TABS: { id: TabId; label: string; gated: boolean; description: string; icon: typeof User }[] = [
   { id: "personal-repo", label: "Personal Repo",          gated: false, description: "Your private repo carrying credentials + dotfiles.", icon: User },
@@ -77,8 +78,8 @@ const TABS: { id: TabId; label: string; gated: boolean; description: string; ico
   { id: "admin-users",    label: "Users",                 gated: false, description: "Manage workspace members — activate, promote, remove.", icon: Users },
   { id: "admin-workspace",label: "Workspace AI Providers", gated: false, description: "Shared workspace provider configuration.", icon: Globe },
   { id: "admin-serve",    label: "Share Artifact Serve",   gated: false, description: "Public share domain and HTTPS settings.",   icon: Share2 },
-  { id: "admin-git-provider", label: "Git Provider",       gated: false, description: "Workspace-wide git provider for auto-provisioning users' personal repos.", icon: GitBranch },
   { id: "admin-presets",  label: "Presets",                gated: false, description: "Manage preset defaults — AI providers and Mise tool suggestions.", icon: Bookmark },
+  // Enterprise: token/member aggregate usage overview.
   { id: "admin-usage",    label: "Usage Overview",          gated: false, description: "Token consumption and focus areas by member.",   icon: BarChart3 },
 ]
 
@@ -153,7 +154,7 @@ export function SettingsPage() {
 
   return (
     <div className="h-full overflow-hidden bg-gray-50 flex flex-col">
-      <header className="shrink-0 border-b border-gray-200 bg-white px-4 sm:px-6 h-12 flex items-center gap-3">
+      <header className="shrink-0 border-b border-gray-200 bg-white px-4 sm:px-6 h-12 hidden sm:flex items-center gap-3">
         <button
           type="button"
           onClick={() => navigate(-1)}
@@ -342,9 +343,6 @@ export function SettingsPage() {
                   {active === "admin-serve" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><ServePanel /></div>
                   )}
-                  {active === "admin-git-provider" && (
-                    <div className="rounded-lg border border-gray-200 bg-white p-5"><GitProviderPanel /></div>
-                  )}
                   {active === "admin-presets" && (
                     <PresetsPanel />
                   )}
@@ -423,7 +421,9 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
         const refInfo = refExists[`providers.${name}.apiKey`]
         next.providers[name] = {
           models: (p.models && p.models.length > 0)
-            ? p.models.map(m => ({ id: m.id, enabled: m.enabled !== false }))
+            ? p.models.map(m => typeof m === "string"
+                ? { id: m, enabled: true }
+                : { id: m.id, enabled: m.enabled !== false, ...(m.maxContextTokens ? { maxContextTokens: m.maxContextTokens } : {}) })
             : (p.model ? [{ id: p.model, enabled: true }] : []),
           baseUrl: p.baseUrl ?? "",
           maxContextTokens: p.maxContextTokens ? String(p.maxContextTokens) : "",
@@ -473,7 +473,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
     setDraft((d) => {
       if (!d || !d.providers[provName]) return d
       const models = d.providers[provName].models.map(m =>
-        m.id === modelId ? { ...m, enabled: !m.enabled } : m,
+        m.id === modelId ? { ...m, enabled: !(m.enabled !== false) } : m,
       )
       return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], models } } }
     })
@@ -531,6 +531,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       if (!d || !d.providers[oldName]) return d
       if (d.providers[newName]) return d
       const { [oldName]: prov, ...rest } = d.providers
+      // Update default: if default starts with "oldName/" or equals oldName, rewrite to newName
       let newDefault = d.default
       if (d.default === oldName) {
         newDefault = newName
@@ -563,7 +564,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
 
   const save = async () => {
     if (!draft) return
-    // Client-side guard: refuse to save OpenAI-compat URLs.
+    // Client-side guard: refuse to save OpenAI-compat URLs. (Enterprise: Anthropic-only.)
     for (const n of providerOrder) {
       const p = draft.providers[n]
       if (p && OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
@@ -591,7 +592,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
         .filter(m => m.id.trim())
         .map(m => ({
           id: m.id.trim(),
-          ...(m.enabled ? {} : { enabled: false }),
+          ...(m.enabled === false ? { enabled: false } : {}),
           ...(m.maxContextTokens && m.maxContextTokens > 0 ? { maxContextTokens: m.maxContextTokens } : {}),
         }))
       // If the user typed a new value we just wrote it to `${providerEnvVarName(name)}`
@@ -643,6 +644,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
 
   return (
     <div className="flex flex-col gap-3">
+      {/* Enterprise: Anthropic-only protocol notice. */}
       <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2">
         <AlertCircle size={16} className="text-amber-700 mt-0.5 shrink-0" />
         <div className="text-[13px] text-amber-900 flex-1">
@@ -810,6 +812,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                       >
                         ★
                       </button>
+                      {/* Per-model enable toggle (enterprise). */}
                       <label className="flex items-center shrink-0 cursor-pointer">
                         <input
                           type="checkbox"
@@ -950,7 +953,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                   providers: {
                     ...d.providers,
                     [p.name]: {
-                      models: p.models.map((id) => ({ id, enabled: true })),
+                      models: p.models.map((m) => { const n = normalizePresetModel(m); return { id: n.id, enabled: true } }),
                       baseUrl: p.baseUrl,
                       maxContextTokens: "",
                       enabled: true,
@@ -1238,10 +1241,9 @@ function ApiTokensSection() {
         <p className="text-[11px] text-gray-500 leading-relaxed">
           <strong className="text-gray-700">Usage:</strong> pass the token as{" "}
           <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">Authorization: Bearer &lt;token&gt;</code>{" "}
-          when calling the Loop API. Create a loop with{" "}
-          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">POST /api/v1/loops</code>, then send messages with{" "}
-          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">POST /api/v1/loops/{'{'}id{'}'}/messages</code>.
-          Requests run under your identity with your configured providers and API keys.
+          when calling{" "}
+          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">POST /api/runtime/v1/turn/stream</code>.
+          The request will run under your identity with your configured providers and API keys.
         </p>
       </div>
 

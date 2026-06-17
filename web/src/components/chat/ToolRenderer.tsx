@@ -1,5 +1,4 @@
 import { useState, useEffect, useMemo } from "react";
-import { parse as parsePartialJson } from "partial-json";
 import {
   CheckIcon,
   ChevronDownIcon,
@@ -12,9 +11,6 @@ import {
   GlobeIcon,
   WrenchIcon,
   ExternalLink,
-  HelpCircleIcon,
-  Columns2Icon,
-  Rows3Icon,
 } from "lucide-react";
 import {
   Collapsible,
@@ -28,7 +24,6 @@ import { useIsMobile } from "@/lib/useIsMobile";
 import TodoRenderer from "./TodoRenderer";
 import AgentRenderer from "./AgentRenderer";
 import PermissionPrompt from "./PermissionPrompt";
-import AskUserQuestionRenderer from "./AskUserQuestionRenderer";
 import { useLoopRuntimeExtra } from "@/useLoopRuntime";
 import type { TaskState } from "@/useLoopRuntime";
 
@@ -42,10 +37,6 @@ interface ToolRendererProps {
   elapsedSeconds?: number;
   taskState?: TaskState;
   toolCallId?: string;
-  /** Whether the parent message is still actively running (streaming / tool-calling). */
-  messageRunning?: boolean;
-  /** Raw partial JSON from streaming, used for parsePartialJson fallback. */
-  partialJson?: string;
 }
 
 /* ─── Elapsed timer helpers ─── */
@@ -84,34 +75,6 @@ const STATUS_CONFIG: Record<ToolStatus, { label: string; className: string }> = 
   "requires-action": { label: "Action needed", className: "bg-amber-100 text-amber-700" },
 };
 
-/* ─── Streaming partial-JSON preview ─── */
-
-/**
- * During streaming, tool-call args may be incomplete because JSON.parse fails
- * on partial input. This hook uses parsePartialJson to extract whatever fields
- * have arrived so far, giving users a live preview of tool parameters.
- */
-function usePartialArgs(
-  args: Record<string, unknown>,
-  partialJson: string | undefined,
-  isRunning: boolean,
-): Record<string, unknown> {
-  return useMemo(() => {
-    if (!isRunning || !partialJson) return args;
-    const hasCompleteArgs = Object.keys(args).length > 0;
-    if (hasCompleteArgs) return args;
-    try {
-      const parsed = parsePartialJson(partialJson);
-      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
-        return parsed as Record<string, unknown>;
-      }
-    } catch {
-      // partial-json can still throw on truly malformed input
-    }
-    return args;
-  }, [args, partialJson, isRunning]);
-}
-
 /* ─── Tool icon & category ─── */
 
 interface ToolMeta {
@@ -139,9 +102,6 @@ function getToolMeta(toolName: string): ToolMeta {
   }
   if (name === "TodoWrite") {
     return { category: "todo", icon: CheckIcon, borderClass: "border-l-violet-400" };
-  }
-  if (name === "AskUserQuestion") {
-    return { category: "question", icon: HelpCircleIcon, borderClass: "border-l-violet-400" };
   }
   if (["Agent", "Task"].includes(name)) {
     return { category: "agent", icon: PencilIcon, borderClass: "border-l-purple-400" };
@@ -194,10 +154,6 @@ function getSummary(toolName: string, args: Record<string, unknown>): string {
       return (args.query as string) || (args.url as string) || "";
     case "TodoWrite":
       return (args.description as string) || "";
-    case "AskUserQuestion": {
-      const qs = Array.isArray(args.questions) ? (args.questions as { question?: string }[]) : [];
-      return qs[0]?.question ?? "";
-    }
     case "Agent":
     case "Task":
       return (args.description as string) || (args.subagent_type as string) || "";
@@ -292,7 +248,6 @@ function useHighlightedLines(lines: string[], lang?: string): (string | null)[] 
 }
 
 function DiffView({ text, maxLines, lang }: { text: string; maxLines?: number; lang?: string }) {
-  const [mode, setMode] = useState<"unified" | "split">("unified");
   const parsed = parseDiff(text)
   if (!parsed) return null
 
@@ -316,226 +271,51 @@ function DiffView({ text, maxLines, lang }: { text: string; maxLines?: number; l
 
   const total = parsed.hunks.reduce((s, h) => s + h.lines.length, 0)
 
-  // Build per-hunk highlighted slices (indexed from the global `highlighted` array)
-  const hunkHighlights = displayHunks.map((hunk) => {
-    const slice = highlighted.slice(lineIdx, lineIdx + hunk.lines.length)
-    lineIdx += hunk.lines.length
-    return slice
-  })
-
-  // For split view: group consecutive add/del lines into change blocks
-  type SplitRow =
-    | { kind: "ctx"; line: DiffLine; hl: string | null }
-    | { kind: "change"; left: (DiffLine | null)[]; right: (DiffLine | null)[]; leftHl: (string | null)[]; rightHl: (string | null)[] };
-
-  const hunkSplitRows = displayHunks.map((hunk, hi) => {
-    const rows: SplitRow[] = [];
-    const hls = hunkHighlights[hi];
-    let i = 0;
-    while (i < hunk.lines.length) {
-      const ln = hunk.lines[i];
-      if (ln.type === "ctx") {
-        rows.push({ kind: "ctx", line: ln, hl: hls[i] ?? null });
-        i++;
-      } else {
-        // Collect consecutive del then consecutive add
-        const dels: DiffLine[] = [];
-        const delHl: (string | null)[] = [];
-        while (i < hunk.lines.length && hunk.lines[i].type === "del") {
-          dels.push(hunk.lines[i]);
-          delHl.push(hls[i] ?? null);
-          i++;
-        }
-        const adds: DiffLine[] = [];
-        const addHl: (string | null)[] = [];
-        while (i < hunk.lines.length && hunk.lines[i].type === "add") {
-          adds.push(hunk.lines[i]);
-          addHl.push(hls[i] ?? null);
-          i++;
-        }
-        const rowCount = Math.max(dels.length, adds.length);
-        const left: (DiffLine | null)[] = [];
-        const right: (DiffLine | null)[] = [];
-        const leftHl: (string | null)[] = [];
-        const rightHl: (string | null)[] = [];
-        for (let r = 0; r < rowCount; r++) {
-          left.push(r < dels.length ? dels[r] : null);
-          right.push(r < adds.length ? adds[r] : null);
-          leftHl.push(r < delHl.length ? delHl[r] : null);
-          rightHl.push(r < addHl.length ? addHl[r] : null);
-        }
-        rows.push({ kind: "change", left, right, leftHl, rightHl });
-      }
-    }
-    return rows;
-  });
-
-  // Reset lineIdx for the render pass below (unified mode uses it)
-  lineIdx = 0
-
-  const showToggle = maxLines === undefined; // hide toggle in collapsed previews
-
   return (
     <div className="overflow-hidden rounded-md font-mono text-xs leading-5" style={{ border: `1px solid var(--cm-code-border)`, backgroundColor: "var(--cm-code-bg)", color: "var(--cm-text)" }}>
       {parsed.filePath && (
         <div className="flex items-center gap-2 px-3 py-1.5 text-[10px] truncate" style={{ borderBottom: `1px solid var(--cm-border)`, color: "var(--cm-gutter)" }}>
           <FileTextIcon className="h-3 w-3 shrink-0" style={{ color: "var(--cm-gutter)" }} />
-          <span className="flex-1 truncate">{shortPath(parsed.filePath)}</span>
-          {showToggle && (
-            <div className="ml-auto flex items-center rounded border" style={{ borderColor: "var(--cm-border)" }}>
-              <button
-                type="button"
-                onClick={() => setMode("unified")}
-                className={cn(
-                  "inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] transition-colors",
-                  mode === "unified" ? "bg-gray-200/70 text-gray-800" : "text-gray-500 hover:text-gray-700",
-                )}
-                style={mode === "unified" ? { backgroundColor: "var(--cm-activeLine)" } : {}}
-                title="Unified diff"
-              >
-                <Rows3Icon className="h-3 w-3" />
-                <span className="hidden sm:inline">Unified</span>
-              </button>
-              <button
-                type="button"
-                onClick={() => setMode("split")}
-                className={cn(
-                  "inline-flex items-center gap-1 px-1.5 py-0.5 text-[10px] transition-colors border-l",
-                  mode === "split" ? "bg-gray-200/70 text-gray-800" : "text-gray-500 hover:text-gray-700",
-                )}
-                style={{
-                  ...(mode === "split" ? { backgroundColor: "var(--cm-activeLine)" } : {}),
-                  borderColor: "var(--cm-border)",
-                }}
-                title="Side-by-side diff"
-              >
-                <Columns2Icon className="h-3 w-3" />
-                <span className="hidden sm:inline">Split</span>
-              </button>
-            </div>
-          )}
+          <span>{shortPath(parsed.filePath)}</span>
         </div>
       )}
-      {mode === "unified" ? (
-        <>
-          {displayHunks.map((hunk, hi) => (
-            <div key={hi}>
-              <div className="px-3 py-0.5 font-medium text-[10px]" style={{ backgroundColor: "var(--cm-diff-hdr-bg)", color: "var(--cm-diff-hdr-text)", borderBottom: `1px solid var(--cm-border)` }}>
-                {hunk.header}
-              </div>
-              {hunk.lines.map((ln, li) => {
-                const isAdd = ln.type === "add"
-                const isDel = ln.type === "del"
-                const lineNum = ln.newNum ?? ln.oldNum ?? ""
-                const hl = highlighted[lineIdx++]
-                return (
-                  <div
-                    key={li}
-                    className="flex"
-                    style={{ backgroundColor: isAdd ? "var(--cm-diff-add-bg)" : isDel ? "var(--cm-diff-del-bg)" : "transparent" }}
-                  >
-                    <span className="w-10 shrink-0 text-right pr-2 py-px text-[9px] select-none border-r" style={{
-                      color: isAdd ? "var(--cm-diff-add-text)" : isDel ? "var(--cm-diff-del-text)" : "var(--cm-gutter)",
-                      borderColor: "var(--cm-border)",
-                    }}>
-                      {lineNum}
-                    </span>
-                    <span className={`pl-2 py-px whitespace-pre-wrap break-all flex-1 ${isAdd ? "diff-line-add" : isDel ? "diff-line-del" : "diff-line-ctx"}`}>
-                      <span className="select-none text-[9px] mr-1 opacity-50">
-                        {isAdd ? "+" : isDel ? "−" : " "}
-                      </span>
-                      {hl ? (
-                        <span dangerouslySetInnerHTML={{ __html: hl }} />
-                      ) : (
-                        ln.text
-                      )}
-                    </span>
-                  </div>
-                )
-              })}
-            </div>
-          ))}
-        </>
-      ) : (
-        <>
-          {displayHunks.map((hunk, hi) => {
-            const rows = hunkSplitRows[hi];
+      {displayHunks.map((hunk, hi) => (
+        <div key={hi}>
+          <div className="px-3 py-0.5 font-medium text-[10px]" style={{ backgroundColor: "var(--cm-diff-hdr-bg)", color: "var(--cm-diff-hdr-text)", borderBottom: `1px solid var(--cm-border)` }}>
+            {hunk.header}
+          </div>
+          {hunk.lines.map((ln, li) => {
+            const isAdd = ln.type === "add"
+            const isDel = ln.type === "del"
+            const lineNum = ln.newNum ?? ln.oldNum ?? ""
+            const hl = highlighted[lineIdx++]
             return (
-              <div key={hi}>
-                <div className="px-3 py-0.5 font-medium text-[10px]" style={{ backgroundColor: "var(--cm-diff-hdr-bg)", color: "var(--cm-diff-hdr-text)", borderBottom: `1px solid var(--cm-border)` }}>
-                  {hunk.header}
-                </div>
-                {rows.map((row, ri) => {
-                  if (row.kind === "ctx") {
-                    const ln = row.line;
-                    return (
-                      <div key={ri} className="flex">
-                        <span className="w-10 shrink-0 text-right pr-2 py-px text-[9px] select-none border-r" style={{ color: "var(--cm-gutter)", borderColor: "var(--cm-border)" }}>
-                          {ln.oldNum ?? ""}
-                        </span>
-                        <span className="w-10 shrink-0 text-right pr-2 py-px text-[9px] select-none border-r" style={{ color: "var(--cm-gutter)", borderColor: "var(--cm-border)" }}>
-                          {ln.newNum ?? ""}
-                        </span>
-                        <span className="pl-2 py-px whitespace-pre-wrap break-all flex-1 diff-line-ctx">
-                          <span className="select-none text-[9px] mr-1 opacity-50"> </span>
-                          {row.hl ? <span dangerouslySetInnerHTML={{ __html: row.hl }} /> : ln.text}
-                        </span>
-                      </div>
-                    );
-                  }
-                  // Change block: two columns
-                  return (
-                    <div key={ri} className="flex">
-                      <div className="flex-1 min-w-0">
-                        {row.left.map((ln, i) => (
-                          <div
-                            key={i}
-                            className="flex"
-                            style={{ backgroundColor: ln ? "var(--cm-diff-del-bg)" : "transparent" }}
-                          >
-                            <span className="w-10 shrink-0 text-right pr-2 py-px text-[9px] select-none border-r" style={{ color: "var(--cm-diff-del-text)", borderColor: "var(--cm-border)" }}>
-                              {ln?.oldNum ?? ""}
-                            </span>
-                            <span className="pl-2 py-px whitespace-pre-wrap break-all flex-1 diff-line-del">
-                              {ln ? (
-                                <>
-                                  <span className="select-none text-[9px] mr-1 opacity-50">−</span>
-                                  {row.leftHl[i] ? <span dangerouslySetInnerHTML={{ __html: row.leftHl[i]! }} /> : ln.text}
-                                </>
-                              ) : null}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                      <div className="flex-1 min-w-0 border-l" style={{ borderColor: "var(--cm-border)" }}>
-                        {row.right.map((ln, i) => (
-                          <div
-                            key={i}
-                            className="flex"
-                            style={{ backgroundColor: ln ? "var(--cm-diff-add-bg)" : "transparent" }}
-                          >
-                            <span className="w-10 shrink-0 text-right pr-2 py-px text-[9px] select-none border-r" style={{ color: "var(--cm-diff-add-text)", borderColor: "var(--cm-border)" }}>
-                              {ln?.newNum ?? ""}
-                            </span>
-                            <span className="pl-2 py-px whitespace-pre-wrap break-all flex-1 diff-line-add">
-                              {ln ? (
-                                <>
-                                  <span className="select-none text-[9px] mr-1 opacity-50">+</span>
-                                  {row.rightHl[i] ? <span dangerouslySetInnerHTML={{ __html: row.rightHl[i]! }} /> : ln.text}
-                                </>
-                              ) : null}
-                            </span>
-                          </div>
-                        ))}
-                      </div>
-                    </div>
-                  );
-                })}
+              <div
+                key={li}
+                className="flex"
+                style={{ backgroundColor: isAdd ? "var(--cm-diff-add-bg)" : isDel ? "var(--cm-diff-del-bg)" : "transparent" }}
+              >
+                <span className="w-10 shrink-0 text-right pr-2 py-px text-[9px] select-none border-r" style={{
+                  color: isAdd ? "var(--cm-diff-add-text)" : isDel ? "var(--cm-diff-del-text)" : "var(--cm-gutter)",
+                  borderColor: "var(--cm-border)",
+                }}>
+                  {lineNum}
+                </span>
+                <span className={`pl-2 py-px whitespace-pre-wrap break-all flex-1 ${isAdd ? "diff-line-add" : isDel ? "diff-line-del" : "diff-line-ctx"}`}>
+                  <span className="select-none text-[9px] mr-1 opacity-50">
+                    {isAdd ? "+" : isDel ? "−" : " "}
+                  </span>
+                  {hl ? (
+                    <span dangerouslySetInnerHTML={{ __html: hl }} />
+                  ) : (
+                    ln.text
+                  )}
+                </span>
               </div>
-            );
+            )
           })}
-        </>
-      )}
+        </div>
+      ))}
       {truncated && (
         <div className="px-3 py-1.5 text-[10px] italic" style={{ borderTop: `1px solid var(--cm-border)`, color: "var(--cm-gutter)" }}>
           ... {total - (maxLines ?? total)} more lines
@@ -803,94 +583,6 @@ function TerminalBlock({ command, output }: { command: string; output?: string }
   )
 }
 
-/* ─── Tool content registry ─── */
-
-interface ToolContentProps {
-  args: Record<string, unknown>;
-  result?: string;
-  status: ToolStatus;
-  codeLang: string;
-  messageRunning?: boolean;
-}
-
-function BashContent({ args, result }: ToolContentProps) {
-  const command = (args.command as string) || (args.description as string) || "";
-  const summary = command || getSummary("Bash", args);
-  if (!summary && result === undefined) return null;
-  return <TerminalBlock command={summary} output={result} />;
-}
-
-function WriteContent({ args, result, status, codeLang }: ToolContentProps) {
-  const isDone = status === "complete";
-  const content = (args.content as string) ?? "";
-  if (!isDone || !content) return null;
-  return <WriteContentBlock content={content} lang={codeLang} />;
-}
-
-function EditContent({ args, result, status, codeLang }: ToolContentProps) {
-  const isDone = status === "complete";
-  const editOld = (args.old_string as string) ?? "";
-  const editNew = (args.new_string as string) ?? "";
-  const diff = isDone && result ? parseDiff(result) : null;
-  const hasDiff = diff !== null;
-  const editHasChange = editOld && editNew;
-  if (isDone && hasDiff && result) return <DiffView text={result} lang={codeLang} />;
-  if (isDone && !hasDiff && editHasChange) return <EditChangeBlock oldStr={editOld} newStr={editNew} lang={codeLang} />;
-  return null;
-}
-
-function TodoContent({ args }: ToolContentProps) {
-  const todos = Array.isArray(args.todos) ? (args.todos as any[]) : [];
-  if (todos.length === 0) return null;
-  return <TodoRenderer todos={todos} />;
-}
-
-function AgentContent(props: ToolContentProps & { taskState?: TaskState; elapsedSeconds?: number; toolCallId?: string }) {
-  return (
-    <AgentRenderer
-      args={props.args}
-      result={props.result}
-      status={props.status}
-      taskState={props.taskState}
-      elapsedSeconds={props.elapsedSeconds}
-      toolCallId={props.toolCallId}
-    />
-  );
-}
-
-function AskUserQuestionContent({ args, status, toolCallId }: ToolContentProps & { toolCallId?: string }) {
-  const { sendAnswers } = useLoopRuntimeExtra();
-  const questions = Array.isArray(args.questions) ? (args.questions as any[]) : [];
-  if (questions.length === 0) return null;
-  const isDone = status === "complete";
-  return (
-    <AskUserQuestionRenderer
-      questions={questions}
-      toolUseId={toolCallId}
-      onAnswers={(id, answers) => sendAnswers(id, answers)}
-      onDismiss={(id) => sendAnswers(id, {})}
-      disabled={isDone}
-    />
-  );
-}
-
-function DefaultToolContent({ result, codeLang }: ToolContentProps) {
-  if (result === undefined) return null;
-  return <CodeBlock text={typeof result === "string" ? result : JSON.stringify(result, null, 2)} lang={codeLang} />;
-}
-
-/** Registry mapping tool names to their content renderers. Falls back to DefaultToolContent. */
-const toolContentRenderers: Record<string, React.ComponentType<ToolContentProps & { taskState?: TaskState; elapsedSeconds?: number; toolCallId?: string }>> = {
-  Bash: BashContent as any,
-  Write: WriteContent as any,
-  Edit: EditContent as any,
-  ApplyPatch: EditContent as any,
-  TodoWrite: TodoContent as any,
-  Agent: AgentContent as any,
-  Task: AgentContent as any,
-  AskUserQuestion: AskUserQuestionContent as any,
-};
-
 /* ─── Main renderer ─── */
 
 export default function ToolRenderer({
@@ -901,11 +593,10 @@ export default function ToolRenderer({
   elapsedSeconds,
   taskState,
   toolCallId,
-  messageRunning,
-  partialJson,
 }: ToolRendererProps) {
   const meta = getToolMeta(toolName);
   const Icon = meta.icon;
+  const summary = getSummary(toolName, args);
   const [open, setOpen] = useState(false);
   const isDone = status === "complete";
   const isRunning = status === "running";
@@ -913,30 +604,28 @@ export default function ToolRenderer({
   const statusCfg = STATUS_CONFIG[status];
   const isMobile = useIsMobile();
 
-  // Merge args with partial JSON during streaming for live parameter preview
-  const effectiveArgs = usePartialArgs(args, partialJson, isRunning);
-
-  const summary = getSummary(toolName, effectiveArgs);
-
   const { permissionPrompt, answerPermission, openFile } = useLoopRuntimeExtra();
   const needsPermission = isActionNeeded || (permissionPrompt?.toolUseId === toolCallId);
 
-  // Auto-expand while the message is actively running (so users can watch tool
-  // results stream in) or when waiting for permission. Once the message
-  // completes (messageRunning → false), everything folds — user can click to
-  // re-expand. Falls back to just open+permission when messageRunning is unset.
-  const effectiveOpen = (messageRunning ?? false) || open || needsPermission;
+  // Auto-expand when waiting for permission
+  const effectiveOpen = open || needsPermission;
 
   // Per-tool elapsed timer (SDK or local fallback)
   const elapsed = useElapsedTimer(isRunning, elapsedSeconds);
 
-  const writeContent = (effectiveArgs.content as string) ?? "";
-  const editOld = (effectiveArgs.old_string as string) ?? "";
-  const editNew = (effectiveArgs.new_string as string) ?? "";
-  const isEdit = toolName === "Edit" || toolName === "ApplyPatch";
-  const editHasChange = isEdit && editOld && editNew;
   const diff = isDone && result ? parseDiff(result) : null;
   const hasDiff = diff !== null;
+  const isBash = toolName === "Bash";
+  const isTodo = toolName === "TodoWrite";
+  const isAgent = toolName === "Agent" || toolName === "Task";
+  const isWrite = toolName === "Write";
+  const isEdit = toolName === "Edit" || toolName === "ApplyPatch";
+  const hasArgs = Object.keys(args).length > 0;
+
+  const writeContent = (args.content as string) ?? "";
+  const editOld = (args.old_string as string) ?? "";
+  const editNew = (args.new_string as string) ?? "";
+  const editHasChange = isEdit && editOld && editNew;
 
   const rawFilePath = (args.file_path as string) || (args.filePath as string) || ""
   const filePath = shortPath(rawFilePath)
@@ -958,9 +647,16 @@ export default function ToolRenderer({
     return map[ext] || (ext && ext.length <= 5 ? ext : "")
   }, [filePath])
 
+  // Parse todos from args
+  const todos = isTodo
+    ? (Array.isArray(args.todos)
+        ? (args.todos as any[])
+        : [])
+    : null;
+
   // Collapsed preview content for Write/Edit (skip when permission prompt is forcing open)
   const collapsedPreview = !effectiveOpen
-    ? toolName === "Write" && writeContent
+    ? isWrite && writeContent
       ? briefContent(writeContent, 200)
       : isEdit && (hasDiff || editHasChange)
         ? { type: "edit" as const, oldStr: editOld, newStr: editNew, diff }
@@ -1073,51 +769,56 @@ export default function ToolRenderer({
             </button>
           )}
 
-          {/* Tool-specific content — dispatched via registry */}
-          {(() => {
-            const ContentComponent = toolContentRenderers[toolName] ?? DefaultToolContent;
+          {/* Write — show full content with line numbers */}
+          {isWrite && isDone && writeContent && (
+            <WriteContentBlock content={writeContent} lang={codeLang} />
+          )}
 
-            // Compute hasContent to know whether to show "Working..." loader.
-            // Mirrors the conditions from each tool's content component.
-            let hasContent = false;
-            if (toolName === "Bash") {
-              hasContent = !!(getSummary("Bash", effectiveArgs) || result !== undefined);
-            } else if (toolName === "Write") {
-              hasContent = status === "complete" && !!effectiveArgs.content;
-            } else if (toolName === "Edit" || toolName === "ApplyPatch") {
-              const d = status === "complete" && result ? parseDiff(result) : null;
-              hasContent = !!(d || (effectiveArgs.old_string && effectiveArgs.new_string));
-            } else if (toolName === "TodoWrite") {
-              hasContent = Array.isArray(effectiveArgs.todos) && (effectiveArgs.todos as any[]).length > 0;
-            } else if (toolName === "Agent" || toolName === "Task") {
-              hasContent = true; // Agent always renders
-            } else if (toolName === "AskUserQuestion") {
-              hasContent = Array.isArray(effectiveArgs.questions) && (effectiveArgs.questions as any[]).length > 0;
-            } else {
-              hasContent = result !== undefined;
-            }
+          {/* Edit / ApplyPatch — show diff (if result has one) or old→new change */}
+          {isEdit && isDone && hasDiff && result && (
+            <DiffView text={result} lang={codeLang} />
+          )}
+          {isEdit && isDone && !hasDiff && editHasChange && (
+            <EditChangeBlock oldStr={editOld} newStr={editNew} lang={codeLang} />
+          )}
 
-            return (
-              <>
-                <ContentComponent
-                  args={effectiveArgs}
-                  result={result}
-                  status={status}
-                  codeLang={codeLang}
-                  messageRunning={messageRunning}
-                  taskState={taskState}
-                  elapsedSeconds={elapsed}
-                  toolCallId={toolCallId}
-                />
-                {isRunning && !needsPermission && !result && !hasContent && (
-                  <div className="flex items-center gap-2 py-1 text-xs text-gray-400">
-                    <LoaderIcon className="h-3 w-3 animate-spin" />
-                    Working...
-                  </div>
-                )}
-              </>
-            );
-          })()}
+          {/* Bash — show terminal-style output (only when there's content) */}
+          {isBash && (summary || result !== undefined) && (
+            <TerminalBlock
+              command={summary}
+              output={result}
+            />
+          )}
+
+          {/* TodoWrite — checklist */}
+          {isTodo && todos && todos.length > 0 && (
+            <TodoRenderer todos={todos} />
+          )}
+
+          {/* Agent / Task — sub-agent display */}
+          {isAgent && (
+            <AgentRenderer
+              args={args}
+              result={result}
+              status={status}
+              taskState={taskState}
+              elapsedSeconds={elapsed}
+              toolCallId={toolCallId}
+            />
+          )}
+
+          {/* Fallback: show result as code, suppress JSON args */}
+          {!isWrite && !isBash && !isTodo && !isAgent && !(isEdit && (hasDiff || editHasChange)) && result !== undefined && (
+            <CodeBlock text={typeof result === "string" ? result : JSON.stringify(result, null, 2)} lang={codeLang} />
+          )}
+
+          {/* Running state — show loader when no meaningful content yet (skip when waiting for permission) */}
+          {isRunning && !needsPermission && !result && !hasArgs && !isAgent && !(isTodo && todos && todos.length > 0) && (
+            <div className="flex items-center gap-2 py-1 text-xs text-gray-400">
+              <LoaderIcon className="h-3 w-3 animate-spin" />
+              Working...
+            </div>
+          )}
 
           {/* Error state */}
           {status === "incomplete" && (

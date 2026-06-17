@@ -15,7 +15,7 @@ export function NewLoopDialog({
   initialTitle,
 }: {
   onClose: () => void
-  onCreate: (opts: { title: string; repo?: string; profiles?: string[]; vault?: string }) => Promise<string> | string
+  onCreate: (opts: { title: string; repo?: string; profiles?: string[]; vault?: string; context?: string }) => Promise<string> | string
   initialTitle?: string
 }) {
   const [title, setTitle] = useState(initialTitle ?? "")
@@ -23,6 +23,9 @@ export function NewLoopDialog({
   const [selectedProfiles, setSelectedProfiles] = useState<Set<string>>(new Set())
   const [defaultProfileNames, setDefaultProfileNames] = useState<string[]>([])
   const [vault, setVault] = useState("default")
+  // Context freshness as a git ref. UI default = latest (origin/HEAD).
+  const [freshness, setFreshness] = useState<"latest" | "cached" | "custom">("latest")
+  const [customRef, setCustomRef] = useState("")
   const [repos, setRepos] = useState<ContextRepoSpec[]>([])
   const [profiles, setProfiles] = useState<ProfileEntry[]>([])
   const [vaults, setVaults] = useState<string[]>([])
@@ -39,9 +42,12 @@ export function NewLoopDialog({
         setRepo(lastRepo)
       }
     })
+    // Pre-check the user's default_profiles from personal config (diff style:
+    // dialog opens with the user's typical setup, they add/remove from there).
     Promise.all([listProfiles(), getDefaultProfiles()]).then(([allProfiles, defaults]) => {
       setProfiles(allProfiles)
       setDefaultProfileNames(defaults)
+      // Only pre-check defaults that actually exist as profiles in the workspace
       const available = new Set(allProfiles.map((p) => p.name))
       // Restore last-used profiles if saved, otherwise fall back to default_profiles
       let saved: string[] | null = null
@@ -104,11 +110,15 @@ export function NewLoopDialog({
     if (busy) return
     setBusy(true)
     try {
+      const context = freshness === "latest" ? "origin/HEAD"
+        : freshness === "cached" ? "HEAD"
+        : (customRef.trim() || "HEAD")
       await onCreate({
         title: title.trim() || "untitled",
         repo: repo || undefined,
         profiles: selectedProfiles.size > 0 ? [...selectedProfiles] : undefined,
         vault: vault || undefined,
+        context,
       })
       try {
         localStorage.setItem("loopat:newLoop:lastRepo", repo)
@@ -122,15 +132,29 @@ export function NewLoopDialog({
 
   return (
     <div
-      className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center"
+      className="fixed inset-0 z-50 bg-black/30 flex items-end sm:items-center justify-center"
       onClick={onClose}
     >
       <div
-        className="w-full max-w-[480px] mx-4 bg-white rounded-md shadow-xl border border-gray-200 p-4 md:p-5 max-h-[85vh] overflow-y-auto"
+        className="w-full sm:max-w-[480px] sm:mx-4 bg-white rounded-t-xl sm:rounded-md shadow-xl border border-gray-200 flex flex-col h-dvh sm:h-auto sm:max-h-[85vh]"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="text-base font-semibold text-gray-900 mb-4">New loop</div>
-        <form onSubmit={submit} className="flex flex-col gap-4">
+        {/* Header */}
+        <div className="shrink-0 px-4 sm:px-5 pt-4 sm:pt-5 pb-3 border-b border-gray-100 flex items-center justify-between">
+          <div className="text-base font-semibold text-gray-900">New loop</div>
+          <button
+            type="button"
+            onClick={onClose}
+            className="sm:hidden w-8 h-8 flex items-center justify-center rounded-full text-gray-400 hover:text-gray-600 hover:bg-gray-100 -mr-1"
+            aria-label="close"
+          >
+            <svg width="18" height="18" viewBox="0 0 18 18" fill="none" stroke="currentColor" strokeWidth="1.5"><path d="M4 4l10 10M14 4L4 14" /></svg>
+          </button>
+        </div>
+
+        {/* Scrollable body */}
+        <form id="new-loop-form" onSubmit={submit} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 flex flex-col gap-4">
+
           <DialogField label="Repo" hint="Sets the workdir. Optional — leave (none) for an empty workdir.">
             <RepoSelect
               value={repo}
@@ -251,7 +275,7 @@ export function NewLoopDialog({
             <select
               value={vault}
               onChange={(e) => setVault(e.target.value)}
-              className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500 bg-white"
+              className="w-full px-3 py-2.5 sm:py-1.5 text-base sm:text-sm border border-gray-300 rounded outline-none focus:border-gray-500 bg-white"
             >
               {vaults.length === 0 && <option value="default">default</option>}
               {vaults.map((v) => (
@@ -269,6 +293,25 @@ export function NewLoopDialog({
             )}
           </DialogField>
 
+          <DialogField label="Context" hint="Which version of personal / knowledge / notes to load.">
+            <div className="flex flex-col gap-1">
+              {([
+                ["latest", "Latest", "Sync to newest — adds ~1-2s"],
+                ["cached", "Cached", "Use local copy — fastest, may be stale"],
+                ["custom", "Pin", "A git ref / commit — reproducible snapshot"],
+              ] as const).map(([val, label, desc]) => (
+                <label key={val} className={`flex items-start gap-2 px-1.5 py-1 rounded text-sm cursor-pointer hover:bg-gray-50 ${freshness === val ? "bg-blue-50" : ""}`}>
+                  <input type="radio" name="freshness" checked={freshness === val} onChange={() => setFreshness(val)} className="mt-0.5" />
+                  <span className="flex-1"><span className="font-medium text-gray-900">{label}</span><span className="block text-[11px] text-gray-500">{desc}</span></span>
+                </label>
+              ))}
+              {freshness === "custom" && (
+                <input type="text" value={customRef} onChange={(e) => setCustomRef(e.target.value)} placeholder="origin/main, a1b2c3d, v1.2…"
+                  className="mt-1 w-full px-3 py-2 text-sm border border-gray-300 rounded outline-none focus:border-gray-500" />
+              )}
+            </div>
+          </DialogField>
+
           <DialogField label="Name" hint="Optional — leave empty and the loop will auto-name itself after the first turn.">
             <input
               ref={inputRef}
@@ -276,27 +319,29 @@ export function NewLoopDialog({
               value={title}
               onChange={(e) => setTitle(e.target.value)}
               placeholder="refactor-gateway"
-              className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
+              className="w-full px-3 py-2.5 sm:py-1.5 text-base sm:text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
             />
           </DialogField>
-
-          <div className="flex justify-end gap-2 mt-2 pt-3 border-t border-gray-100">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-3 h-8 text-sm rounded text-gray-700 hover:bg-gray-100"
-            >
-              cancel
-            </button>
-            <button
-              type="submit"
-              disabled={busy}
-              className="px-3 h-8 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
-            >
-              {busy ? "creating…" : "create"}
-            </button>
-          </div>
         </form>
+
+        {/* Sticky footer — always visible */}
+        <div className="shrink-0 px-4 sm:px-5 py-3 border-t border-gray-100 flex justify-end gap-3">
+          <button
+            type="button"
+            onClick={onClose}
+            className="px-4 h-11 sm:h-8 text-sm rounded text-gray-700 hover:bg-gray-100 active:bg-gray-200"
+          >
+            cancel
+          </button>
+          <button
+            type="submit"
+            form="new-loop-form"
+            disabled={busy}
+            className="px-6 h-11 sm:h-8 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 active:bg-gray-800 disabled:opacity-50 font-medium"
+          >
+            {busy ? "creating…" : "create"}
+          </button>
+        </div>
       </div>
     </div>
   )

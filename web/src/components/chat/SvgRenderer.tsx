@@ -1,133 +1,163 @@
 "use client";
 
-import { useCallback, useEffect, useRef, useState } from "react";
+import { ExternalLinkIcon, LinkIcon } from "lucide-react";
+import { useEffect, useMemo, useRef, useState } from "react";
+import { createPortal } from "react-dom";
+import { sanitizeSvg } from "@/lib/sanitizeSvg";
 
-/**
- * Walk the rendered SVG DOM and patch every <svg> that carries
- * data-needs-measurement="true" so that it scales responsively:
- *  - Read the rendered bounding rect
- *  - Set a viewBox derived from the actual pixel dimensions
- *  - Set width to 100 % and remove fixed height
- */
-function makeSvgSizeAdaptive(root: HTMLElement) {
-  const flagged = root.querySelectorAll<SVGElement>(
-    'svg[data-needs-measurement="true"]',
-  );
-  flagged.forEach((svg) => {
-    const rect = svg.getBoundingClientRect();
-    if (rect.width > 0 && rect.height > 0) {
-      svg.setAttribute(
-        "viewBox",
-        `0 0 ${Math.round(rect.width)} ${Math.round(rect.height)}`,
-      );
-      svg.setAttribute("width", "100%");
-      svg.removeAttribute("height");
-      svg.removeAttribute("data-needs-measurement");
-    }
-  });
+type SvgRendererProps = React.SVGProps<SVGSVGElement> & { node?: unknown };
+
+const MEASURE_KEY = "dataneedsmeasurement";
+
+function normalize(key: string): string {
+  return key.toLowerCase().replace(/-/g, "");
 }
 
 /**
- * Wrapper used as the `svg` component override in react-markdown.
- * Measures flagged SVGs after mount and provides a right-click
- * context menu to open the SVG in a new tab for inspection.
+ * Renders an inline `<svg>` element coming from raw markdown HTML.
+ *
+ * Graphics flagged by the scalable-svg pass (intrinsic size in relative units,
+ * no viewBox) are measured once after layout and rewritten to a pixel viewBox
+ * with a fluid width. The measured result is then locked in: subsequent renders
+ * (e.g. while a message is still streaming) drop the original width/height and
+ * the marker from the spread so React cannot undo the adjustment.
+ *
+ * A right-click offers opening the graphic in a new tab or copying a blob URL.
  */
-export default function SvgRenderer(
-  props: React.SVGProps<SVGSVGElement>,
-) {
-  const { children, ...rest } = props;
-  const needsMeasurement =
-    (props as Record<string, unknown>)["data-needs-measurement"] === "true";
-  const containerRef = useRef<HTMLDivElement>(null);
-  // Flipped once a flagged SVG has been measured & DOM-mutated; from then on
-  // we stop spreading the original width/height so React can't revert it.
-  const isMeasuredRef = useRef(false);
-  const [previewUrl, setPreviewUrl] = useState<string | null>(null);
-  const [menuPos, setMenuPos] = useState<{ x: number; y: number } | null>(null);
+export const SvgRenderer = ({ node, children, ...rest }: SvgRendererProps) => {
+  void node;
+  const svgRef = useRef<SVGSVGElement>(null);
+  const measuredRef = useRef(false);
+  const [viewBox, setViewBox] = useState<string | null>(null);
+  const [menu, setMenu] = useState<{ x: number; y: number; url: string } | null>(
+    null,
+  );
 
-  // Measure flagged SVGs on mount / children change.
-  useEffect(() => {
-    if (containerRef.current) {
-      // Wait a frame so the browser has laid out the SVGs.
-      const raf = requestAnimationFrame(() => {
-        if (containerRef.current) {
-          makeSvgSizeAdaptive(containerRef.current);
-          if (needsMeasurement) isMeasuredRef.current = true;
-        }
-      });
-      return () => cancelAnimationFrame(raf);
-    }
-  }, [children, needsMeasurement]);
+  const props = rest as Record<string, unknown>;
 
-  const handleContextMenu = useCallback(
-    (e: React.MouseEvent) => {
-      const svgEl = (e.target as Element).closest?.("svg");
-      if (!svgEl) return;
-      e.preventDefault();
-      const serializer = new XMLSerializer();
-      const svgString = serializer.serializeToString(svgEl);
-      const blob = new Blob([svgString], { type: "image/svg+xml" });
-      const url = URL.createObjectURL(blob);
-      setPreviewUrl(url);
-      setMenuPos({ x: e.clientX, y: e.clientY });
-    },
-    [],
+  const needsMeasurement = useMemo(
+    () =>
+      Object.entries(props).some(
+        ([key, value]) =>
+          normalize(key) === MEASURE_KEY && (value === true || value === "true"),
+      ),
+    [props],
   );
 
   useEffect(() => {
-    if (!menuPos) return;
-    const close = () => {
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      setPreviewUrl(null);
-      setMenuPos(null);
-    };
-    window.addEventListener("click", close);
-    return () => window.removeEventListener("click", close);
-  }, [menuPos, previewUrl]);
+    if (!needsMeasurement || measuredRef.current) return;
+    const el = svgRef.current;
+    if (!el) return;
+    const frame = requestAnimationFrame(() => {
+      const rect = el.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return; // hidden — leave as-is
+      measuredRef.current = true;
+      setViewBox(`0 0 ${Math.round(rect.width)} ${Math.round(rect.height)}`);
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [needsMeasurement]);
 
-  // Once measured, omit width/height from the spread so React does not
-  // re-apply the original dimensions and undo makeSvgSizeAdaptive's mutations
-  // on subsequent re-renders (e.g. while other message parts stream).
-  const finalProps = { ...rest };
-  if (isMeasuredRef.current) {
-    delete finalProps.width;
-    delete finalProps.height;
+  useEffect(() => {
+    if (!menu) return;
+    const dismiss = () => setMenu(null);
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") dismiss();
+    };
+    window.addEventListener("click", dismiss);
+    window.addEventListener("scroll", dismiss, true);
+    window.addEventListener("keydown", onKey);
+    return () => {
+      window.removeEventListener("click", dismiss);
+      window.removeEventListener("scroll", dismiss, true);
+      window.removeEventListener("keydown", onKey);
+      URL.revokeObjectURL(menu.url);
+    };
+  }, [menu]);
+
+  const measured = viewBox !== null;
+
+  const svgProps: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(props)) {
+    if (measured) {
+      const norm = normalize(key);
+      if (norm === "width" || norm === "height" || norm === MEASURE_KEY) continue;
+    }
+    svgProps[key] = value;
   }
+  if (measured) {
+    svgProps.viewBox = viewBox;
+    svgProps.width = "100%";
+  }
+
+  const openContextMenu = (event: React.MouseEvent) => {
+    const el = svgRef.current;
+    if (!el) return;
+    event.preventDefault();
+    const markup = new XMLSerializer().serializeToString(el);
+    const blob = new Blob([markup], { type: "image/svg+xml;charset=utf-8" });
+    const url = URL.createObjectURL(blob);
+    setMenu({ x: event.clientX, y: event.clientY, url });
+  };
 
   return (
     <>
-      <div
-        ref={containerRef}
-        onContextMenu={handleContextMenu}
-        className="[&_svg]:max-w-full"
+      <svg
+        ref={svgRef}
+        {...(svgProps as React.SVGProps<SVGSVGElement>)}
+        onContextMenu={openContextMenu}
       >
-        <svg {...finalProps}>{children}</svg>
-      </div>
-
-      {menuPos && previewUrl && (
-        <div
-          className="fixed z-50 min-w-[140px] rounded-md border border-gray-200 bg-white py-1 text-sm shadow-lg"
-          style={{ top: menuPos.y, left: menuPos.x }}
-        >
-          <a
-            href={previewUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="block px-3 py-1.5 text-gray-700 hover:bg-gray-100"
+        {children}
+      </svg>
+      {menu &&
+        typeof document !== "undefined" &&
+        createPortal(
+          <div
+            role="menu"
+            data-copy-ignore
+            onClick={(e) => e.stopPropagation()}
+            style={{ position: "fixed", left: menu.x, top: menu.y, zIndex: 60 }}
+            className="min-w-[10rem] overflow-hidden rounded-md border border-gray-200 bg-white py-1 text-xs shadow-lg"
           >
-            Open SVG in new tab
-          </a>
-          <button
-            type="button"
-            onClick={() => {
-              navigator.clipboard.writeText(previewUrl).catch(() => {});
-            }}
-            className="block w-full px-3 py-1.5 text-start text-gray-700 hover:bg-gray-100"
-          >
-            Copy preview URL
-          </button>
-        </div>
-      )}
+            <button
+              type="button"
+              onClick={() => {
+                window.open(menu.url, "_blank", "noopener,noreferrer");
+                setMenu(null);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-gray-700 hover:bg-gray-100"
+            >
+              <ExternalLinkIcon className="h-3.5 w-3.5" />
+              Open in new tab
+            </button>
+            <button
+              type="button"
+              onClick={() => {
+                void navigator.clipboard?.writeText(menu.url);
+                setMenu(null);
+              }}
+              className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-gray-700 hover:bg-gray-100"
+            >
+              <LinkIcon className="h-3.5 w-3.5" />
+              Copy URL
+            </button>
+          </div>,
+          document.body,
+        )}
     </>
   );
-}
+};
+
+/**
+ * Renders a fenced ```svg / SVG-flavoured ```xml block as a sanitised, centred
+ * image. No code header — the graphic is the content.
+ */
+export const FencedSvg = ({ svg }: { svg: string }) => {
+  const html = sanitizeSvg(svg);
+  if (!html) return null;
+  return (
+    <div
+      className="my-2 flex justify-center overflow-x-auto [&>svg]:h-auto [&>svg]:max-w-full"
+      dangerouslySetInnerHTML={{ __html: html }}
+    />
+  );
+};

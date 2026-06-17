@@ -25,12 +25,18 @@ export type OnboardingField = {
   type?: "password" | "text"
   help?: string
   placeholder?: string
+  /** Prefill value (e.g. the seeded baseUrl/model) — user can edit. */
+  value?: string
   /**
    *  - "vault-env":           store the submitted value in the vault under `name`.
    *  - "personal-repo-token": use the submitted value as the git token to
    *                           provision + import the user's personal repo.
+   *  - "provider-field":      write to the default provider's `name` field
+   *                           (e.g. baseUrl, model) in personal config.json.
+   *  - "set-password":        set the SSO user's first local password (core gate,
+   *                           via auth.setInitialPassword). Not used by providers.
    */
-  action: "vault-env" | "personal-repo-token"
+  action: "vault-env" | "personal-repo-token" | "provider-field" | "set-password"
 }
 
 export type OnboardingForm = {
@@ -57,12 +63,23 @@ export type OnboardingForm = {
  *              onboarding() — the provider's next check decides whether to advance.
  */
 export type OnboardingView =
-  | { done: true }
+  | {
+      done: true
+      /**
+       * Optional: even when the gate is satisfied (done), a provider MAY supply
+       * an embed view so an embedded onboarding SPA can keep rendering OPTIONAL
+       * post-completion configuration and see fresh provider state. The outer
+       * loopat shell treats done:true as "gate satisfied" and renders the app
+       * (ignoring show); only the embedded SPA consumes this show.
+       */
+      show?: { kind: "embed"; html: string; title?: string }
+    }
   | {
       done: false
       show:
         | ({ kind: "form" } & OnboardingForm)
         | { kind: "route"; path: string; title?: string; description?: string }
+        | { kind: "device"; title: string; description?: string }
         | {
             kind: "info"
             title: string
@@ -72,7 +89,44 @@ export type OnboardingView =
             /** External help links (e.g. where to register the key). */
             help?: { label: string; url: string }[]
           }
+        | {
+            /**
+             * Embed: the provider supplies an HTML string; loopat renders it as
+             * a same-origin srcdoc iframe. The iframe inherits the parent window's
+             * origin so relative /api fetch calls carry the session cookie
+             * (SameSite=Lax). The iframe MUST NOT have a sandbox attribute so
+             * cookies and scripts work.
+             */
+            kind: "embed"
+            html: string
+            title?: string
+          }
     }
+
+/**
+ * External auth (SSO) declaration. A provider sets this to delegate login
+ * to an external identity provider. loopat provides the generic callback
+ * routing; it has zero knowledge of the provider's protocol details.
+ *
+ * Security contract: `verify()` MUST validate token freshness and prevent
+ * replay attacks — loopat trusts its result unconditionally.
+ */
+export type ExternalAuth = {
+  /** Identifier stored in users.json as `oauthProvider`. Must be stable. */
+  id: string
+  /** Text for the SSO login button (shown in AuthPage). No hardcoded names in core. */
+  label: string
+  /** URL path that the external IdP will redirect to after login. Must be unique. */
+  callbackPath: string
+  /** Query parameter name in the callback URL that carries the auth token. */
+  tokenParam: string
+  /** Build the URL to redirect the user to for authentication.
+   *  `backUrl` = the full callback URL (origin + callbackPath). */
+  buildLoginUrl(backUrl: string): string
+  /** Verify the token received in the callback. Returns the user's stable
+   *  external identity. Throw to signal invalid/expired tokens. */
+  verify(token: string): Promise<{ oauthId: string; username: string; email?: string }>
+}
 
 export interface GitHostProvider {
   readonly id: string
@@ -82,6 +136,13 @@ export interface GitHostProvider {
    *  step. A URL or short hint. Platform-specific, so the provider supplies it
    *  (core stays platform-agnostic). */
   readonly tokenHelp?: string
+
+  /**
+   * Optional external auth (SSO) configuration. When present, loopat exposes
+   * generic delegation routes (/api/auth/external/*) and a login button in
+   * AuthPage. loopat never knows the provider's name — label comes from here.
+   */
+  readonly externalAuth?: ExternalAuth
 
   /** Optional defaults the provider declares so loopat needs no config.json:
    *  the git host base URL and the default personal-repo name. A request may
@@ -104,6 +165,9 @@ export interface GitHostProvider {
   onboarding?(ctx: {
     userId: string
     login?: string
+    /** The user's email, when known — for providers that seed git identity or
+     *  surface it in the onboarding view. */
+    email?: string
     vaultEnvs: Record<string, string>
     config: Record<string, unknown>
     /** Has the user's personal repo been imported yet? */
@@ -112,6 +176,10 @@ export interface GitHostProvider {
      *  the provider can run its own "does this file/dir exist?" checks against
      *  e.g. `${repoDir}/.loopat/...`. The provider may import node:fs itself. */
     repoDir: string | null
+    /** Workspace-level provider config (from ~/.loopat/config.json), so the
+     *  provider can skip the "enter an API key" step when the workspace already
+     *  has keys configured for shared use. null when unreadable. */
+    workspaceConfig: Record<string, unknown> | null
   }): Promise<OnboardingView>
 
 
@@ -177,13 +245,34 @@ export interface GitHostProvider {
    *   ctx.vaultDir — `${repoDir}/.loopat/vaults/default` (encrypted)
    *   ctx.userId   — the loopat user being set up
    *   ctx.login    — their login on this platform
+   *   ctx.token    — the provisioning token used for /api/personal/github (A5).
+   *                  Passed through so the provider can do host-side registration
+   *                  (e.g. register an ssh public key). loopat does NOT interpret it.
    */
   seedDefaults?(ctx: {
     repoDir: string
     vaultDir: string
     userId: string
     login: string
+    token?: string
   }): Promise<void>
+
+  /**
+   * Open a review (PR/MR) from `head` into `base` on `repo`, and return its
+   * URL (+ number where the platform has one). Used by the cross-review path:
+   * a contributor without write access pushes their proposal branch, then the
+   * server opens a review for a human to merge.
+   *
+   * Optional — a provider that can't open reviews (or a self-hosted bare
+   * remote) omits it, and the UI degrades to "push the branch, merge by hand".
+   * Idempotent: if a review for the same head→base already exists, return it
+   * rather than erroring.
+   */
+  createReview?(
+    cred: HostCred,
+    repo: RepoRef,
+    opts: { head: string; base: string; title: string; body?: string },
+  ): Promise<{ url: string; number?: number }>
 }
 
 const providers = new Map<string, GitHostProvider>()
@@ -196,4 +285,16 @@ export function getProvider(id: string): GitHostProvider | undefined {
 }
 export function listProviders(): { id: string; label: string }[] {
   return [...providers.values()].map((p) => ({ id: p.id, label: p.label }))
+}
+
+/**
+ * Return the ExternalAuth config declared by the first registered provider
+ * that has one. Returns null when no active provider declares externalAuth —
+ * in that case external-auth routes stay disabled (401 / 404).
+ */
+export function getExternalAuth(): ExternalAuth | null {
+  for (const p of providers.values()) {
+    if (p.externalAuth) return p.externalAuth
+  }
+  return null
 }

@@ -2,24 +2,26 @@
  * Loop tab — AI chat with Claude Code-like experience.
  * Chat area uses assistant-ui runtime with custom claudecodeui-styled components.
  */
-import { useEffect, useState, useMemo, useRef, Fragment } from "react"
+import { useCallback, useEffect, useState, useMemo, useRef, Fragment } from "react"
 import { createPortal } from "react-dom"
-import { useParams, useNavigate, Navigate, useLocation } from "react-router-dom"
+import { useParams, useNavigate, Navigate, useLocation, useOutletContext } from "react-router-dom"
 import { AssistantRuntimeProvider } from "@assistant-ui/react"
-import { PanelLeftClose, PanelLeftOpen, Archive, ArchiveRestore, GitBranch, Globe, Lock, Copy, Check, ChevronDown, Hand, FlaskConical, Maximize2, Minimize2 } from "lucide-react"
+import { PanelLeftClose, PanelLeftOpen, GitBranch, Globe, Lock, Copy, Check, ChevronDown, Hand, FlaskConical, Maximize2, Minimize2 } from "lucide-react"
 import { Panel, Group, Separator } from "react-resizable-panels"
 import ChatInterface from "@/components/chat/ChatInterface"
 import { useWorkspace } from "../ctx"
 import { useLoopRuntime, LoopRuntimeProvider } from "../useLoopRuntime"
-import { getContext, distillLoop, listProfiles, type ContextMount, type LoopMeta, markLoopViewed, getServeConfig, type ServeConfig } from "../api"
+import { distillLoop, listProfiles, type LoopMeta, markLoopViewed, getServeConfig, type ServeConfig } from "../api"
 import { SharePage } from "./SharePage"
 import { useIsMobile } from "../lib/useIsMobile"
 import { useLoopStatus } from "../useLoopStatus"
+import { LoopListContent } from "../components/LoopListContent"
 import { FileTree } from "../FileTree"
 import { GitDiffSidebar } from "../components/GitDiffSidebar"
 import { ShareArtifactDialog } from "../components/ShareArtifactDialog"
 import { useClipboard } from "../lib/useClipboard"
-import { lazy, Suspense } from "react"
+import { LazyBoundary } from "../components/LazyBoundary"
+import { lazy } from "react"
 const Editor = lazy(() => import("../Editor").then(m => ({ default: m.Editor })))
 const Terminal = lazy(() => import("../Terminal").then(m => ({ default: m.Terminal })))
 
@@ -63,35 +65,10 @@ export function LoopPage() {
 // ============================================================================
 
 function LoopsList({ currentId }: { currentId: string }) {
-  const ws = useWorkspace()
   const navigate = useNavigate()
-  const [scope, setScope] = useState<"mine" | "all" | "rfd">("mine")
-  const [search, setSearch] = useState("")
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("loopat:loopsList:collapsed") === "1")
   const isMobile = useIsMobile()
-  const loopIds = useMemo(() => ws.loops.map(l => l.id), [ws.loops])
-  const statusMap = useLoopStatus(loopIds)
-
-  // Auto-mark the current loop as viewed when its status transitions to Done
-  // while the user is already on that page (prevents stale yellow dot).
-  useEffect(() => {
-    const entry = statusMap[currentId]
-    if (entry?.status === "Done" && entry?.viewed === false) {
-      markLoopViewed(currentId)
-    }
-  }, [statusMap, currentId])
-
-  const userId = ws.currentUser?.id
-  const filtered = useMemo(() => {
-    const q = search.toLowerCase().trim()
-    return ws.loops.filter((loop) => {
-      const effective = loop.driver ?? loop.createdBy
-      if (scope === "mine" && loop.createdBy !== userId && effective !== userId) return false
-      if (scope === "rfd" && !loop.rfdRequestedAt) return false
-      if (q && !loop.title.toLowerCase().includes(q) && !loop.id.toLowerCase().includes(q)) return false
-      return true
-    })
-  }, [ws.loops, scope, userId, search])
+  const { mobileChromeVisible } = useOutletContext<{ mobileChromeVisible: boolean }>()
 
   const setCollapsedPersist = (v: boolean) => {
     setCollapsed(v)
@@ -100,142 +77,28 @@ function LoopsList({ currentId }: { currentId: string }) {
 
   const sidebarContent = (
     <aside className="w-60 shrink-0 border-r border-gray-200 bg-white flex flex-col h-full">
-      <div className="px-2 pt-1.5 pb-1 space-y-1 border-b border-gray-200">
-        <div className="flex items-center gap-1">
-          {(["mine", "all", "rfd"] as const).map((s) => (
-            <button
-              key={s}
-              type="button"
-              onClick={() => setScope(s)}
-              className={
-                scope === s
-                  ? s === "rfd"
-                    ? "px-2 h-6 rounded text-[11px] flex items-center gap-1 bg-amber-600 text-white"
-                    : "px-2 h-6 rounded text-[11px] bg-gray-900 text-white"
-                  : s === "rfd"
-                    ? "px-2 h-6 rounded text-[11px] flex items-center gap-1 text-amber-700 hover:bg-amber-50"
-                    : "px-2 h-6 rounded text-[11px] text-gray-500 hover:bg-gray-100"
-              }
-            >
-              {s === "mine" ? "mine" : s === "all" ? "all" : "RFD"}
-            </button>
-          ))}
-          <span className="text-[11px] text-gray-400 ml-auto pr-1">{filtered.length}</span>
-          <button
-            type="button"
-            onClick={() => ws.setShowArchived(!ws.showArchived)}
-            className={
-              ws.showArchived
-                ? "w-6 h-6 flex items-center justify-center text-gray-700 bg-gray-100 rounded"
-                : "w-6 h-6 flex items-center justify-center text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded"
-            }
-            title={ws.showArchived ? "hide archived" : "show archived"}
-          >
-            <Archive size={13} />
-          </button>
-          <button
-            type="button"
-            onClick={() => setCollapsedPersist(true)}
-            className="w-6 h-6 flex items-center justify-center text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded"
-            title="collapse sidebar"
-          >
-            <PanelLeftClose size={14} />
-          </button>
-        </div>
-        <input
-          type="text"
-          name="loop-search"
-          value={search}
-          onChange={(e) => setSearch(e.target.value)}
-          placeholder="search loops…"
-          className="w-full h-6 rounded px-1.5 text-[11px] bg-gray-100 border border-transparent focus:border-gray-300 focus:bg-white focus:outline-none text-gray-600 placeholder-gray-400"
-        />
+      <div className="px-2 pt-1.5 border-b border-gray-200 flex items-center justify-end">
+        <button
+          type="button"
+          onClick={() => setCollapsedPersist(true)}
+          className="w-6 h-6 flex items-center justify-center text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded"
+          title="collapse sidebar"
+        >
+          <PanelLeftClose size={14} />
+        </button>
       </div>
-      <div className="flex-1 min-h-0 overflow-auto py-2">
-        {filtered.map((loop) => {
-          const sel = currentId === loop.id
-          const archived = loop.archived === true
-          // Server rejects PATCH from non-owners with 403 — surface that
-          // upfront so users don't think the button is broken.
-          const isOwner = ws.currentUser?.id === loop.createdBy
-          const entry = statusMap[loop.id]
-          const isDone = entry?.status === "Done" || entry?.status === "Ready"
-          const isRunning = entry !== undefined && !isDone
-          return (
-            <div
-              key={loop.id}
-              className={
-                "group/row relative flex items-stretch " +
-                (sel ? "bg-gray-100" : "hover:bg-gray-50")
-              }
-            >
-              <button
-                type="button"
-                onClick={() => {
-                  markLoopViewed(loop.id)
-                  navigate(`/loop/${loop.id}`)
-                  if (isMobile) setCollapsedPersist(true)
-                }}
-                className={
-                  "flex-1 min-w-0 px-3 py-1.5 flex items-center gap-2 text-left " +
-                  (archived ? "opacity-60" : "")
-                }
-              >
-                <span className={
-                  "w-1.5 h-1.5 rounded-full shrink-0 mt-0.5 " +
-                  (archived ? "bg-gray-400" : isRunning ? "bg-blue-500 animate-pulse" : isDone && !entry?.viewed ? "bg-yellow-500" : isDone ? "bg-emerald-500" : "bg-gray-300")
-                } />
-                <div className="flex-1 min-w-0">
-                  <div className="text-[13px] text-gray-900 truncate flex items-center gap-1.5">
-                    {archived && <Archive size={10} className="text-gray-400 shrink-0" />}
-                    {loop.rfdRequestedAt && (
-                      <span className="shrink-0 text-[9px] px-1 rounded bg-amber-100 text-amber-800 font-medium tracking-wide">RFD</span>
-                    )}
-                    <span className="truncate">{loop.title}</span>
-                    {entry && (
-                      <span className={"shrink-0 text-[10px] font-medium " +
-                        (isRunning ? "text-blue-500" : isDone ? "text-emerald-500" : "text-gray-400")}>
-                        {entry.status}
-                      </span>
-                    )}
-                  </div>
-                  <div className="text-[11px] text-gray-500 truncate flex items-center gap-1 mt-0.5">
-                    <span>{loop.driver ?? loop.createdBy}</span>
-                    <span className="text-gray-300">·</span>
-                    <span className="font-mono text-[10px] text-gray-400">{loop.id.slice(0, 6)}</span>
-                  </div>
-                </div>
-              </button>
-              <button
-                type="button"
-                disabled={!isOwner}
-                onClick={(e) => {
-                  e.stopPropagation()
-                  if (isOwner) ws.setLoopArchived(loop.id, !archived)
-                }}
-                className={
-                  (isMobile ? "opacity-100" : "opacity-0 group-hover/row:opacity-100") + " transition-opacity w-7 flex items-center justify-center " +
-                  (isOwner
-                    ? "text-gray-400 hover:text-gray-700"
-                    : "text-gray-300 cursor-not-allowed")
-                }
-                title={
-                  isOwner
-                    ? (archived ? "unarchive" : "archive (hide + read-only)")
-                    : `only ${loop.createdBy} can ${archived ? "unarchive" : "archive"} this loop`
-                }
-              >
-                {archived ? <ArchiveRestore size={13} /> : <Archive size={13} />}
-              </button>
-            </div>
-          )
-        })}
-        {filtered.length === 0 && (
-          <div className="px-3 py-4 text-[12px] text-gray-400 italic">no loops · click "+ New Loop"</div>
-        )}
-      </div>
+      <LoopListContent
+        currentId={currentId}
+        onSelect={(loopId) => {
+          navigate(`/loop/${loopId}`)
+          if (isMobile) setCollapsedPersist(true)
+        }}
+      />
     </aside>
   )
+
+  // On mobile, hide rail entirely when chrome is toggled off
+  if (isMobile && !mobileChromeVisible) return null
 
   if (collapsed) {
     return (
@@ -286,10 +149,10 @@ function LoopsList({ currentId }: { currentId: string }) {
 function LoopMain({ meta }: { meta: LoopMeta }) {
   const ws = useWorkspace()
   const isMobile = useIsMobile()
+  const { mobileChromeVisible } = useOutletContext<{ mobileChromeVisible: boolean }>()
   const [openPanels, setOpenPanels] = useState<RightMode[]>([])
   const [fullscreenPanel, setFullscreenPanel] = useState<RightMode | null>(null)
   const [pickedFile, setPickedFile] = useState<string | null>(null)
-  const [mounts, setMounts] = useState<ContextMount[]>([])
   const [outlineOpen, setOutlineOpen] = useState(false)
   // sandboxInfo + refresh-sandbox UI removed — profile model re-composes every spawn,
   // so there's nothing to "refresh" mid-loop.
@@ -314,7 +177,6 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
   const preparing = loopStatus[meta.id]?.phase === "preparing"
   const prepDetail = loopStatus[meta.id]?.status
   useEffect(() => {
-    getContext(meta.id).then(setMounts)
     markLoopViewed(meta.id)
     if (ws.currentUser?.id) {
       localStorage.setItem(`loopat:lastLoop:${ws.currentUser.id}`, meta.id)
@@ -414,22 +276,24 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
 
   return (
     <div className="flex-1 min-w-0 min-h-0 flex flex-col">
-      <LoopHeader
-        meta={meta}
-        mounts={mounts}
-        connected={connected}
-        reconnecting={reconnecting}
-        running={running}
-        viewers={viewers}
-        queue={queue}
-        onClearQueue={onClearQueue}
-        openPanels={openPanels}
-        toggleMode={toggleMode}
-        onShareWork={() => setShareOpen(true)}
-        outlineOpen={outlineOpen}
-        onToggleOutline={() => setOutlineOpen((v) => !v)}
-        showShareButton={!serveCfg || serveCfg.serveEnabled || serveCfg.serveDynamicEnabled || serveCfg.serveEphemeralEnabled}
-      />
+      {/* Hide per-loop header on mobile when chrome toggled off */}
+      {!(isMobile && !mobileChromeVisible) && (
+        <LoopHeader
+          meta={meta}
+          connected={connected}
+          reconnecting={reconnecting}
+          running={running}
+          viewers={viewers}
+          queue={queue}
+          onClearQueue={onClearQueue}
+          openPanels={openPanels}
+          toggleMode={toggleMode}
+          onShareWork={() => setShareOpen(true)}
+          outlineOpen={outlineOpen}
+          onToggleOutline={() => setOutlineOpen((v) => !v)}
+          showShareButton={!serveCfg || serveCfg.serveEnabled || serveCfg.serveDynamicEnabled || serveCfg.serveEphemeralEnabled}
+        />
+      )}
       {meta.contextWarnings && meta.contextWarnings.length > 0 && (
         <div className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2 text-[12px] text-amber-800 leading-relaxed">
           <span className="font-semibold">⚠ Context not fully loaded.</span>{" "}
@@ -577,7 +441,7 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
           {renderPanel(mode)}
         </Fragment>
       ))}
-      {isMobile && (
+      {isMobile && mobileChromeVisible && (
         <div className="fixed bottom-0 left-0 z-30 w-9 flex flex-col items-center gap-0.5 pb-2">
           {(["terminal", "editor", "workdir", "git"] as const).map((m) => {
             const active = openPanels.includes(m)
@@ -607,7 +471,6 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
 
 function LoopHeader({
   meta,
-  mounts,
   connected,
   reconnecting,
   running,
@@ -622,7 +485,6 @@ function LoopHeader({
   showShareButton,
 }: {
   meta: LoopMeta
-  mounts: ContextMount[]
   connected: boolean
   reconnecting: boolean
   running: boolean
@@ -648,7 +510,7 @@ function LoopHeader({
     if (distilling) return
     setDistilling(true)
     try {
-      const child = await ws.distillLoop(meta.id)
+      const child = await distillLoop(meta.id)
       if (child) navigate(`/loop/${child.id}`)
     } finally {
       setDistilling(false)
@@ -766,11 +628,16 @@ function LoopHeader({
 
       {!collapsed && (
       <>
-      {/* workdir + branch + mode toggles */}
+      {/* repo + branch + mode toggles */}
       <div className="text-xs text-gray-500 mt-1.5 flex items-center gap-2 flex-wrap">
-        <span className="font-mono">~/.loopat/loops/{meta.id.slice(0, 8)}/workdir</span>
-        <span>·</span>
-        <span>main</span>
+        {meta.repo && (
+          <span className="inline-flex items-center gap-1 font-mono text-gray-900">
+            <GitBranch size={12} className="text-gray-400" />
+            {meta.repo}
+            {meta.branch && <span className="text-gray-400">:</span>}
+            {meta.branch && <span className="text-blue-600">{meta.branch}</span>}
+          </span>
+        )}
         {viewers > 0 && (
           <>
             <span>·</span>
@@ -808,31 +675,10 @@ function LoopHeader({
         </div>
       </div>
 
-      {/* context chips */}
-      <div className="mt-2 flex items-center gap-1.5 flex-wrap text-[11px]">
-        <span className="text-gray-400">context:</span>
-        {mounts.map((m) => (
-          <ContextChip key={m.path} label={m.name} value={m.name === "knowledge" ? "ro" : "rw"} />
-        ))}
-      </div>
-
-      {/* profile row — which profiles are active. Profile model re-composes
-          on every spawn, so no "update available" prompt is needed. Each
-          chip shows the profile's description (from CLAUDE.md frontmatter
-          or first heading) as a hover tooltip. */}
+      {/* profile row — which profiles are active */}
       {meta.config?.profiles && meta.config.profiles.length > 0 && (
         <ProfileChipsRow profiles={meta.config.profiles as string[]} />
       )}
-
-      {/* vault row — which credential bundle was bound into this loop's sandbox.
-          Always shows: "default" is the implicit value when meta omits it. */}
-      <div className="mt-1 flex items-center gap-1.5 flex-wrap text-[11px]">
-        <span className="text-gray-400">vault:</span>
-        <ContextChip
-          label={meta.config?.vault ?? "default"}
-          value="loaded"
-        />
-      </div>
       </>
       )}
     </header>
@@ -847,7 +693,7 @@ function LoopHeader({
  */
 function ShareToggle({ meta }: { meta: LoopMeta }) {
   const ws = useWorkspace()
-  const { copied, copy } = useClipboard()
+  const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState(false)
   const isOwner = ws.currentUser?.id === meta.createdBy
   const isPublic = meta.public === true
@@ -863,6 +709,14 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
     } finally {
       setBusy(false)
     }
+  }
+
+  const onCopy = async () => {
+    try {
+      await navigator.clipboard.writeText(shareUrl)
+      setCopied(true)
+      setTimeout(() => setCopied(false), 1500)
+    } catch {}
   }
 
   if (!isOwner) {
@@ -888,7 +742,7 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
       {isPublic && (
         <button
           type="button"
-          onClick={() => copy(shareUrl)}
+          onClick={onCopy}
           title={shareUrl}
           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-gray-600 hover:bg-gray-100"
         >
@@ -1165,9 +1019,12 @@ function RightPanel({
         </>
       )}
 
-      <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading...</div>}>
+      <LazyBoundary fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading...</div>}>
         {mode === "editor" && <Editor loopId={loopId} path={pickedFile} onSelectionChange={onEditorSelection} />}
         {mode === "terminal" && (() => {
+          // Enterprise: terminal is driver-gated. Only the current driver may
+          // write; everyone else gets a read-only view with a takeover hint.
+          // The Terminal component requires the `canWrite` prop.
           const driver = meta.driver ?? meta.createdBy
           const canWrite = driver === currentUserId
           return (
@@ -1186,7 +1043,7 @@ function RightPanel({
         {mode === "git" && (
           <GitDiffSidebar loopId={loopId} onClose={onClose} onPickFile={onPickFile} />
         )}
-      </Suspense>
+      </LazyBoundary>
     </aside>
   )
 

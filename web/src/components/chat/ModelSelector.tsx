@@ -40,7 +40,9 @@ export default function ModelSelector() {
       for (const [provName, info] of Object.entries(providers.providers)) {
         if (info.enabled === false || !info.hasKey) continue;
         for (const m of info.models ?? []) {
-          if (m.enabled === false) continue;
+          // Per-model enabled toggle (enterprise flat-toggle override); upstream
+          // models without this field are treated as enabled.
+          if ((m as { enabled?: boolean }).enabled === false) continue;
           if (!matchesQuery(m.id, provName)) continue;
           const key = `${provName}::${m.id}`;
           if (seen.has(key)) continue;
@@ -256,10 +258,14 @@ export default function ModelSelector() {
           </div>
 
           {/* Configured providers hidden because their ${VAR} API key isn't
-              set in the active vault — surfaced so it's not a silent omission. */}
+              set in the active vault — surfaced so it's not a silent omission.
+              `missingVar` is an enterprise vault-overlay field; absent in
+              upstream payloads, in which case this panel renders nothing. */}
           {(() => {
             const needsKey = providers
-              ? Object.entries(providers.providers).filter(([, p]) => !p.hasKey && p.missingVar)
+              ? Object.entries(providers.providers).filter(
+                  ([, p]) => !p.hasKey && (p as { missingVar?: string }).missingVar,
+                )
               : [];
             if (needsKey.length === 0) return null;
             return (
@@ -267,7 +273,7 @@ export default function ModelSelector() {
                 {needsKey.map(([name, p]) => (
                   <div key={name}>
                     ⚠ <span className="font-medium">{name}</span> hidden — set env var{" "}
-                    <code className="font-mono">{p.missingVar}</code> in Settings → AI Providers
+                    <code className="font-mono">{(p as { missingVar?: string }).missingVar}</code> in Settings → AI Providers
                   </div>
                 ))}
               </div>

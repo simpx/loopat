@@ -50,17 +50,17 @@ async function setup() {
   await mkdir(personalVaultEnvsDir(USER, "default"), { recursive: true })
   await writeFile(join(TEST_HOME, "config.json"), "{}")
   // Vault envs: provider key + an MCP token + a generic env
-  await writeFile(personalVaultEnvPath(USER, "default", "IDEALAB_API_KEY"), "sk-idealab-test\n")
+  await writeFile(personalVaultEnvPath(USER, "default", "ANTHROPIC_API_KEY"), "sk-anthropic-test\n")
   await writeFile(personalVaultEnvPath(USER, "default", "MCP_COOP_TOKEN"), "mcpa_coop_xxx\n")
   await writeFile(personalVaultEnvPath(USER, "default", "GENERIC_VAR"), "generic-value\n")
   // Personal config — provider uses ${VAR}
   await writeFile(personalLoopatConfigPath(USER), JSON.stringify({
     providers: {
-      default: "idealab",
-      idealab: {
-        baseUrl: "https://idealab.example.com/api/anthropic",
+      default: "anthropic",
+      anthropic: {
+        baseUrl: "https://anthropic.example.com/api/anthropic",
         model: "claude-opus-4-7",
-        apiKey: "${IDEALAB_API_KEY}",
+        apiKey: "${ANTHROPIC_API_KEY}",
       },
     },
   }))
@@ -96,13 +96,13 @@ function findEnv(argv: string[], key: string): string | undefined {
 describe("spawn-time composition — vault envs reach sandbox via podman --env", () => {
   test("loadPersonalConfig resolves provider apiKey from vault envs", async () => {
     const cfg = await loadPersonalConfig(USER, "default")
-    expect(cfg.providers.idealab.apiKey).toBe("sk-idealab-test")
+    expect(cfg.providers.anthropic.apiKey).toBe("sk-anthropic-test")
   })
 
   test("vaultEnvs on cfg includes ALL envs/* (provider + MCP + generic)", async () => {
     const cfg = await loadPersonalConfig(USER, "default")
     expect(cfg.vaultEnvs).toMatchObject({
-      IDEALAB_API_KEY: "sk-idealab-test",
+      ANTHROPIC_API_KEY: "sk-anthropic-test",
       MCP_COOP_TOKEN: "mcpa_coop_xxx",
       GENERIC_VAR: "generic-value",
     })
@@ -112,8 +112,8 @@ describe("spawn-time composition — vault envs reach sandbox via podman --env",
     const cfg = await loadPersonalConfig(USER, "default")
     const extraEnv = {
       ...cfg.vaultEnvs,
-      ANTHROPIC_API_KEY: cfg.providers.idealab.apiKey,
-      ANTHROPIC_BASE_URL: cfg.providers.idealab.baseUrl,
+      ANTHROPIC_API_KEY: cfg.providers.anthropic.apiKey,
+      ANTHROPIC_BASE_URL: cfg.providers.anthropic.baseUrl,
       CLAUDE_CONFIG_DIR: V_LOOP_CLAUDE(LOOP_ID),
     }
     const argv = await buildPodmanCreateArgs({
@@ -122,12 +122,12 @@ describe("spawn-time composition — vault envs reach sandbox via podman --env",
       vaultName: "default",
       extraEnv,
     })
-    expect(findEnv(argv, "IDEALAB_API_KEY")).toBe("sk-idealab-test")
+    expect(findEnv(argv, "ANTHROPIC_API_KEY")).toBe("sk-anthropic-test")
     expect(findEnv(argv, "MCP_COOP_TOKEN")).toBe("mcpa_coop_xxx")
     expect(findEnv(argv, "GENERIC_VAR")).toBe("generic-value")
     // ANTHROPIC_API_KEY is the alias that the claude SDK reads
-    expect(findEnv(argv, "ANTHROPIC_API_KEY")).toBe("sk-idealab-test")
-    expect(findEnv(argv, "ANTHROPIC_BASE_URL")).toBe("https://idealab.example.com/api/anthropic")
+    expect(findEnv(argv, "ANTHROPIC_API_KEY")).toBe("sk-anthropic-test")
+    expect(findEnv(argv, "ANTHROPIC_BASE_URL")).toBe("https://anthropic.example.com/api/anthropic")
   })
 
   test("merged settings.json mcpServers headers preserve ${VAR} (substituted by spawned binary)", async () => {
@@ -142,14 +142,14 @@ describe("spawn-time composition — vault envs reach sandbox via podman --env",
     // Add a provider whose ${VAR} doesn't exist in vault
     await writeFile(personalLoopatConfigPath(USER), JSON.stringify({
       providers: {
-        default: "idealab",
-        idealab: { baseUrl: "u", model: "m", apiKey: "${IDEALAB_API_KEY}" },
+        default: "anthropic",
+        anthropic: { baseUrl: "u", model: "m", apiKey: "${ANTHROPIC_API_KEY}" },
         ghostly: { baseUrl: "u", model: "m", apiKey: "${NOT_IN_VAULT}" },
       },
     }))
     clearPersonalCache(USER)
     const cfg = await loadPersonalConfig(USER, "default")
-    expect(cfg.providers.idealab.apiKey).toBe("sk-idealab-test")
+    expect(cfg.providers.anthropic.apiKey).toBe("sk-anthropic-test")
     expect(cfg.providers.ghostly.apiKey).toBe("")
   })
 })

@@ -10,9 +10,10 @@
  * whole-channel dump).
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { useNavigate, useParams } from "react-router-dom"
+import { useNavigate, useParams, useOutletContext } from "react-router-dom"
 import { PanelLeftClose, PanelLeftOpen } from "lucide-react"
 import { useIsMobile } from "../lib/useIsMobile"
+import { ChatListContent } from "../components/ChatListContent"
 import {
   listChatConversations,
   listChatMessages,
@@ -105,6 +106,7 @@ export function ChatPage() {
   const [showNewChannel, setShowNewChannel] = useState(false)
   const [sidebarOpen, setSidebarOpen] = useState(false)
   const isMobile = useIsMobile()
+  const { mobileChromeVisible } = useOutletContext<{ mobileChromeVisible: boolean }>()
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
   const threadEndRef = useRef<HTMLDivElement | null>(null)
   const activeConvIdRef = useRef<string | undefined>(convId)
@@ -486,61 +488,23 @@ export function ChatPage() {
           <span className="text-[11px] uppercase tracking-wide text-gray-500 font-medium">Chat</span>
         </div>
       )}
-      <div className={isMobile ? "flex-1 min-h-0 overflow-auto py-2" : ""}>
-        <div className="px-3 mt-3 mb-1 text-xs text-gray-500 flex items-center justify-between">
-          <span>Channels</span>
-          <button
-            type="button"
-            onClick={() => setShowNewChannel(true)}
-            className="text-gray-500 hover:text-gray-900 text-base leading-none"
-            title="new channel"
-          >+</button>
-        </div>
-        <div className="flex flex-col gap-0.5">
-          {channels.map((c) => (
-            <ConvRow
-              key={c.id}
-              conv={c}
-              active={c.id === convId}
-              onClick={() => { navigate(`/chat/${c.id}`); if (isMobile) setSidebarOpen(false) }}
-              onDelete={isAdmin ? () => handleDeleteChannel(c.id) : undefined}
-            />
-          ))}
-          {channels.length === 0 && (
-            <div className="mx-2 px-2 py-1 text-[11px] text-gray-400">no channels yet</div>
-          )}
-        </div>
-        <div className="px-3 mt-4 mb-1 text-xs text-gray-500 flex items-center justify-between">
-          <span>Direct messages</span>
-          <button
-            type="button"
-            onClick={() => setShowDmPicker(true)}
-            className="text-gray-500 hover:text-gray-900 text-base leading-none"
-            title="new DM"
-          >+</button>
-        </div>
-        <div className="flex flex-col gap-0.5">
-          {dms.map((c) => (
-            <ConvRow
-              key={c.id}
-              conv={c}
-              active={c.id === convId}
-              onClick={() => { navigate(`/chat/${c.id}`); if (isMobile) setSidebarOpen(false) }}
-            />
-          ))}
-          {dms.length === 0 && (
-            <div className="mx-2 px-2 py-1 text-[11px] text-gray-400">no DMs yet</div>
-          )}
-        </div>
-      </div>
-      <div className="flex-1" />
+      <ChatListContent
+        channels={channels}
+        dms={dms}
+        activeConvId={convId}
+        isAdmin={isAdmin}
+        onSelectConv={(c) => { navigate(`/chat/${c.id}`); if (isMobile) setSidebarOpen(false) }}
+        onNewChannel={() => setShowNewChannel(true)}
+        onNewDm={() => setShowDmPicker(true)}
+        onDeleteChannel={isAdmin ? handleDeleteChannel : undefined}
+      />
     </aside>
   )
 
   return (
     <div className="flex h-full w-full bg-white">
-      {/* Rail */}
-      {isMobile ? (
+      {/* Rail — hidden on mobile when chrome toggled off */}
+      {isMobile && !mobileChromeVisible ? null : isMobile ? (
         <>
           {sidebarOpen ? (
             <div className="fixed inset-0 z-30" onClick={() => setSidebarOpen(false)}>
@@ -800,42 +764,6 @@ function ThreadPanel({ isMobile, thread, me, spawning, threadDraft, threadSendin
     <aside className="w-[28rem] max-w-[40vw] min-w-[20rem] shrink-0 border-l border-gray-200 bg-white flex flex-col">
       {body}
     </aside>
-  )
-}
-
-function ConvRow(props: {
-  conv: ChatConversation
-  active: boolean
-  onClick: () => void
-  onDelete?: () => void
-}) {
-  const c = props.conv
-  return (
-    <div className="relative group">
-      <button
-        type="button"
-        onClick={props.onClick}
-        className={
-          props.active
-            ? "mx-2 px-2 py-1 w-[calc(100%-1rem)] rounded text-[13px] flex items-center gap-2 bg-gray-100 text-gray-900"
-            : "mx-2 px-2 py-1 w-[calc(100%-1rem)] rounded text-[13px] flex items-center gap-2 text-gray-500 hover:bg-gray-50 hover:text-gray-900"
-        }
-      >
-        <span className="text-gray-400">{convSigil(c)}</span>
-        <span className="truncate flex-1 text-left">{convDisplayName(c)}</span>
-        {c.unread > 0 && (
-          <span className="text-[11px] px-1.5 rounded-full bg-gray-200 text-gray-700">{c.unread}</span>
-        )}
-      </button>
-      {props.onDelete && (
-        <button
-          type="button"
-          onClick={(e) => { e.stopPropagation(); props.onDelete!() }}
-          className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-red-600 opacity-0 group-hover:opacity-100 text-xs px-1"
-          title="delete channel (admin)"
-        >×</button>
-      )}
-    </div>
   )
 }
 

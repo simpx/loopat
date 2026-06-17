@@ -12,7 +12,7 @@
  *
  * The harness (dogfood/playwright.config.ts + setup.ts) has already booted the
  * real stack and preconfigured the `test` user as ALREADY ONBOARDED with the
- * `idealab` provider and a roster repo `roster1`. We arrive logged in via
+ * `anthropic` provider and a roster repo `roster1`. We arrive logged in via
  * storageState.
  *
  * Why poll podman instead of the sidebar "Ready" badge: the badge is driven by
@@ -192,7 +192,7 @@ test("first 5 minutes: create loop → container running → AI replies → term
   await expect(preparingOverlay).toBeHidden({ timeout: 240_000 });
 
   // ── Task 4: send a real instruction in the chat input and assert the REAL AI
-  //            replies. This is the step that spends idealab tokens. The AI is
+  //            replies. This is the step that spends anthropic tokens. The AI is
   //            non-deterministic, so we assert BEHAVIOR, not words: a non-empty
   //            assistant message appears and NO error event surfaces.
   //            (A backend error event renders as an assistant message prefixed

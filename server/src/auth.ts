@@ -35,31 +35,6 @@ const USERNAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
 export type UserRole = "admin" | "member"
 export type UserStatus = "active" | "pending"
 
-// Lifecycle of the platform-provisioned personal git repo. Decoupled from
-// `personalRepo` so a user can have a manual personalRepo AND a managed one
-// in flight (managed wins once ready and overwrites personalRepo).
-//   none        — user never opted in (default for legacy users)
-//   queued      — opt-in registered; worker will pick up
-//   provisioning— worker actively creating repo / uploading deploy key
-//   ready       — all steps done; managedRepo.url is set
-//   failed      — one of the steps blew up; error stored, retry available
-export type ManagedRepoState = "none" | "queued" | "provisioning" | "ready" | "failed"
-
-export type ManagedRepoInfo = {
-  state: ManagedRepoState
-  url?: string
-  error?: string
-  deployKeyId?: string
-  attempt: number
-  updatedAt: string
-  // Identity learned from the provider during provisioning. Optional —
-  // only antcode validateUserToken populates these today. Used at import
-  // finalize to seed .gitconfig in the personal vault so loops don't have
-  // to ask the user for git user.name / user.email by hand.
-  gitName?: string
-  gitEmail?: string
-}
-
 export type User = {
   id: string
   salt: string
@@ -67,9 +42,19 @@ export type User = {
   role: UserRole
   status: UserStatus
   personalRepo?: string
-  managedRepo?: ManagedRepoInfo
   createdAt: string
   activatedAt?: string
+  /**
+   * External OAuth provider id (from ExternalAuth.id). Set only for accounts
+   * created via the external-auth callback — these accounts have empty
+   * salt/hash and authenticate exclusively via SSO.
+   */
+  oauthProvider?: string
+  /** Stable external user id returned by ExternalAuth.verify(). */
+  oauthId?: string
+  /** Email, when known (from SSO verify() or git-host authenticate()). Surfaced
+   *  to the provider's onboarding(ctx) so it can seed git identity / show it. */
+  email?: string
 }
 
 export type PublicUser = {
@@ -77,7 +62,6 @@ export type PublicUser = {
   role: UserRole
   status: UserStatus
   personalRepo?: string
-  managedRepo?: ManagedRepoInfo
   createdAt: string
   activatedAt?: string
 }
@@ -88,7 +72,6 @@ function toPublic(u: User): PublicUser {
     role: u.role,
     status: u.status,
     personalRepo: u.personalRepo,
-    managedRepo: u.managedRepo,
     createdAt: u.createdAt,
     activatedAt: u.activatedAt,
   }
@@ -222,6 +205,32 @@ export async function resetPassword(id: string, newPassword: string): Promise<Us
 }
 
 /**
+ * One-time password setup for SSO accounts. createOAuthUser leaves salt/hash
+ * empty, so verifyPassword always fails — locking the user out of git-crypt
+ * export / personal-repo deletion. This sets the first password WITHOUT an old
+ * password, but ONLY for an SSO account that has never had one. Local users and
+ * already-passworded SSO users must use change-password (which verifies the old
+ * password) — refusing them here keeps this from becoming a bypass.
+ */
+export async function setInitialPassword(id: string, password: string): Promise<User> {
+  if (!password || password.length < 1) throw new Error("password required")
+  const f = await readUsersFile()
+  const idx = f.users.findIndex((u) => u.id === id)
+  if (idx < 0) throw new Error("user not found")
+  const target = f.users[idx]
+  if (!target.oauthProvider)
+    throw new Error("cannot set initial password for a local user")
+  if (target.hash !== "" || target.salt !== "")
+    throw new Error("password already set; use change-password")
+  const { salt, hash } = await hashPassword(password)
+  const updated: User = { ...target, salt, hash }
+  const users = f.users.slice()
+  users[idx] = updated
+  await writeUsersFile({ users })
+  return updated
+}
+
+/**
  * Remove a user from users.json. Does NOT touch personal/<id>/ on disk —
  * data is preserved for safety. Caller must guard against self-delete and
  * last-admin removal at the route layer (see /api/admin/users/:id).
@@ -246,6 +255,54 @@ export async function deleteUser(id: string): Promise<boolean> {
 }
 
 /**
+ * Find a user by their external OAuth identity (provider + oauthId pair).
+ * Returns null if no such user exists.
+ */
+export async function findUserByOAuth(provider: string, oauthId: string): Promise<User | null> {
+  const f = await readUsersFile()
+  return f.users.find((u) => u.oauthProvider === provider && u.oauthId === oauthId) ?? null
+}
+
+/**
+ * Create an account linked to an external OAuth identity.
+ *
+ * Security model: empty salt/hash means password login is intentionally
+ * impossible for this account. Authentication is entirely delegated to the
+ * external provider's `verify()` function, which MUST validate token freshness
+ * and prevent replay attacks. loopat trusts the oauthId returned by verify()
+ * unconditionally.
+ *
+ * The account starts as role:"member", status:"active" — activation is not
+ * required because the external IdP has already authenticated the user.
+ */
+export async function createOAuthUser(input: {
+  id: string
+  oauthProvider: string
+  oauthId: string
+  email?: string
+}): Promise<User> {
+  if (!isValidUsername(input.id)) throw new Error("invalid username (lowercase a-z0-9_- , 1-32 chars, leading alnum)")
+  const f = await readUsersFile()
+  if (f.users.some((u) => u.id === input.id)) throw new Error("username taken")
+  const now = new Date().toISOString()
+  const isFirst = f.users.length === 0
+  const user: User = {
+    id: input.id,
+    salt: "",
+    hash: "",
+    role: isFirst ? "admin" : "member",
+    status: "active",
+    oauthProvider: input.oauthProvider,
+    oauthId: input.oauthId,
+    ...(input.email ? { email: input.email } : {}),
+    createdAt: now,
+    activatedAt: now,
+  }
+  await writeUsersFile({ users: [...f.users, user] })
+  return user
+}
+
+/**
  * Persist a user's personalRepo URL. Used when the user filled it in after
  * registration (via the import dialog). Idempotent — no-op if the value is
  * unchanged.
@@ -259,64 +316,6 @@ export async function setPersonalRepo(userId: string, repoUrl: string): Promise<
   users[idx] = updated
   await writeUsersFile({ users })
   return updated
-}
-
-/**
- * Merge a partial managed-repo state update onto the user record. Caller
- * passes only the fields it wants to change; `updatedAt` is auto-stamped.
- * The single mutation point lets the worker state-machine churn freely
- * without each step having to read-modify-write users.json by hand.
- */
-export async function setManagedRepo(
-  userId: string,
-  patch: Partial<Omit<ManagedRepoInfo, "updatedAt">>,
-): Promise<User | null> {
-  const f = await readUsersFile()
-  const idx = f.users.findIndex((u) => u.id === userId)
-  if (idx < 0) return null
-  const prev: ManagedRepoInfo = f.users[idx].managedRepo ?? {
-    state: "none",
-    attempt: 0,
-    updatedAt: new Date().toISOString(),
-  }
-  const merged: ManagedRepoInfo = {
-    ...prev,
-    ...patch,
-    updatedAt: new Date().toISOString(),
-  }
-  const updated: User = { ...f.users[idx], managedRepo: merged }
-  const users = f.users.slice()
-  users[idx] = updated
-  await writeUsersFile({ users })
-  return updated
-}
-
-/**
- * Drop the managedRepo field entirely so the user falls back to the manual
- * import flow. Used when a user wants to abandon a stuck provisioning
- * attempt (e.g. createRepo failed because the workspace group isn't set up
- * yet) and provide their own repo URL instead. Also clears personalRepo if
- * it was set to a managed URL — we don't want the UI to keep trying to
- * import from a repo that never got created.
- *
- * Idempotent: no-op when the user has no managedRepo.
- */
-export async function clearManagedRepo(userId: string): Promise<User | null> {
-  const f = await readUsersFile()
-  const idx = f.users.findIndex((u) => u.id === userId)
-  if (idx < 0) return null
-  const cur = f.users[idx]
-  if (!cur.managedRepo) return cur
-  const managedUrl = cur.managedRepo.url
-  const next: User = { ...cur }
-  delete next.managedRepo
-  if (managedUrl && next.personalRepo === managedUrl) {
-    delete next.personalRepo
-  }
-  const users = f.users.slice()
-  users[idx] = next
-  await writeUsersFile({ users })
-  return next
 }
 
 // ── Persistent sessions (disk-backed, survives restarts) ──

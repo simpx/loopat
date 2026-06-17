@@ -29,7 +29,7 @@
  * integration truth (`podman exec ... git`), never by scraping the flaky xterm.
  *
  * The harness (dogfood/playwright.config.ts + setup.ts) already booted the real
- * stack and preconfigured the `test` user ALREADY ONBOARDED with the idealab
+ * stack and preconfigured the `test` user ALREADY ONBOARDED with the anthropic
  * provider and roster repo roster1. We arrive logged in via storageState.
  */
 import { test, expect, type Page } from "@playwright/test";

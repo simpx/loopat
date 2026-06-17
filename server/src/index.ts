@@ -1,12 +1,13 @@
+import rootPkg from "../../package.json" with { type: "json" }
+import { traceMiddleware, shutdownTracing } from "./tracer"
 import { Hono } from "hono"
 import { cors } from "hono/cors"
 import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
-import { execFile, execFileSync } from "node:child_process"
+import { execFile, execFileSync, spawn } from "node:child_process"
 import { promisify } from "node:util"
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, providerTokenHelp, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, continueMergePersonal, forcePushPersonalToRemote, resetPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, promoteKnowledgeConfig, listVaultPublicKeys, userOnboarding, submitOnboarding } from "./loops"
-import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage } from "./podman"
-import { getOnboardingStatus, startOnboardingLoop, markOnboardingDone } from "./onboarding"
+import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll, refreshWorkspaceKnowledge } from "./loops"
+import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage, buildPodmanExecArgs, ensureContainer, containerName, V_LOOP_WORKDIR } from "./podman"
 import { listLoopAgents } from "./compose"
 import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, mcpRequiredEnvs, parseTemplateVars, type OAuthSupport } from "./mcp-oauth"
 import { DEFAULT_VAULT, loadVaultEnvs } from "./vaults"
@@ -30,7 +31,7 @@ import { join as pathJoin, dirname } from "node:path"
 import { ensurePersonalKeypair, getPublicKey } from "./personal-keys"
 // `destroySession` here clashes with auth's session-token destroyer; alias to
 // keep both callable without import-order-dependent shadowing.
-import { getSession, destroySession as destroyLoopSession, restartSession, getActivitySnapshot } from "./session"
+import { getSession, destroySession as destroyLoopSession, restartSession, getActivitySnapshot, MAX_IMAGES_PER_MESSAGE, BASE64_RE } from "./session"
 import { listDir, listDirRecursive, readWorkdirFile, writeWorkdirFile, deleteWorkdirFile, createWorkdirFolder } from "./files"
 import { vaultList, vaultFlatList, vaultRead, vaultWrite, vaultCreateFile, vaultCreateFolder, vaultDelete, vaultBacklinks, listTopics, type VaultId } from "./workspace"
 // sandboxes module removed — no /api/sandboxes/* routes in the profile model.
@@ -57,21 +58,18 @@ import {
   personalReposDir,
   loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, loadTokenUsage, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadKnowledgeConfig, saveKnowledgeConfig, loadA2AConfig, saveA2AConfig, parseDefault, type ProviderConfig, type ModelEntry, type GitProviderConfig } from "./config"
-import { getGitProvider } from "./git-providers"
-import { createApiToken, listApiTokens, revokeApiToken } from "./api-tokens"
-import { enqueueProvision, finalizeManagedRepoAfterImport, provisionVaultKeyWithPat, recoverOnStartup as recoverManagedRepoOnStartup, requestRetry } from "./managed-repo"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry } from "./config"
+import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
+import { createApiToken, listApiTokens, revokeApiToken, updateApiToken } from "./api-tokens"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
 import { printBootstrapBanner, printReadyLine } from "./bootstrap"
-import { resolveProvider } from "./providers"
+import { resolveProvider, loadExtensionProviders } from "./providers"
 import { ensureSandboxClaudeBinary } from "./claude-binary"
 import { serveHostExec, hostExecSocketPath } from "./host-exec"
 import {
   createUser,
   findUser,
   setPersonalRepo,
-  setManagedRepo,
-  clearManagedRepo,
   verifyPassword,
   createSession,
   destroySession,
@@ -87,7 +85,10 @@ import {
   setUserRole,
   deleteUser,
   resetPassword,
+  findUserByOAuth,
+  createOAuthUser,
 } from "./auth"
+import { getExternalAuth } from "./git-host"
 import { getCookie } from "hono/cookie"
 
 const execFileP = promisify(execFile)
@@ -114,6 +115,7 @@ type Variables = { userId: string }
 export const app = new Hono<{ Variables: Variables }>()
 
 app.use("/api/*", cors({ origin: (o) => o ?? "*", credentials: true }))
+app.use("/api/*", traceMiddleware())
 
 // public routes
 app.get("/api/health", (c) => c.json({ ok: true, loopatHome: LOOPAT_HOME, workspace: WORKSPACE }))
@@ -154,17 +156,18 @@ function getLocalIp(): string {
 
 app.get("/api/serve/config", requireAdmin, async (c) => {
   const cfg = await loadConfig()
-  const domain = cfg.serveDomain ?? ""
+  const domain = cfg.serveDomain ?? "nip.io"
   const ip = getLocalIp()
+  const isNip = domain === "nip.io"
   return c.json({
     // Standard serve
     serveEnabled: cfg.serveEnabled ?? true,
     domain,
     ip,
-    baseUrl: domain ? `.${domain}` : "",
+    baseUrl: isNip ? `.${ip}.${domain}` : `.${domain}`,
     withPort: cfg.serveWithPort ?? false,
     https: cfg.serveHttps ?? false,
-    displayPort: cfg.serveDisplayPort ?? 5173,
+    displayPort: cfg.serveDisplayPort ?? 7788,
     // Dynamic port
     serveDynamicEnabled: cfg.serveDynamicEnabled ?? false,
     serveDynamicDomain: cfg.serveDynamicDomain ?? "",
@@ -267,9 +270,6 @@ app.get("/api/serve/check-port", requireAuth, async (c) => {
 // ── providers (auth required) ──
 // Merges personal + workspace configs. Personal providers take precedence
 // (they carry per-user apiKeys via secrets/). Source field indicates origin.
-// `active` mirrors session.ts resolveProvider order: any personal provider
-// beats workspace default, so a personal provider without an explicit
-// `default` still surfaces as the active one.
 app.get("/api/providers", requireAuth, async (c) => {
   const wCfg = await loadConfig()
   const providers: Record<string, { models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean; missingVar?: string }> = {}
@@ -279,10 +279,8 @@ app.get("/api/providers", requireAuth, async (c) => {
       providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "workspace", enabled: hasKey ? p.enabled : false, hasKey }
     }
   }
-  // Workspace default — only use if the provider is enabled and has a key.
-  const wDefault = wCfg.default ?? ""
-  const wDefaultProv = wDefault ? wCfg.providers?.[parseDefault(wDefault).providerName] : undefined
-  let active = (wDefaultProv && wDefaultProv.enabled !== false && wDefaultProv.apiKey) ? wDefault : ""
+  // Overlay personal providers (they take precedence)
+  let active = wCfg.default ?? ""
   const userId = c.get("userId") as string
   try {
     const pCfg = await loadPersonalConfig(userId)
@@ -292,6 +290,8 @@ app.get("/api/providers", requireAuth, async (c) => {
     const rawDisk = await readPersonalDiskRaw(userId).catch(() => null)
     for (const [name, p] of Object.entries(pCfg.providers)) {
       const hasKey = typeof p.apiKey === "string" && p.apiKey.length > 0
+      // Only overlay if the user actually configured this provider (has a key).
+      // Template/preset providers without a key should not shadow workspace config.
       if (hasKey) {
         providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "personal", enabled: p.enabled !== false, hasKey }
       } else if (!providers[name]) {
@@ -309,19 +309,8 @@ app.get("/api/providers", requireAuth, async (c) => {
         }
       }
     }
-    // Only use a provider as the active default if it's enabled and has a key.
-    const parsedDefault = pCfg.default ? parseDefault(pCfg.default) : null
-    const defaultEnabled = parsedDefault?.providerName
-      && pCfg.providers[parsedDefault.providerName]?.enabled !== false
-      && pCfg.providers[parsedDefault.providerName]?.apiKey
-    const firstEnabledPersonal = Object.entries(pCfg.providers)
-      .find(([, p]) => p.enabled !== false && p.apiKey)?.[0]
-    active = (defaultEnabled ? pCfg.default : null)
-      || firstEnabledPersonal
-      || active
-  } catch (e: any) {
-    console.warn(`[loopat] /api/providers: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
-  }
+    active = pCfg.default || active
+  } catch {}
   return c.json({ providers, default: active })
 })
 
@@ -378,60 +367,15 @@ app.post("/api/providers/test", requireAuth, async (c) => {
 
 // ── auth (public) ──
 
-// Tiny pre-auth probe so the register form can decide whether to offer the
-// "let loopat create my repo" option. We leak only kind (antcode|github) so
-// the UI can label the toggle — nothing else about the workspace's provider
-// is visible without admin auth.
-app.get("/api/auth/managed-available", async (c) => {
-  const cfg = await loadConfig()
-  const gp = cfg.gitProvider
-  if (!gp || !gp.token) return c.json({ available: false })
-  // antcode requires a per-user PAT to actually fire the worker (we register
-  // the SSH key as PERSONAL_KEY on the user's own antcode account — project
-  // deploy keys there are read-only). For pending users (admin must activate
-  // before login) we defer that PAT prompt to the post-activation login
-  // panel; the register form skips the field entirely. firstUser tells the
-  // UI which side of that fork we're on. GitHub never needs a user token.
-  const firstUser = (await listUsers()).length === 0
-  return c.json({
-    available: true,
-    kind: gp.kind,
-    requiresUserToken: gp.kind === "antcode",
-    firstUser,
-  })
-})
-
 app.post("/api/auth/register", async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const username = typeof body.username === "string" ? body.username.trim().toLowerCase() : ""
   const password = typeof body.password === "string" ? body.password : ""
-  const provisionManaged = body.provisionManaged === true
-  const antcodePat = typeof body.antcodePat === "string" ? body.antcodePat.trim() : ""
-  const personalRepo = !provisionManaged && typeof body.personalRepo === "string" && body.personalRepo.trim()
+  const personalRepo = typeof body.personalRepo === "string" && body.personalRepo.trim()
     ? body.personalRepo.trim()
     : undefined
   if (!isValidUsername(username)) return c.json({ error: "invalid username" }, 400)
   if (!password) return c.json({ error: "password required" }, 400)
-  // willBeActive == "this user will be the bootstrap admin and skip the
-  // pending→active activation step". For pending users (everyone else) we
-  // defer antcode PAT validation: it'll be re-requested after admin
-  // activation since we never persist PATs, so validating it now (and forcing
-  // the field at register time) just adds friction with no payoff.
-  const willBeActive = (await listUsers()).length === 0
-  if (provisionManaged) {
-    const cfg = await loadConfig()
-    if (!cfg.gitProvider || !cfg.gitProvider.token) {
-      return c.json({ error: "managed repo unavailable — workspace gitProvider not configured" }, 400)
-    }
-    if (cfg.gitProvider.kind === "antcode" && willBeActive) {
-      if (!antcodePat) return c.json({ error: "Aone Code personal access token required for managed repo" }, 400)
-      // Validate the PAT BEFORE createUser so a bad token doesn't leave a
-      // half-registered account behind. Reaches /api/v3/user — fast.
-      const provider = getGitProvider(cfg.gitProvider)
-      const v = await (provider as import("./git-providers").AntcodeUserKeyProvider).validateUserToken(antcodePat)
-      if (!v.ok) return c.json({ error: `Aone Code token invalid: ${v.error}` }, 400)
-    }
-  }
   try {
     const user = await createUser({ id: username, password, personalRepo })
     // Scaffold personal/<user>/ (empty git init + memory stub) and generate a
@@ -445,27 +389,11 @@ app.post("/api/auth/register", async (c) => {
       const token = createSession(user.id)
       setSessionCookie(c, token)
     }
-    // Fire-and-forget managed provisioning. Worker is async; UI polls
-    // /api/personal/status for state transitions (queued → ready/failed).
-    // antcodePat is passed through to the worker via an in-memory map and
-    // cleared after the run — never persisted.
-    if (provisionManaged && user.status === "active") {
-      await enqueueProvision(user.id, antcodePat || undefined)
-    } else if (provisionManaged && user.status === "pending") {
-      // Pending accounts can't log in yet, so the worker can't safely run
-      // (antcode needs a PAT we don't have; github could but there's no UI
-      // affordance to surface failures pre-login). Mark intent only — the
-      // /activate handler picks it up: github fires the worker immediately,
-      // antcode waits for the user to supply a PAT on first login via
-      // PersonalRepoPanel.
-      await setManagedRepo(user.id, { state: "queued", attempt: 0 })
-    }
     return c.json({
       user: { id: user.id, role: user.role, status: user.status },
       publicKey,
       personalRepo: user.personalRepo ?? null,
-      needsImport: user.status === "active" && !provisionManaged && !!user.personalRepo && !!publicKey,
-      managedQueued: provisionManaged && user.status === "active",
+      needsImport: user.status === "active" && !!user.personalRepo && !!publicKey,
     })
   } catch (e: any) {
     return c.json({ error: e?.message ?? "register failed" }, 400)
@@ -522,6 +450,43 @@ app.post("/api/auth/change-password", requireAuth, async (c) => {
   }
 })
 
+// ── external auth (SSO delegation) ──
+// These routes are zero-knowledge: loopat knows nothing about the provider's
+// protocol. All SSO details (label, callbackPath, tokenParam, buildLoginUrl,
+// verify) come from the active extension provider's `externalAuth` declaration.
+
+/**
+ * GET /api/auth/external/status
+ * Returns whether an external auth provider is available and what label to
+ * show on the login button. No auth required — called from AuthPage before
+ * login.
+ */
+app.get("/api/auth/external/status", async (_c) => {
+  await loadExtensionProviders()
+  const ext = getExternalAuth()
+  if (!ext) return _c.json({ enabled: false })
+  const origin = publicBaseUrl(_c)
+  return _c.json({
+    enabled: true,
+    label: ext.label,
+    startUrl: `${origin}/api/auth/external/start`,
+  })
+})
+
+/**
+ * GET /api/auth/external/start
+ * Redirects the browser to the external IdP's login page.
+ * backUrl = origin + callbackPath so the IdP can redirect back.
+ */
+app.get("/api/auth/external/start", async (c) => {
+  await loadExtensionProviders()
+  const ext = getExternalAuth()
+  if (!ext) return c.json({ error: "no external auth provider configured" }, 404)
+  const origin = publicBaseUrl(c)
+  const backUrl = `${origin}${ext.callbackPath}`
+  return c.redirect(ext.buildLoginUrl(backUrl))
+})
+
 // ── admin (requireAdmin) ──
 
 app.get("/api/admin/users", requireAdmin, async (c) => {
@@ -533,17 +498,6 @@ app.post("/api/admin/users/:id/activate", requireAdmin, async (c) => {
   const id = c.req.param("id") ?? ""
   const updated = await activateUser(id)
   if (!updated) return c.json({ error: "not found" }, 404)
-  // Fire managed provisioning if the user registered with managed intent
-  // (state="queued" was set at register time). GitHub goes fully autonomous
-  // — admin activation alone completes setup. Antcode can't: it requires a
-  // user-supplied PAT we never persist, so we leave it queued and the
-  // PersonalRepoPanel prompts for the PAT on the user's first login.
-  if (updated.managedRepo?.state === "queued") {
-    const cfg = await loadConfig()
-    if (cfg.gitProvider?.kind === "github") {
-      await enqueueProvision(updated.id)
-    }
-  }
   return c.json({ user: { id: updated.id, role: updated.role, status: updated.status } })
 })
 
@@ -763,16 +717,14 @@ app.post("/api/admin/system/pull", requireAdmin, async (c) => {
 app.get("/api/settings/personal", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const cfg = await loadPersonalConfig(userId)
-  // Recompute token usage from persisted message histories (modelUsage in result messages)
-  const tokenUsage = await recomputeTokenUsage(userId)
-  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; hasKey: boolean; enabled: boolean; maxContextTokens?: number }> = {}
+  const tokenUsage = queryUserTokenUsage(userId)
+  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; hasKey: boolean; enabled: boolean }> = {}
   for (const [name, p] of Object.entries(cfg.providers)) {
     providers[name] = {
       models: p.models,
       baseUrl: p.baseUrl,
       hasKey: !!p.apiKey,
       enabled: p.enabled,
-      ...(p.maxContextTokens ? { maxContextTokens: p.maxContextTokens } : {}),
     }
   }
   return c.json({
@@ -1005,13 +957,19 @@ app.post("/api/mcp-auth/start", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
   const serverName = typeof body.serverName === "string" ? body.serverName.trim() : ""
-  const loopId = typeof body.loopId === "string" ? body.loopId.trim() : ""
+  // loopId is now optional: callers in the onboarding stage (no loop yet) may
+  // omit it and pass serverConfig directly instead.
+  const loopId = typeof body.loopId === "string" ? body.loopId.trim() : undefined
+  // Optional caller-supplied server config (onboarding stage, no loop context).
+  const serverConfig = body.serverConfig && typeof body.serverConfig === "object" ? body.serverConfig : undefined
   if (!serverName || !SERVER_NAME_RE.test(serverName)) return c.json({ error: "invalid serverName" }, 400)
-  if (!loopId) return c.json({ error: "loopId required" }, 400)
+  // Require at least one resolution source.
+  if (!loopId && !serverConfig) return c.json({ error: "loopId or serverConfig required" }, 400)
   const r = await startMcpAuth({
     user: userId,
     serverName,
     loopId,
+    serverConfig,
     publicBaseUrl: publicBaseUrl(c),
   })
   if (!r.ok) return c.json({ error: r.error }, 400)
@@ -1066,6 +1024,53 @@ app.delete("/api/envs/:name", requireAuth, async (c) => {
   return c.json({ ok: true })
 })
 
+// ── personal vault mounts (auth required) ──
+// A "mount" is a file auto-bound at `$HOME/<path>` inside every loop the user
+// spawns, via the `vaults/<vault>/mounts/home/<path>` convention. Used by the
+// onboarding / settings "Mount" tab to drop files like `.npmrc`, `.netrc`,
+// custom config. Body: `{ path, contentBase64, vault? }` — `path` is the
+// $HOME-relative target, `vault` defaults to "default". Files are git-crypt
+// encrypted on push (same as envs) and pushed to the personal repo so they
+// persist across machines.
+app.get("/api/settings/personal/mount", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const vault = c.req.query("vault") || "default"
+  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault" }, 400)
+  const mounts = await listVaultMounts(userId, vault)
+  return c.json({ mounts })
+})
+
+app.post("/api/settings/personal/mount", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const path = typeof body.path === "string" ? body.path : ""
+  const contentBase64 = typeof body.contentBase64 === "string" ? body.contentBase64 : ""
+  const vault = typeof body.vault === "string" && body.vault ? body.vault : "default"
+  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault" }, 400)
+  if (!path) return c.json({ error: "path required" }, 400)
+  if (!contentBase64) return c.json({ error: "contentBase64 required" }, 400)
+  // Node's Buffer.from silently truncates invalid base64 rather than throwing,
+  // so there's no error path worth catching here.
+  const content: Uint8Array = Buffer.from(contentBase64, "base64")
+  const r = await writeVaultMount(userId, vault, path, content)
+  if (!r.ok) return c.json({ error: r.error }, 400)
+  await persistPersonalAfterVaultWrite(userId)
+  return c.json({ ok: true })
+})
+
+app.delete("/api/settings/personal/mount", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const path = typeof body.path === "string" ? body.path : c.req.query("path") || ""
+  const vault = (typeof body.vault === "string" && body.vault ? body.vault : c.req.query("vault")) || "default"
+  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault" }, 400)
+  if (!path) return c.json({ error: "path required" }, 400)
+  const r = await deleteVaultMount(userId, vault, path)
+  if (!r.ok) return c.json({ error: r.error }, 400)
+  await persistPersonalAfterVaultWrite(userId)
+  return c.json({ ok: true })
+})
+
 // ── tier settings API (composition model) ──
 
 app.get("/api/tiers", requireAuth, async (c) => {
@@ -1074,6 +1079,13 @@ app.get("/api/tiers", requireAuth, async (c) => {
   const isAdmin = me?.role === "admin"
   const { getTiers } = await import("./tiers")
   return c.json(await getTiers(userId, isAdmin))
+})
+
+// Explicit Settings "refresh": pull the workspace knowledge mirror up to its
+// origin so the next GET /api/tiers reflects profiles added elsewhere. Cheap
+// no-op when the mirror is up to date or has no remote.
+app.post("/api/tiers/refresh", requireAuth, async (c) => {
+  return c.json(await refreshWorkspaceKnowledge())
 })
 
 app.get("/api/tiers/:tier/settings", requireAuth, async (c) => {
@@ -1153,7 +1165,7 @@ app.get("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
       providers[name] = { models: p.models, baseUrl: p.baseUrl, hasKey: !!(p as any).apiKey, enabled: p.enabled }
     }
   }
-  const tokenUsage = await recomputeWorkspaceTokenUsage()
+  const tokenUsage = queryWorkspaceTokenUsage()
   return c.json({
     providers,
     default: cfg.default ?? "",
@@ -1174,292 +1186,32 @@ app.put("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
   }
 })
 
-// ── Admin: workspace-wide git provider for managed personal repos ──
-// Token storage follows the Workspace AI Providers pattern: token never leaves
-// the host; GET returns `hasToken:bool` only; PUT with an empty token field
-// preserves whatever was saved before (so the admin can edit other fields
-// without re-pasting the secret).
-
-app.get("/api/admin/git-provider", requireAuth, requireAdmin, async (c) => {
-  const cfg = await loadConfig()
-  const p = cfg.gitProvider
-  if (!p) return c.json({ provider: null })
-  const { token, ...safe } = p
-  return c.json({ provider: { ...safe, hasToken: !!token } })
-})
-
-app.put("/api/admin/git-provider", requireAuth, requireAdmin, async (c) => {
-  const body = await c.req.json().catch(() => ({}))
-  const kind = body.kind === "github" ? "github" : "antcode"
-  const required = ["apiBase", "groupPath", "repoNameTemplate", "deployKeyTitle", "sshHost", "sshUser"] as const
-  for (const f of required) {
-    if (typeof body[f] !== "string" || !body[f].trim()) {
-      return c.json({ ok: false, error: `${f} is required` }, 400)
-    }
-  }
-  const next: GitProviderConfig = {
-    kind,
-    apiBase: body.apiBase.trim(),
-    groupPath: body.groupPath.trim(),
-    token: typeof body.token === "string" ? body.token : "",
-    repoNameTemplate: body.repoNameTemplate.trim(),
-    deployKeyTitle: body.deployKeyTitle.trim(),
-    sshHost: body.sshHost.trim(),
-    sshUser: body.sshUser.trim(),
-    knownHostsEntry: typeof body.knownHostsEntry === "string" && body.knownHostsEntry.trim()
-      ? body.knownHostsEntry.trim()
-      : undefined,
-  }
-  try {
-    await saveWorkspaceConfig({ gitProvider: next })
-    return c.json({ ok: true })
-  } catch (e: any) {
-    return c.json({ ok: false, error: e?.message ?? "save failed" }, 500)
-  }
-})
-
-// Smoke-test the saved gitProvider config: hit the provider's API with the
-// stored token to confirm auth + group visibility. Used by the admin panel's
-// "Test Connection" button before relying on the config in registration.
-app.post("/api/admin/git-provider/test", requireAuth, requireAdmin, async (c) => {
-  const cfg = await loadConfig()
-  if (!cfg.gitProvider) return c.json({ ok: false, error: "no provider configured" }, 400)
-  if (!cfg.gitProvider.token) return c.json({ ok: false, error: "no token configured (save token first)" }, 400)
-  try {
-    const r = await getGitProvider(cfg.gitProvider).testConnection()
-    return c.json(r)
-  } catch (e: any) {
-    return c.json({ ok: false, error: e?.message ?? "test failed" })
-  }
-})
-
-// Run ssh-keyscan against a host on the server and return its output so the
-// admin doesn't have to copy-paste from a terminal. Host is validated against
-// a tight character class — execFile avoids shell parsing, but we still
-// reject anything outside hostname syntax to be safe.
-app.post("/api/admin/git-provider/keyscan", requireAuth, requireAdmin, async (c) => {
-  const body = await c.req.json().catch(() => ({}))
-  const host = typeof body.host === "string" ? body.host.trim() : ""
-  if (!host) return c.json({ ok: false, error: "host required" }, 400)
-  if (!/^[a-zA-Z0-9.\-]{1,253}$/.test(host)) {
-    return c.json({ ok: false, error: "invalid host (letters, digits, dot, hyphen only)" }, 400)
-  }
-  try {
-    const { execFile } = await import("node:child_process")
-    const { promisify } = await import("node:util")
-    const run = promisify(execFile)
-    const { stdout } = await run("ssh-keyscan", ["-T", "10", "-t", "rsa,ed25519,ecdsa", host], { timeout: 15_000 })
-    const entry = stdout.trim()
-    if (!entry) return c.json({ ok: false, error: "ssh-keyscan returned no keys (host unreachable or non-ssh)" })
-    return c.json({ ok: true, entry })
-  } catch (e: any) {
-    return c.json({ ok: false, error: `ssh-keyscan failed: ${e?.message ?? e}` })
-  }
-})
-
 app.get("/api/settings/token-usage/daily", requireAuth, async (c) => {
   const userId = c.get("userId") as string
-  const daily = await recomputeDailyTokenUsage(userId)
-  return c.json(daily)
+  return c.json(queryDailyTokenUsage(userId))
 })
 
 app.get("/api/settings/token-usage/loops", requireAuth, async (c) => {
   const userId = c.get("userId") as string
-  const loops = await recomputeLoopTokenUsage(userId)
-  return c.json(loops)
+  const rows = queryLoopTokenUsage(userId)
+  const allLoops = await listLoops()
+  const loopMap = new Map(allLoops.map((l) => [l.id, l]))
+  const result = rows.map((r) => ({
+    ...r,
+    title: loopMap.get(r.loopId)?.title || "Untitled",
+  }))
+  return c.json(result)
 })
 
+// Enterprise: per-member aggregated token usage for the admin usage panel.
+// Computed by the token-member-aggregate extension; admin-only.
 app.get("/api/settings/token-usage/members", requireAdmin, async (c) => {
   const { recomputeMemberAggregate } = await import("./token-member-aggregate")
   const aggregate = await recomputeMemberAggregate()
   return c.json({ members: aggregate.members, computedAt: aggregate.computedAt })
 })
 
-// ── token usage recompute helpers ──
-
 import { readFile, writeFile, appendFile, mkdir } from "node:fs/promises"
-
-type TokenUsageEntry = { inputTokens: number; outputTokens: number; cacheReadInputTokens: number; cacheCreationInputTokens: number }
-
-function newEntry(): TokenUsageEntry {
-  return { inputTokens: 0, outputTokens: 0, cacheReadInputTokens: 0, cacheCreationInputTokens: 0 }
-}
-
-function addUsage(e: TokenUsageEntry, mu: any) {
-  e.inputTokens += mu.inputTokens ?? 0
-  e.outputTokens += mu.outputTokens ?? 0
-  e.cacheReadInputTokens += mu.cacheReadInputTokens ?? 0
-  e.cacheCreationInputTokens += mu.cacheCreationInputTokens ?? 0
-}
-
-async function recomputeTokenUsage(userId: string): Promise<Record<string, TokenUsageEntry>> {
-  const usage: Record<string, TokenUsageEntry> = {}
-  try {
-    const allLoops = await listLoops()
-    const userLoops = allLoops.filter((l) => l.createdBy === userId)
-    for (const loop of userLoops) {
-      const hp = loopHistoryPath(loop.id)
-      if (!existsSync(hp)) continue
-      let raw: string
-      try { raw = await readFile(hp, "utf8") } catch { continue }
-      for (const line of raw.split("\n")) {
-        if (!line) continue
-        try {
-          const msg = JSON.parse(line)
-          if (msg.type === "result" && msg.modelUsage) {
-            for (const [model, u] of Object.entries(msg.modelUsage)) {
-              const mu = u as any
-              const entry = usage[model] ?? newEntry()
-              addUsage(entry, mu)
-              usage[model] = entry
-            }
-          }
-        } catch {}
-      }
-    }
-  } catch {}
-  return usage
-}
-
-async function recomputeWorkspaceTokenUsage(): Promise<Record<string, TokenUsageEntry>> {
-  const usage: Record<string, TokenUsageEntry> = {}
-  try {
-    const allLoops = await listLoops()
-    for (const loop of allLoops) {
-      const hp = loopHistoryPath(loop.id)
-      if (!existsSync(hp)) continue
-      let raw: string
-      try { raw = await readFile(hp, "utf8") } catch { continue }
-      for (const line of raw.split("\n")) {
-        if (!line) continue
-        try {
-          const msg = JSON.parse(line)
-          if (msg.type === "result" && msg.modelUsage) {
-            for (const [model, u] of Object.entries(msg.modelUsage)) {
-              const mu = u as any
-              const entry = usage[model] ?? newEntry()
-              addUsage(entry, mu)
-              usage[model] = entry
-            }
-          }
-        } catch {}
-      }
-    }
-  } catch {}
-  return usage
-}
-
-async function recomputeDailyTokenUsage(userId: string): Promise<Record<string, Record<string, TokenUsageEntry>>> {
-  // daily[model][date] = { inputTokens, outputTokens, ... }
-  const daily: Record<string, Record<string, TokenUsageEntry>> = {}
-  try {
-    const allLoops = await listLoops()
-    const userLoops = allLoops.filter((l) => l.createdBy === userId)
-    for (const loop of userLoops) {
-      const hp = loopHistoryPath(loop.id)
-      if (!existsSync(hp)) continue
-      let raw: string
-      try { raw = await readFile(hp, "utf8") } catch { continue }
-      // Fallback date for historical messages without _ts: loop creation date
-      const fallbackDate = (loop.createdAt ?? new Date().toISOString()).slice(0, 10)
-      let currentDate = fallbackDate
-      for (const line of raw.split("\n")) {
-        if (!line) continue
-        try {
-          const msg = JSON.parse(line)
-          // Track date: explicit _ts wins, clear-boundary ts updates the sliding window
-          if (msg.type === "clear-boundary" && typeof msg.ts === "string") {
-            currentDate = msg.ts.slice(0, 10)
-          }
-          const ts = typeof msg._ts === "string" ? msg._ts : null
-          const date = ts ? ts.slice(0, 10) : currentDate
-          if (msg.type === "result" && msg.modelUsage) {
-            for (const [model, u] of Object.entries(msg.modelUsage)) {
-              const mu = u as any
-              daily[model] ??= {}
-              const entry = daily[model][date] ?? newEntry()
-              addUsage(entry, mu)
-              daily[model][date] = entry
-            }
-          }
-        } catch {}
-      }
-    }
-  } catch {}
-  return daily
-}
-
-async function recomputeLoopTokenUsage(userId: string): Promise<Array<{
-  loopId: string
-  title: string
-  model: string
-  inputTokens: number
-  outputTokens: number
-  cacheReadInputTokens: number
-  cacheCreationInputTokens: number
-  lastActivity: string
-}>> {
-  const loops: Array<{
-    loopId: string
-    title: string
-    model: string
-    inputTokens: number
-    outputTokens: number
-    cacheReadInputTokens: number
-    cacheCreationInputTokens: number
-    lastActivity: string
-  }> = []
-  try {
-    const allLoops = await listLoops()
-    const userLoops = allLoops.filter((l) => l.createdBy === userId)
-    for (const loop of userLoops) {
-      const hp = loopHistoryPath(loop.id)
-      if (!existsSync(hp)) continue
-      let raw: string
-      try { raw = await readFile(hp, "utf8") } catch { continue }
-      let inputTokens = 0
-      let outputTokens = 0
-      let cacheReadInputTokens = 0
-      let cacheCreationInputTokens = 0
-      const models = new Set<string>()
-      let lastActivity = loop.createdAt ?? ""
-      for (const line of raw.split("\n")) {
-        if (!line) continue
-        try {
-          const msg = JSON.parse(line)
-          if (msg._ts) lastActivity = msg._ts
-          if (msg.type === "result" && msg.modelUsage) {
-            for (const [, mu] of Object.entries(msg.modelUsage as Record<string, any>)) {
-              const m = mu as any
-              inputTokens += m.inputTokens ?? 0
-              outputTokens += m.outputTokens ?? 0
-              cacheReadInputTokens += m.cacheReadInputTokens ?? 0
-              cacheCreationInputTokens += m.cacheCreationInputTokens ?? 0
-            }
-            for (const model of Object.keys(msg.modelUsage)) {
-              models.add(model)
-            }
-          }
-        } catch {}
-      }
-      if (inputTokens > 0 || outputTokens > 0) {
-        loops.push({
-          loopId: loop.id,
-          title: loop.title || "Untitled",
-          model: Array.from(models).join(", "),
-          inputTokens,
-          outputTokens,
-          cacheReadInputTokens,
-          cacheCreationInputTokens,
-          lastActivity,
-        })
-      }
-    }
-  } catch {}
-  // Sort by last activity descending
-  loops.sort((a, b) => b.lastActivity.localeCompare(a.lastActivity))
-  return loops
-}
 
 // ── personal repo bootstrap (deploy-key flow) ──
 //
@@ -1487,22 +1239,8 @@ app.get("/api/personal/status", requireAuth, async (c) => {
     publicKey = r.publicKey
   }
   const imported = !(await isPersonalFresh(userId))
-  // Defensive: if the user has already imported their personal repo via the
-  // manual flow but still carries a stale managedRepo from a long-failed
-  // provisioning attempt (different/missing URL), drop the stale record so
-  // the UI doesn't trap them on the failure panel.
-  const mr = user.managedRepo
-  if (
-    imported
-    && mr
-    && mr.state !== "ready"
-    && mr.state !== "none"
-    && mr.state !== "provisioning"
-    && (!mr.url || mr.url !== user.personalRepo)
-  ) {
-    await clearManagedRepo(userId)
-    user = (await findUser(userId)) ?? user
-  }
+  // Per-vault SSH public keys — what the user registers on the TEAM git host
+  // for knowledge/notes/repos. Distinct from the deploy key (publicKey above).
   const vaultKeys = await listVaultPublicKeys(userId)
   // The active provider comes from the extensions dir (no config.json needed),
   // and supplies its own baseUrl / defaultRepo / tokenHelp defaults.
@@ -1513,7 +1251,6 @@ app.get("/api/personal/status", requireAuth, async (c) => {
     publicKey,
     vaultKeys,
     imported,
-    managedRepo: user.managedRepo ?? null,
     gitHost: {
       provider: provider?.id ?? "github",
       baseUrl: provider?.baseUrl ?? null,
@@ -1521,16 +1258,6 @@ app.get("/api/personal/status", requireAuth, async (c) => {
       tokenHelp: provider?.tokenHelp ?? null,
     },
   })
-})
-
-// Retry a failed managed-repo provision.
-app.post("/api/personal/managed/retry", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const body = await c.req.json().catch(() => ({}))
-  const antcodePat = typeof body?.antcodePat === "string" ? body.antcodePat.trim() : ""
-  const r = await requestRetry(userId, antcodePat || undefined)
-  if (!r.ok) return c.json({ ok: false, error: r.error }, 409)
-  return c.json({ ok: true })
 })
 
 // Onboarding gate status for the active provider (see userOnboarding). The web
@@ -1549,6 +1276,33 @@ app.post("/api/onboarding/submit", requireAuth, async (c) => {
   const r = await submitOnboarding(userId, values)
   if (!r.ok) return c.json({ error: r.error }, 400)
   return c.json(r.next)
+})
+
+// Dismiss the onboarding gate. When the user clicks "skip / don't show again",
+// write a marker so `userOnboarding` returns `done` without running any provider
+// logic. The gate stays cleared until the marker is removed.
+app.post("/api/onboarding/done", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  await dismissOnboarding(userId)
+  return c.json({ ok: true })
+})
+
+// GitHub device-flow login — start: returns the user code + verification URL.
+app.post("/api/onboarding/device/start", requireAuth, async (c) => {
+  try {
+    return c.json(await deviceFlowStart())
+  } catch (e: any) {
+    return c.json({ error: e?.message ?? "device start failed" }, 502)
+  }
+})
+
+// Poll: pending until the user approves; on token, hands the token back so the
+// repo picker takes over. Frontend re-polls on `pending`/`slow_down`.
+app.post("/api/onboarding/device/poll", requireAuth, async (c) => {
+  const body = await c.req.json().catch(() => ({}))
+  const deviceCode = typeof body?.device_code === "string" ? body.device_code : ""
+  if (!deviceCode) return c.json({ error: "device_code required" }, 400)
+  return c.json(await deviceFlowPoll(deviceCode))
 })
 
 // Export the user's git-crypt key (base64). Behind a fresh password check
@@ -1592,9 +1346,9 @@ app.post("/api/personal/import", requireAuth, async (c) => {
   }
   // Auto-BYOK fallback: when the client didn't supply a cryptKey but we have
   // one on disk for this user (host-secrets/<user>/git-crypt.key), use it.
-  // This is the normal path for managed-repo users on first import: the key
-  // was created during provisioning and the remote may already be git-crypt
-  // init'd from a prior partial attempt. Without this, the auto-init path
+  // Covers first-import when a key already exists on disk and the remote may
+  // already be git-crypt init'd from a prior partial attempt. Without this,
+  // the auto-init path
   // would refuse (notClean: remote has .gitattributes) and the user would be
   // forced into the manual Recovery flow even though we know the key.
   let effectiveCryptKey = cryptKey
@@ -1627,25 +1381,12 @@ app.post("/api/personal/import", requireAuth, async (c) => {
     if (r.needsCryptKey) return c.json({ error: r.error, needsCryptKey: true }, 409)
     return c.json({ error: r.error }, 400)
   }
-  // Post-import hook for managed-repo users: drop the managed deploy key +
-  // ssh_config into the now-init'd vault, commit + push. Failure here is
-  // non-fatal — log and surface as a warning so the user can retry sync
-  // later, but the import itself is already complete.
-  let managedFinalizeWarning: string | undefined
-  if (user.managedRepo?.state === "ready") {
-    const fin = await finalizeManagedRepoAfterImport(userId)
-    if (!fin.ok) {
-      console.warn(`[managed-repo] finalize after import failed for ${userId}: ${fin.error}`)
-      managedFinalizeWarning = fin.error
-    }
-  }
   // On auto-init, `cryptKey` is returned exactly once for the user to back
   // up. Subsequent /api/personal/status calls do NOT expose it.
   return c.json({
     ok: true,
     autoInitialized: !!r.autoInitialized,
     cryptKey: r.cryptKey ?? null,
-    managedFinalizeWarning,
   })
 })
 
@@ -1737,11 +1478,6 @@ app.post("/api/personal/delete", requireAuth, async (c) => {
 
   const del = await deletePersonalVault(userId)
   if (!del.ok) return c.json({ error: del.error }, 500)
-  // Reset managed state so the panel routes back to the initial chooser
-  // (manual fallthrough). Keep user.personalRepo so the URL input pre-fills
-  // for BYOK recovery convenience — user can paste cryptKey and re-import,
-  // or switch repos / re-trigger managed provisioning from there.
-  await clearManagedRepo(userId)
   return c.json({
     ok: true,
     synced: !force && dirty,
@@ -1777,83 +1513,6 @@ app.post("/api/personal/push", requireAuth, async (c) => {
     return c.json(status, (r.conflict || r.needsPull) ? 409 : 400)
   }
   return c.json({ ok: true, message: r.message })
-})
-
-// Continue an in-progress merge after the user resolved conflicts. Commits
-// the resolved state with the default merge message, then pushes.
-app.post("/api/personal/merge-continue", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const r = await continueMergePersonal(userId)
-  if (!r.ok) return c.json({ error: r.error }, 400)
-  return c.json({ ok: true, message: r.message })
-})
-
-// Force-push local HEAD to remote (--force-with-lease). Destructive: drops
-// remote-only commits. UI should confirm before calling.
-app.post("/api/personal/push-force", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const r = await forcePushPersonalToRemote(userId)
-  if (!r.ok) return c.json({ error: r.error }, 400)
-  return c.json({ ok: true, message: r.message })
-})
-
-// Reset local to match remote. Destructive: drops local-only commits and any
-// uncommitted changes; also clears in-progress merge state. UI should confirm.
-app.post("/api/personal/reset", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const r = await resetPersonalToRemote(userId)
-  if (!r.ok) return c.json({ error: r.error }, 400)
-  return c.json({ ok: true, message: r.message })
-})
-
-// Abandon a stuck managed-repo provisioning attempt and fall back to manual.
-// Used when createRepo failed in a way the user can't unblock themselves
-// (e.g. workspace gitProvider not configured yet, or group doesn't exist).
-// Clears managedRepo on the user record + drops personalRepo if it pointed
-// at the never-created managed URL so the UI shows the manual import form.
-// Refuses while a worker is actually running so we don't race state.
-app.post("/api/personal/managed-cancel", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const user = await findUser(userId)
-  if (!user) return c.json({ error: "user not found" }, 404)
-  if (user.managedRepo?.state === "provisioning") {
-    return c.json({ error: "provisioning in progress — wait for it to finish first" }, 409)
-  }
-  await clearManagedRepo(userId)
-  const after = await findUser(userId)
-  return c.json({ ok: true, user: after ? { id: after.id, personalRepo: after.personalRepo, managedRepo: after.managedRepo } : null })
-})
-
-// Re-run finalizeManagedRepoAfterImport for the calling user. Idempotent:
-// rewrites the marked SSH config + .gitconfig blocks in the personal vault,
-// commits + pushes if anything actually changed. UI entry was removed but the
-// endpoint is kept so existing users can pick up future fixes to
-// writeSandboxSshFiles without re-importing their whole personal vault.
-app.post("/api/personal/managed-repair", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const user = await findUser(userId)
-  if (!user) return c.json({ error: "user not found" }, 404)
-  if (user.managedRepo?.state !== "ready") {
-    return c.json({ error: "no ready managed repo to repair" }, 400)
-  }
-  const r = await finalizeManagedRepoAfterImport(userId)
-  if (!r.ok) return c.json({ error: r.error }, 400)
-  return c.json({ ok: true })
-})
-
-// Vault-key setup for users who brought their OWN personal repo (non-managed).
-// Generates/reuses the host keypair, registers it on the caller's antcode
-// account via their PAT, writes it into the personal vault and pushes — so
-// team-repo clones (knowledge / notes / repos) stop running keyless. The PAT
-// is used in-request only, never persisted.
-app.post("/api/personal/vault-key", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const body = await c.req.json().catch(() => ({}))
-  const token = typeof body.token === "string" ? body.token.trim() : ""
-  if (!token) return c.json({ error: "Aone Code personal access token required" }, 400)
-  const r = await provisionVaultKeyWithPat(userId, token)
-  if (!r.ok) return c.json({ error: r.error }, 400)
-  return c.json({ ok: true, publicKey: r.publicKey })
 })
 
 // ── Workspace repo sync (knowledge / notes / repos/<name>) ──
@@ -1980,13 +1639,14 @@ app.get("/api/a2a", requireAuth, async (c) => {
     console.warn(`[loopat] /api/a2a: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
   }
   return c.json({
-    card: { name: cfg.card?.name ?? "", description: cfg.card?.description ?? "" },
+    card: { name: cfg.card?.name ?? "", description: cfg.card?.description ?? "", skills: cfg.card?.skills ?? [] },
     profiles: cfg.profiles ?? [],
     vault: cfg.vault ?? "",
     repo: cfg.repo ?? "",
     cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
     endpoint: `${base}/a2a/${encodeURIComponent(userId)}`,
     hasKey: tokens.some((t) => t.label === A2A_KEY_LABEL),
+    tokens: tokens.map((t) => ({ tokenId: t.tokenId, label: t.label, createdAt: t.createdAt, lastUsedAt: t.lastUsedAt, profiles: t.profiles ?? [], vault: t.vault ?? "", card: t.card })),
     availableProfiles: await listProfiles(userId),
     availableVaults: listVaults(userId),
     availableRepos,
@@ -1995,11 +1655,24 @@ app.get("/api/a2a", requireAuth, async (c) => {
 app.put("/api/a2a", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
-  const patch: { card?: { name?: string; description?: string }; profiles?: string[]; vault?: string; repo?: string } = {}
+  const patch: { card?: { name?: string; description?: string; skills?: any[] }; profiles?: string[]; vault?: string; repo?: string } = {}
   if (body.card && typeof body.card === "object") {
     patch.card = {
       name: typeof body.card.name === "string" ? body.card.name.slice(0, 200) : undefined,
       description: typeof body.card.description === "string" ? body.card.description.slice(0, 2000) : undefined,
+    }
+    if (Array.isArray(body.card.skills)) {
+      patch.card.skills = body.card.skills
+        .filter((sk: any) => sk && typeof sk === "object" && typeof sk.id === "string" && sk.id.trim() && typeof sk.name === "string")
+        .slice(0, 20)
+        .map((sk: any) => ({
+          id: sk.id.trim().slice(0, 64),
+          name: String(sk.name).slice(0, 120),
+          description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
+          tags: Array.isArray(sk.tags) ? sk.tags.filter((t: unknown): t is string => typeof t === "string").slice(0, 16).map((t: string) => t.slice(0, 40)) : [],
+          examples: Array.isArray(sk.examples) ? sk.examples.filter((e: unknown): e is string => typeof e === "string").slice(0, 8).map((e: string) => e.slice(0, 500)) : [],
+          streaming: sk.streaming !== false,
+        }))
     }
   }
   if (Array.isArray(body.profiles)) patch.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string")
@@ -2016,6 +1689,78 @@ app.post("/api/a2a/key", requireAuth, async (c) => {
   for (const t of existing) if (t.label === A2A_KEY_LABEL) await revokeApiToken(userId, t.tokenId)
   const created = await createApiToken(userId, A2A_KEY_LABEL)
   return c.json({ token: created.token })
+})
+
+// ── A2A multi-token management: each token can carry its own profiles/vault ──
+// (per-token override of the user-level A2A defaults). Validate profiles/vault
+// against what the user actually has so a typo can't silently misroute.
+function sanitizeCardSkills(raw: any): any[] {
+  if (!Array.isArray(raw)) return []
+  return raw
+    .filter((sk: any) => sk && typeof sk === "object" && typeof sk.id === "string" && sk.id.trim() && typeof sk.name === "string")
+    .slice(0, 20)
+    .map((sk: any) => ({
+      id: sk.id.trim().slice(0, 64),
+      name: String(sk.name).slice(0, 120),
+      description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
+      tags: Array.isArray(sk.tags) ? sk.tags.filter((t: unknown): t is string => typeof t === "string").slice(0, 16).map((t: string) => t.slice(0, 40)) : [],
+      examples: Array.isArray(sk.examples) ? sk.examples.filter((e: unknown): e is string => typeof e === "string").slice(0, 8).map((e: string) => e.slice(0, 500)) : [],
+      streaming: sk.streaming !== false,
+    }))
+}
+
+async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } }> {
+  const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } } = {}
+  if (Array.isArray(body.profiles)) {
+    const { listProfiles } = await import("./profiles")
+    const known = new Set(await listProfiles(userId))
+    out.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string" && known.has(p))
+  }
+  if (typeof body.vault === "string") {
+    const { listVaults } = await import("./vaults")
+    out.vault = (body.vault === "" || listVaults(userId).includes(body.vault)) ? body.vault : ""
+  }
+  if (body.card !== undefined) {
+    const c = (body.card && typeof body.card === "object") ? body.card : {}
+    out.card = {
+      name: typeof c.name === "string" ? c.name.slice(0, 200) : undefined,
+      description: typeof c.description === "string" ? c.description.slice(0, 2000) : undefined,
+      skills: sanitizeCardSkills(c.skills),
+    }
+  }
+  return out
+}
+
+// Create a named A2A token with optional per-token profiles/vault. Returns the
+// plaintext token ONCE.
+app.post("/api/a2a/tokens", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const label = typeof body.label === "string" && body.label.trim() ? body.label.trim().slice(0, 64) : "a2a-token"
+  const ov = await validA2AOverrides(userId, body)
+  const created = await createApiToken(userId, label, ov)
+  return c.json({ tokenId: created.tokenId, token: created.token, label: created.label })
+})
+
+// Update a token's label / per-token profiles / vault. profiles:[] or vault:""
+// clears the override (falls back to user defaults).
+app.put("/api/a2a/tokens/:tokenId", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const tokenId = c.req.param("tokenId") ?? ""
+  const body = await c.req.json().catch(() => ({}))
+  const patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } } = await validA2AOverrides(userId, body)
+  if (typeof body.label === "string" && body.label.trim()) patch.label = body.label.trim().slice(0, 64)
+  const ok = await updateApiToken(userId, tokenId, patch)
+  if (!ok) return c.json({ error: "token not found" }, 404)
+  return c.json({ ok: true })
+})
+
+app.delete("/api/a2a/tokens/:tokenId", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const tokenId = c.req.param("tokenId") ?? ""
+  const ok = await revokeApiToken(userId, tokenId)
+  if (!ok) return c.json({ error: "token not found" }, 404)
+  return c.json({ ok: true })
 })
 
 // Return the current user's `default_profiles` from
@@ -2120,7 +1865,6 @@ app.post("/api/loops", requireAuth, async (c) => {
     ? body.profiles.filter((s: unknown): s is string => typeof s === "string" && s.trim().length > 0)
     : undefined
   const vault = typeof body.vault === "string" && body.vault.trim() ? body.vault.trim() : undefined
-  const knowledgeRw = body.knowledge_rw === true
   const mountAllLoops = body.mount_all_loops === true
   if (mountAllLoops) {
     // Cross-loop view exposes every other loop's chats / workdir / meta.
@@ -2132,7 +1876,7 @@ app.post("/api/loops", requireAuth, async (c) => {
     }
   }
   try {
-    const meta = await createLoop({ title, repo, createdBy: userId, profiles, vault, knowledgeRw, mountAllLoops })
+    const meta = await createLoop({ title, repo, createdBy: userId, profiles, vault, mountAllLoops })
     return c.json(meta)
   } catch (e: any) {
     return c.json({ error: e?.message ?? "create failed" }, 400)
@@ -2153,6 +1897,60 @@ app.post("/api/loops/:id/distill", requireAuth, async (c) => {
     const code = /not found/i.test(msg) ? 404 : 400
     return c.json({ error: msg }, code)
   }
+})
+
+// ── knowledge proposals: the review&merge half of the gated promote ──────
+app.get("/api/knowledge/proposals", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  return c.json({ proposals: await listKnowledgeProposals(userId) })
+})
+
+app.get("/api/knowledge/proposals/diff", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const branch = c.req.query("branch") ?? ""
+  try {
+    return c.json({ diff: await knowledgeProposalDiff(userId, branch) })
+  } catch (e: any) {
+    return c.json({ error: e?.message ?? "diff failed" }, 400)
+  }
+})
+
+app.post("/api/knowledge/proposals/merge", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const branch = typeof body.branch === "string" ? body.branch : ""
+  const r = await mergeKnowledgeProposal(userId, branch)
+  if (!r.ok) return c.json({ error: r.error, ...(r.conflict ? { conflict: true } : {}), ...(r.needsReview ? { needsReview: true } : {}) }, r.conflict ? 409 : 400)
+  return c.json({ ok: true })
+})
+
+// Cross-review: publish a proposal for human review — push loop/<id> to origin
+// (vault ssh key) then open a PR/MR via the provider. Degrades to a plain push
+// ({manual:true}) when the provider can't open reviews; {needsAuth} when the
+// user lacks the access to push the branch or open the review.
+app.post("/api/knowledge/proposals/review", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const branch = typeof body.branch === "string" ? body.branch : ""
+  const r = await pushKnowledgeProposal(userId, branch)
+  if (!r.ok) return c.json({ error: r.error, pushed: r.pushed, ...(r.needsAuth ? { needsAuth: true } : {}) }, 400)
+  return c.json({ ok: true, url: r.url, ...(r.manual ? { manual: true } : {}) })
+})
+
+app.post("/api/knowledge/proposals/discard", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const body = await c.req.json().catch(() => ({}))
+  const branch = typeof body.branch === "string" ? body.branch : ""
+  // D5: a remote-only (cross-machine) proposal can only be discarded by an admin
+  // — from another machine it isn't safely attributable to its author. A local
+  // proposal lives in the user's own clone, so its owner may always discard it.
+  if (!(await isLocalProposal(userId, branch))) {
+    const me = await findUser(userId)
+    if (!me || me.role !== "admin") {
+      return c.json({ error: "remote proposals can only be discarded by an admin", needsAdmin: true }, 403)
+    }
+  }
+  return c.json({ ok: await discardKnowledgeProposal(userId, branch) })
 })
 
 app.post("/api/loops/:id/viewed", requireAuth, async (c) => {
@@ -2324,6 +2122,13 @@ app.get("/api/loops/:id/agents", requireAuth, async (c) => {
   return c.json({ agents })
 })
 
+/**
+ * Read the live host port for an ephemeral-mode share. Returns null when
+ * the container is down, not in ephemeral mode, or the mapping hasn't
+ * been observed yet (e.g. container is still starting). The UI polls
+ * this endpoint while the dialog is open so a fresh restart's new port
+ * appears without the user reloading.
+ */
 app.get("/api/loops/:id/share/current-port", requireAuth, async (c) => {
   const id = c.req.param("id") ?? ""
   const meta = await getLoop(id)
@@ -3115,7 +2920,7 @@ app.get("/api/topics", requireAuth, async (c) => {
   return c.json({ topics: await listTopics(titles) })
 })
 
-// ── Chat ────────────────────────────────────────────────────────────────────────
+// ── Chat ──────────────────────────────────────────────────────────────────
 //
 // SQLite-backed channels + 1:1 DMs. Real-time fanout via /ws/chat with
 // per-conversation subscriber sets. When a loop is spawned from a chat
@@ -3318,7 +3123,7 @@ app.post("/api/chat/threads/:msgId/spawn-loop", requireAuth, async (c) => {
   return c.json({ loopId: meta.id, seedPrompt, messageCount: snapshot.messageCount })
 })
 
-// ── Chat WebSocket ─────────────────────────────────────────────────────────────────
+// ── Chat WebSocket ────────────────────────────────────────────────────────
 
 app.get(
   "/ws/chat",
@@ -3549,6 +3354,27 @@ app.get(
             const permissionMode = typeof pm === "string" && validModes.includes(pm)
               ? pm as "default" | "acceptEdits" | "bypassPermissions" | "plan" | "dontAsk" | "auto"
               : undefined
+            // Validate optional images: base64-encoded image blocks pasted
+            // from the composer. Drop anything that doesn't look right rather
+            // than letting bad input reach the SDK.
+            const allowedMedia = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
+            // Use shared constant from session.ts
+            const MAX_IMAGE_BYTES = 10 * 1024 * 1024 // matches FE cap
+            const images: { mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp"; data: string; filename?: string }[] = []
+            if (Array.isArray(msg.images)) {
+              for (const raw of msg.images.slice(0, MAX_IMAGES_PER_MESSAGE)) {
+                if (!raw || typeof raw !== "object") continue
+                const mediaType = (raw as any).mediaType
+                const data = (raw as any).data
+                if (typeof mediaType !== "string" || !allowedMedia.has(mediaType)) continue
+                if (typeof data !== "string" || data.length === 0) continue
+                // base64 data length is ~4/3 the byte length; cheap upper-bound check
+                if (data.length > Math.ceil(MAX_IMAGE_BYTES * 4 / 3)) continue
+                if (!BASE64_RE.test(data)) continue
+                const filename = typeof (raw as any).filename === "string" ? (raw as any).filename : undefined
+                images.push({ mediaType: mediaType as any, data, ...(filename ? { filename } : {}) })
+              }
+            }
             // /goal: extract goal, persist to meta, set on session.
             // Rewrite the text so CC sees a natural-language message instead
             // of an unrecognized slash command.
@@ -3560,28 +3386,7 @@ app.get(
               patchLoopMeta(id, { config: { ...(meta?.config ?? {}), goal, goalSetAt: setAt, goalStatus: "active" } }).catch(() => {})
               msg.text = `My goal is: ${goal}`
             }
-            const allowedMedia = new Set(["image/png", "image/jpeg", "image/gif", "image/webp"])
-            const MAX_IMAGES_PER_MSG = 20
-            const MAX_IMAGE_BYTES = 10 * 1024 * 1024 // matches FE cap
-            const images: { mediaType: "image/png" | "image/jpeg" | "image/gif" | "image/webp"; data: string; filename?: string }[] = []
-            if (Array.isArray(msg.images)) {
-              for (const raw of msg.images.slice(0, MAX_IMAGES_PER_MSG)) {
-                if (!raw || typeof raw !== "object") continue
-                const mediaType = (raw as any).mediaType
-                const data = (raw as any).data
-                if (typeof mediaType !== "string" || !allowedMedia.has(mediaType)) continue
-                if (typeof data !== "string" || data.length === 0) continue
-                if (data.length > Math.ceil(MAX_IMAGE_BYTES * 4 / 3)) continue
-                const filename = typeof (raw as any).filename === "string" ? (raw as any).filename : undefined
-                images.push({ mediaType: mediaType as any, data, ...(filename ? { filename } : {}) })
-              }
-            }
-            // Fire-and-forget; .catch() keeps a provider misconfig (or any
-            // ensureStarted throw) from becoming an unhandled rejection.
-            session.sendUserText(msg.text, permissionMode, images.length > 0 ? images : undefined).catch((err) => {
-              console.error(`[loop:${id.slice(0, 8)}] sendUserText failed:`, err)
-              try { ws.send(JSON.stringify({ type: "error", message: err?.message ?? "failed to send message" })) } catch {}
-            })
+            session.sendUserText(msg.text, permissionMode, images.length > 0 ? images : undefined)
           } else if (msg?.type === "clear") {
             session.clear(userId ?? "anon")
           } else if (msg?.type === "interrupt") {
@@ -3640,7 +3445,7 @@ app.get(
                   p = wCfg.providers?.[msg.provider]
                 }
                 if (p) {
-                  const activeModel = selectedModel ?? p.models.find(m => m.enabled !== false)?.id ?? p.models[0]?.id ?? ""
+                  const activeModel = selectedModel ?? p.models[0]?.id ?? ""
                   const activeModelEntry = p.models.find(m => m.id === activeModel)
                   const ctxWindow = activeModelEntry?.maxContextTokens && activeModelEntry.maxContextTokens > 0
                     ? activeModelEntry.maxContextTokens
@@ -3657,6 +3462,62 @@ app.get(
                 }
               } catch {}
             }
+          } else if (msg?.type === "shell" && typeof msg.command === "string" && typeof msg.id === "string") {
+            // One-shot shell command in the sandbox (CC "!" bang mode).
+            // Runs via podman exec with a 30s timeout; sends back stdout/stderr.
+            const cmd = msg.command.trim()
+            if (cmd.length > 4096) {
+              try { ws.send(JSON.stringify({ type: "shell_result", id: msg.id, error: "command too long" })) } catch {}
+              return
+            }
+            if (!meta || (userId && !isDriver(meta, userId))) {
+              try { ws.send(JSON.stringify({ type: "shell_result", id: msg.id, error: "only the driver can run shell commands" })) } catch {}
+              return
+            }
+            if (meta.archived) {
+              try { ws.send(JSON.stringify({ type: "shell_result", id: msg.id, error: "loop is archived" })) } catch {}
+              return
+            }
+            ;(async () => {
+              try {
+                await ensureContainer({ loopId: id, createdBy: meta.createdBy })
+                const execArgs = ["exec", "--workdir", V_LOOP_WORKDIR(id), containerName(id), "bash", "-c", cmd]
+                const child = spawn("podman", execArgs, { stdio: ["ignore", "pipe", "pipe"] })
+                const chunks: Buffer[] = []
+                const errChunks: Buffer[] = []
+                child.stdout.on("data", (d: Buffer) => chunks.push(d))
+                child.stderr.on("data", (d: Buffer) => errChunks.push(d))
+                const timedOut = await new Promise<boolean>((resolve) => {
+                  const t = setTimeout(() => { child.kill(); resolve(true) }, 30_000)
+                  child.on("close", () => { clearTimeout(t); resolve(false) })
+                })
+                const out = Buffer.concat(chunks).toString("utf8").replace(/\r\n/g, "\n")
+                const err = Buffer.concat(errChunks).toString("utf8").replace(/\r\n/g, "\n")
+                const now = Date.now()
+                if (timedOut) {
+                  try { ws.send(JSON.stringify({ type: "shell_result", id: msg.id, _cmd: cmd, stdout: out, stderr: err, exitCode: null, error: "timed out (30s)" })) } catch {}
+                } else {
+                  const exitCode = child.exitCode ?? 1
+                  try { ws.send(JSON.stringify({ type: "shell_result", id: msg.id, _cmd: cmd, stdout: out, stderr: err, exitCode })) } catch {}
+                  // Inject into session history so shell output survives refresh
+                  // and replays for new subscribers. Use same shape as WS messages.
+                  const outText = [out, err].filter(Boolean).join("\n").trim() || "bash completed with no output"
+                  const suffix = exitCode !== 0 ? "\n[exit " + exitCode + "]" : ""
+                  session.injectHistory({
+                    type: "user",
+                    message: { role: "user", content: [{ type: "text", text: "$ " + cmd }] },
+                    uuid: msg.id,
+                  })
+                  session.injectHistory({
+                    type: "assistant",
+                    message: { role: "assistant", content: [{ type: "text", text: "```bash\n" + outText + suffix + "\n```" }] },
+                    uuid: "sh_" + msg.id,
+                  })
+                }
+              } catch (e: any) {
+                try { ws.send(JSON.stringify({ type: "shell_result", id: msg.id, stdout: "", stderr: "", exitCode: 1, error: e?.message ?? String(e) })) } catch {}
+              }
+            })()
           }
         } catch (e) {
           console.error("ws message parse error", e)
@@ -3725,6 +3586,69 @@ import { networkInterfaces } from "node:os"
 const webDist = join(import.meta.dir, "..", "..", "web", "dist")
 const indexHtml = join(webDist, "index.html")
 
+/**
+ * External-auth callback interceptor — MUST sit before the SPA catch-all.
+ *
+ * Matches requests whose path equals the active provider's callbackPath (e.g.
+ * "/fixture-sso-callback"). /api/* and /ws/* are never intercepted here.
+ *
+ * Flow:
+ *   1. Read the token from query[tokenParam].
+ *   2. Call ext.verify(token) — throws on invalid/expired.
+ *   3. findUserByOAuth → existing user, or createOAuthUser (auto-active).
+ *   4. Issue a session cookie and 302 → "/".
+ */
+app.get("*", async (c, next) => {
+  const path = c.req.path
+  // Always pass through API and WebSocket routes.
+  if (path.startsWith("/api/") || path.startsWith("/ws/")) return next()
+
+  // Check whether the active provider has registered a callbackPath.
+  await loadExtensionProviders()
+  const ext = getExternalAuth()
+  if (ext && path === ext.callbackPath) {
+    const token = c.req.query(ext.tokenParam) ?? ""
+    if (!token) return c.redirect(`/?sso_error=missing_token`)
+    let identity: { oauthId: string; username: string; email?: string }
+    try {
+      identity = await ext.verify(token)
+    } catch (e: any) {
+      console.warn(`[ext-auth] verify failed: ${e?.message ?? e}`)
+      return c.redirect(`/?sso_error=verify_failed`)
+    }
+    // Find or create the OAuth user.
+    let user = await findUserByOAuth(ext.id, identity.oauthId)
+    if (!user) {
+      // Derive a username from the identity. Collisions: append a short suffix.
+      let candidateId = (identity.username ?? identity.oauthId)
+        .toLowerCase()
+        .replace(/[^a-z0-9_-]/g, "_")
+        .slice(0, 28)
+      if (!/^[a-z0-9]/.test(candidateId)) candidateId = "u_" + candidateId
+      // Ensure uniqueness — try up to 10 numeric suffixes.
+      let finalId = candidateId
+      for (let i = 1; ; i++) {
+        try {
+          user = await createOAuthUser({ id: finalId, oauthProvider: ext.id, oauthId: identity.oauthId, email: identity.email })
+          break
+        } catch (e: any) {
+          if (e?.message === "username taken" && i < 10) {
+            finalId = `${candidateId}${i}`
+          } else {
+            console.warn(`[ext-auth] createOAuthUser failed: ${e?.message ?? e}`)
+            return c.redirect(`/?sso_error=create_user_failed`)
+          }
+        }
+      }
+    }
+    const sessionToken = createSession(user.id)
+    setSessionCookie(c, sessionToken)
+    return c.redirect("/")
+  }
+
+  return next()
+})
+
 app.get("*", async (c, next) => {
   const path = c.req.path
   // Don't interfere with API / WS routes
@@ -3778,17 +3702,13 @@ initChat(chatSeed)
 // instant, instead of silently triggering a multi-minute image build when the
 // user least expects it. When the image is already built (steady state, and
 // `bun --hot` dev), these steps return immediately.
-const bootReady = await printBootstrapBanner(cfg)
 
+// Probe podman and fetch the sandbox claude binary before the bootstrap
+// banner so the claude binary check reflects reality instead of showing a
+// false-negative on first boot.
 const podmanProbe = await probePodman()
 if (podmanProbe.ok) {
   console.log(`[loopat] sandbox runtime: ${podmanProbe.version}`)
-} else {
-  console.warn(`[loopat] sandbox runtime: NOT AVAILABLE — ${podmanProbe.hint}`)
-  console.warn(`[loopat] podman is required — install it, then restart loopat (chat / terminal need it).`)
-}
-
-if (podmanProbe.ok) {
   // On a non-linux host the sandbox needs a linux claude that npm/npx didn't
   // install (npx skips postinstall scripts) — fetch it now (skipped once
   // present / on a linux host).
@@ -3797,6 +3717,15 @@ if (podmanProbe.ok) {
   } catch (e: any) {
     console.warn(`[loopat] sandbox claude fetch failed: ${e?.message ?? e}; sandbox AI won't run until fixed`)
   }
+} else {
+  console.warn(`[loopat] sandbox runtime: NOT AVAILABLE — ${podmanProbe.hint}`)
+  console.warn(`[loopat] podman is required — install it, then restart loopat (chat / terminal need it).`)
+}
+
+const bootReady = await printBootstrapBanner(cfg)
+console.log(`[loopat] v${rootPkg.version}`)
+
+if (podmanProbe.ok) {
   // Build the sandbox base image now so the first loop opens instantly. Skips
   // immediately when the image for this Containerfile already exists.
   try {
@@ -3817,6 +3746,7 @@ const server = Bun.serve({
   // spawn and long tool runs, so Bun would kill the stream before the idle-gated
   // heartbeat (status-update: working) could keep it warm. Raise to Bun's max
   // (255s) so the heartbeat — not Bun — governs liveness. See a2a.ts handleStream.
+  // INNER-ONLY: not in upstream — re-apply after every soft-sync.
   idleTimeout: 255,
   fetch: app.fetch,
   websocket,
@@ -3883,7 +3813,10 @@ if (podmanProbe.ok) {
 // isn't left with orphaned sandbox processes after the server dies.
 const stopAllOnExit = async () => {
   try {
-    await stopAllWorkspaceContainers()
+    await Promise.all([
+      stopAllWorkspaceContainers(),
+      shutdownTracing(),
+    ])
   } catch (e: any) {
     console.warn(`[loopat] stop-all on exit failed: ${e?.message ?? e}`)
   }
@@ -3893,9 +3826,5 @@ process.on("SIGTERM", () => { void stopAllOnExit().finally(() => process.exit(0)
 
 // Plugin caching is delegated to CC itself — admin uses `claude plugin
 // install` inside each sandbox's .claude/ dir. No loopat-side prewarm.
-
-// Re-enqueue managed-repo provisioning jobs that were mid-flight when the
-// previous process exited. Fire-and-forget — failure is logged inside.
-void recoverManagedRepoOnStartup()
 
 export { server }
