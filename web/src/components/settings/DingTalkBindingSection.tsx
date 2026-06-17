@@ -1,0 +1,279 @@
+/**
+ * DingTalk robot → Loopat connection management.
+ *
+ * These bindings live on chimp3-agent; this UI drives them through Loopat's
+ * own proxy (/api/chimp3-bindings), which signs + injects X-Loopat-User-Id.
+ * The browser never holds chimp3 AK/SK. The binding's loopatToken is
+ * auto-generated server-side, so there's no token field here.
+ */
+import { useEffect, useState } from "react"
+import {
+  listChimp3Bindings, createChimp3Binding, updateChimp3Binding,
+  deleteChimp3Binding, testChimp3Binding, setChimp3BindingEnabled,
+  listProfiles, getA2A,
+  type Chimp3Binding,
+} from "../../api"
+
+/** Parse the stored JSON-array string '["default"]' → string[]. */
+function parseProfiles(raw: string | null): string[] {
+  if (!raw) return []
+  try {
+    const v = JSON.parse(raw)
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : []
+  } catch {
+    return []
+  }
+}
+
+type FormState = {
+  id: number | null            // null = creating
+  name: string
+  dingtalkClientId: string
+  dingtalkClientSecret: string
+  description: string
+  profiles: string[]
+  vault: string
+}
+
+const EMPTY_FORM: FormState = {
+  id: null, name: "", dingtalkClientId: "", dingtalkClientSecret: "",
+  description: "", profiles: [], vault: "",
+}
+
+export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: () => void }) {
+  const [bindings, setBindings] = useState<Chimp3Binding[]>([])
+  const [loading, setLoading] = useState(true)
+  const [availProfiles, setAvailProfiles] = useState<string[]>([])
+  const [availVaults, setAvailVaults] = useState<string[]>([])
+  const [form, setForm] = useState<FormState>(EMPTY_FORM)
+  const [busy, setBusy] = useState(false)
+  const [notice, setNotice] = useState<string | null>(null)   // transient result hint
+  const [deleteConfirm, setDeleteConfirm] = useState<number | null>(null)   // bindingId pending delete confirm
+
+  const load = async () => {
+    setLoading(true)
+    try {
+      const [list, ps, a2a] = await Promise.all([listChimp3Bindings(), listProfiles(), getA2A()])
+      setBindings(list)
+      setAvailProfiles(ps.map((p) => p.name))
+      setAvailVaults(a2a?.availableVaults ?? [])
+    } finally {
+      setLoading(false)
+    }
+  }
+  useEffect(() => { load() }, [])
+
+  const reset = () => { setForm(EMPTY_FORM); setNotice(null) }
+
+  const toggleProfile = (p: string) =>
+    setForm((f) => ({ ...f, profiles: f.profiles.includes(p) ? f.profiles.filter((x) => x !== p) : [...f.profiles, p] }))
+
+  const submit = async () => {
+    // Create: name/AppKey/AppSecret all required.
+    // Edit: AppSecret may be blank (= unchanged); only name/AppKey required.
+    const requireSecret = !form.id
+    if (!form.name.trim() || !form.dingtalkClientId.trim() || (requireSecret && !form.dingtalkClientSecret.trim())) {
+      setNotice(requireSecret ? "name / AppKey / AppSecret are required" : "name / AppKey are required (leave AppSecret empty to keep it)")
+      return
+    }
+    setBusy(true); setNotice(null)
+    try {
+      if (form.id) {
+        const patch: Parameters<typeof updateChimp3Binding>[1] = {
+          name: form.name.trim(),
+          description: form.description,
+          dingtalkClientId: form.dingtalkClientId.trim(),
+          loopatProfiles: form.profiles,
+          loopatVault: form.vault,
+        }
+        if (form.dingtalkClientSecret.trim()) patch.dingtalkClientSecret = form.dingtalkClientSecret
+        const ok = await updateChimp3Binding(form.id, patch)
+        setNotice(ok ? "Updated" : "Update failed")
+      } else {
+        const res = await createChimp3Binding({
+          name: form.name.trim(),
+          dingtalkClientId: form.dingtalkClientId.trim(),
+          dingtalkClientSecret: form.dingtalkClientSecret,
+          description: form.description || undefined,
+          loopatProfiles: form.profiles,
+          loopatVault: form.vault || undefined,
+        })
+        if (res.binding) {
+          setNotice("Created")
+          onTokensChanged?.()   // refresh the token list above (auto-gen'd token)
+        } else {
+          // Failure: a token may still have been auto-generated (tokenOrphaned) — surface it.
+          const orphan = res.tokenOrphaned
+            ? ` (token "${res.orphanedTokenLabel ?? ""}" was kept — delete it in the API Tokens list above)`
+            : ""
+          setNotice(res.error ? `Create failed: ${res.error}${orphan}` : `Create failed${orphan}`)
+          if (orphan) onTokensChanged?.()
+        }
+      }
+      reset()
+      await load()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onEdit = (b: Chimp3Binding) => {
+    setForm({
+      id: b.id,
+      name: b.name,
+      dingtalkClientId: b.dingtalkClientId ?? "",
+      dingtalkClientSecret: "",   // masked/hidden; leave blank = unchanged
+      description: b.description ?? "",
+      profiles: parseProfiles(b.loopatProfiles),
+      vault: b.loopatVault ?? "",
+    })
+    setNotice(null)
+  }
+
+  const onDelete = async (b: Chimp3Binding) => {
+    setBusy(true)
+    try {
+      const res = await deleteChimp3Binding(b.id, false)
+      if (!res.ok) {
+        setNotice("Delete failed")
+      } else if (res.revokeStatus === "no_mapping") {
+        setNotice("Deleted (no token mapping found for this connection — nothing to revoke)")
+      } else if (res.revokeStatus === "revoke_failed") {
+        setNotice("Deleted, but the auto-generated API Token failed to revoke — check the API Tokens list above.")
+      } else {
+        setNotice("Deleted (its API Token was revoked)")
+      }
+      onTokensChanged?.()   // refresh the token list above (revoked token)
+      setDeleteConfirm(null)
+      await load()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onTest = async (b: Chimp3Binding) => {
+    setBusy(true); setNotice(null)
+    try {
+      const r = await testChimp3Binding(b.id)
+      if (!r) { setNotice("Test failed"); return }
+      const parts: string[] = []
+      parts.push(`Loopat: ${r.loopatOk ? "✓" : "✗"} ${r.loopatDetail}`)
+      if (r.dingtalkOk !== null) parts.push(`DingTalk: ${r.dingtalkOk ? "✓" : "✗"} ${r.dingtalkDetail}`)
+      setNotice(parts.join(" ｜ "))
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  const onToggle = async (b: Chimp3Binding) => {
+    setBusy(true)
+    try {
+      const ok = await setChimp3BindingEnabled(b.id, !b.enabled)
+      setNotice(ok ? (b.enabled ? "Disabled" : "Enabled") : "Operation failed")
+      await load()
+    } finally {
+      setBusy(false)
+    }
+  }
+
+  return (
+    <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 space-y-3">
+      <div className="text-[13px] font-medium text-gray-800">DingTalk Robot Connections</div>
+      <p className="text-[11px] text-gray-500 leading-relaxed">
+        Connect a DingTalk robot to your Loopat account. The robot's conversations are forwarded to Loopat by chimp3-agent.
+        A Loopat API Token is auto-generated when you create a connection.
+      </p>
+
+      {/* list */}
+      {loading ? (
+        <div className="text-[11px] text-gray-400">loading…</div>
+      ) : bindings.length === 0 ? (
+        <div className="text-[11px] text-gray-400 italic">No connections yet</div>
+      ) : (
+        <div className="space-y-2">
+          {bindings.map((b) => (
+            <div key={b.id} className="rounded border border-gray-200 px-3 py-2 space-y-1">
+              <div className="flex items-center gap-2">
+                <span className="text-[12px] font-medium text-gray-800 flex-1 truncate">{b.name}</span>
+                <span className={`text-[10px] px-1.5 py-0.5 rounded ${b.enabled ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-500"}`}>
+                  {b.enabled ? "enabled" : "disabled"}
+                </span>
+              </div>
+              <div className="text-[10px] text-gray-500 flex flex-wrap gap-x-3 gap-y-0.5">
+                <span>AppKey: <code className="bg-gray-50 px-1 rounded">{b.dingtalkClientId || "—"}</code></span>
+                <span>Token: <code className="bg-gray-50 px-1 rounded">{b.loopatToken || "—"}</code></span>
+                {parseProfiles(b.loopatProfiles).length > 0 && (
+                  <span>profiles: {parseProfiles(b.loopatProfiles).join(", ")}</span>
+                )}
+                {b.loopatVault && <span>vault: {b.loopatVault}</span>}
+              </div>
+              <div className="flex flex-wrap gap-1.5 pt-1">
+                <button onClick={() => onTest(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-50">test</button>
+                <button onClick={() => onToggle(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-50">{b.enabled ? "disable" : "enable"}</button>
+                <button onClick={() => onEdit(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-50">edit</button>
+                {deleteConfirm === b.id ? (
+                  <>
+                    <button onClick={() => onDelete(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded text-red-600 hover:text-red-800 font-medium disabled:opacity-50">confirm</button>
+                    <button onClick={() => setDeleteConfirm(null)} disabled={busy} className="text-[11px] h-6 px-2 rounded text-gray-400 hover:text-gray-600 disabled:opacity-50">cancel</button>
+                  </>
+                ) : (
+                  <button onClick={() => setDeleteConfirm(b.id)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50">delete</button>
+                )}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* create / edit form */}
+      <div className="border-t border-gray-100 pt-3 space-y-2">
+        <div className="text-[11px] font-medium text-gray-600">{form.id ? `Edit #${form.id}` : "New connection"}</div>
+        <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Name (e.g. Frontend bot)"
+          className="w-full h-8 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500" />
+        <input value={form.dingtalkClientId} onChange={(e) => setForm({ ...form, dingtalkClientId: e.target.value })} placeholder="DingTalk AppKey (robotCode auto-equals it)"
+          className="w-full h-8 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500" />
+        <input value={form.dingtalkClientSecret} onChange={(e) => setForm({ ...form, dingtalkClientSecret: e.target.value })} placeholder={form.id ? "AppSecret (leave empty to keep)" : "DingTalk AppSecret"}
+          className="w-full h-8 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500" />
+        <input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Description (optional, ≤100 chars)"
+          className="w-full h-8 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500" />
+
+        <div className="space-y-1">
+          <div className="text-[11px] text-gray-500">Profiles</div>
+          {availProfiles.length === 0 ? (
+            <div className="text-[11px] text-gray-400 italic">no profiles in your knowledge repo</div>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {availProfiles.map((p) => (
+                <button key={p} onClick={() => toggleProfile(p)}
+                  className={`text-[11px] px-2 h-6 rounded border ${form.profiles.includes(p) ? "bg-gray-900 text-white border-gray-900" : "bg-white text-gray-600 border-gray-300 hover:bg-gray-50"}`}>
+                  {p}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2">
+          <span className="text-[11px] text-gray-500">Vault</span>
+          <select value={form.vault} onChange={(e) => setForm({ ...form, vault: e.target.value })}
+            className="h-7 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500">
+            <option value="">default</option>
+            {availVaults.filter((v) => v !== "default").map((v) => <option key={v} value={v}>{v}</option>)}
+          </select>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button onClick={submit} disabled={busy}
+            className="h-8 px-3 rounded text-xs bg-gray-900 hover:bg-gray-800 text-white disabled:opacity-50">
+            {busy ? "…" : form.id ? "Save" : "Create"}
+          </button>
+          {form.id && <button onClick={reset} className="text-[11px] text-gray-500 hover:text-gray-800">Cancel</button>}
+        </div>
+      </div>
+
+      {notice && (
+        <div className="text-[11px] text-gray-600 bg-gray-50 border border-gray-200 rounded px-2 py-1.5 whitespace-pre-wrap">{notice}</div>
+      )}
+    </div>
+  )
+}
