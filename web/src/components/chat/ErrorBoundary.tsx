@@ -30,6 +30,10 @@ export default class ErrorBoundary extends Component<Props, State> {
   }
 
   componentDidCatch(error: Error, info: any) {
+    // assistant-ui's tapClientLookup throws a transient "Index N out of bounds"
+    // when a streaming part-count shrink races its index-based part lookup. A
+    // silent boundary recovers on the next render, so don't spam the console.
+    if (this.props.silent && error.message.includes("tapClientLookup")) return
     console.error("[ErrorBoundary:" + this.props.name + "]", error.message, error.stack, info)
   }
 
