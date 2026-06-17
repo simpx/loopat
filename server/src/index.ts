@@ -1,6 +1,6 @@
 import rootPkg from "../../package.json" with { type: "json" }
 import { traceMiddleware, shutdownTracing } from "./tracer"
-import { Hono } from "hono"
+import { Hono, type Context } from "hono"
 import { cors } from "hono/cors"
 import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
@@ -1890,6 +1890,126 @@ app.get("/api/profiles", requireAuth, async (c) => {
   }))
   return c.json({ profiles })
 })
+
+// ── Chimp3-agent DingTalk binding proxy (Loopat frontend → chimp3-agent) ──
+// Browser never holds chimp3 AK/SK; this server signs + injects X-Loopat-User-Id.
+{
+  const {
+    chimp3Configured,
+    respondChimp3NotConfigured,
+    chimp3Call,
+    createDingTalkBindingAsUser,
+    revokeBindingToken,
+    pickBindingFields,
+    ProfileError,
+  } = await import("./chimp3-proxy")
+
+  // Returns a 400 for ProfileError, rethrows anything else. pickBindingFields may throw.
+  const withProfileGuard = (h: (c: Context) => Promise<Response>) => async (c: Context) => {
+    try { return await h(c) }
+    catch (e) {
+      if (e instanceof ProfileError) {
+        return c.json({ error: { code: "invalid_loopat_profiles", message: "loopatProfiles must be a JSON array of profile names" } }, 400)
+      }
+      throw e
+    }
+  }
+
+  // Wraps a handler with config-gate. Uses inferred handler type.
+  const wrap = (h: (c: Context) => Promise<Response>) => async (c: Context) => {
+    if (!chimp3Configured()) return respondChimp3NotConfigured(c)
+    return h(c)
+  }
+
+  app.get("/api/chimp3-bindings", requireAuth, wrap(async (c) => {
+    const query: Record<string, string> = {}
+    for (const k of ["mine", "externalOwnerId"]) {
+      const v = c.req.query(k)
+      if (v) query[k] = v
+    }
+    const r = await chimp3Call(c, { method: "GET", bizpath: "/bindings", query })
+    return c.json(r.json, r.status as any)
+  }))
+
+  app.get("/api/chimp3-bindings/:id", requireAuth, wrap(async (c) => {
+    const r = await chimp3Call(c, { method: "GET", bizpath: `/bindings/${c.req.param("id")}` })
+    return c.json(r.json, r.status as any)
+  }))
+
+  app.post("/api/chimp3-bindings", requireAuth, wrap(withProfileGuard(async (c) => {
+    const body = await c.req.json().catch(() => ({}))
+    const f = pickBindingFields(body)
+    // Required for a DingTalk binding.
+    if (!f.name || !f.dingtalkClientId || !f.dingtalkClientSecret) {
+      return c.json({ error: { code: "invalid_request_error", message: "name / dingtalkClientId / dingtalkClientSecret are required" } }, 400)
+    }
+    const r = await createDingTalkBindingAsUser(c, f)
+    // Augment the response so the frontend can show the orphan-token hint.
+    const augmented =
+      r.tokenOrphaned && r.json && typeof r.json === "object"
+        ? { ...(r.json as object), tokenOrphaned: true, orphanedTokenLabel: `dingtalk:${f.name}`.slice(0, 64) }
+        : r.json
+    return c.json(augmented, r.status as any)
+  })))
+
+  app.put("/api/chimp3-bindings/:id", requireAuth, wrap(withProfileGuard(async (c) => {
+    const body = await c.req.json().catch(() => ({}))
+    const f = pickBindingFields(body)
+    // Forward only allowlisted, non-empty fields; chimp3 skips unchanged ones.
+    const forward: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(f)) if (v !== undefined) forward[k] = v
+    const r = await chimp3Call(c, { method: "PUT", bizpath: `/bindings/${c.req.param("id")}`, body: forward })
+    return c.json(r.json, r.status as any)
+  })))
+
+  app.delete("/api/chimp3-bindings/:id", requireAuth, wrap(async (c) => {
+    const query: Record<string, string> = {}
+    const hard = c.req.query("hard")
+    if (hard) query.hard = hard
+    const r = await chimp3Call(c, { method: "DELETE", bizpath: `/bindings/${c.req.param("id")}`, query })
+    // On successful delete, best-effort auto-revoke the Loopat token that was
+    // auto-generated for this binding (recorded at create time). Append the
+    // revoke status at top level so the frontend can warn appropriately:
+    //   revoked / no_mapping / revoke_failed
+    let revokeStatus: "revoked" | "no_mapping" | "revoke_failed" | undefined
+    let revokedTokenId: string | null = null
+    if (r.status < 300) {
+      try {
+        const id = Number(c.req.param("id"))
+        const { getRequestUserId } = await import("./auth")
+        const userId = getRequestUserId(c)
+        if (userId && Number.isFinite(id)) {
+          const rev = await revokeBindingToken(userId, id)
+          revokeStatus = rev.reason
+          revokedTokenId = rev.tokenId
+          if (rev.reason === "revoke_failed") {
+            console.warn(`[chimp3] binding ${id} deleted but token ${rev.tokenId} auto-revoke failed for user=${userId}`)
+          }
+        }
+      } catch (e: any) {
+        console.warn(`[chimp3] auto-revoke on delete failed: ${e?.message ?? e}`)
+        revokeStatus = "revoke_failed"
+      }
+    }
+    const base = (r.json && typeof r.json === "object" ? r.json : {}) as object
+    return c.json({ ...base, tokenRevoked: revokeStatus === "revoked", revokeStatus, revokedTokenId }, r.status as any)
+  }))
+
+  app.post("/api/chimp3-bindings/:id/test", requireAuth, wrap(async (c) => {
+    const r = await chimp3Call(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/test` })
+    return c.json(r.json, r.status as any)
+  }))
+
+  app.post("/api/chimp3-bindings/:id/enable", requireAuth, wrap(async (c) => {
+    const r = await chimp3Call(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/enable` })
+    return c.json(r.json, r.status as any)
+  }))
+
+  app.post("/api/chimp3-bindings/:id/disable", requireAuth, wrap(async (c) => {
+    const r = await chimp3Call(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/disable` })
+    return c.json(r.json, r.status as any)
+  }))
+}
 
 app.post("/api/loops", requireAuth, async (c) => {
   const userId = c.get("userId") as string
@@ -3812,7 +3932,7 @@ if (podmanProbe.ok) {
 const bootReady = await printBootstrapBanner(cfg)
 console.log(`[loopat] v${rootPkg.version}`)
 
-if (podmanProbe.ok) {
+if (podmanProbe.ok && !process.env.LOOPAT_SKIP_SANDBOX_IMAGE) {
   // Build the sandbox base image now so the first loop opens instantly. Skips
   // immediately when the image for this Containerfile already exists.
   try {
@@ -3822,6 +3942,8 @@ if (podmanProbe.ok) {
   } catch (e: any) {
     console.warn(`[loopat] sandbox image build failed: ${e?.message ?? e}; loopat will retry when you open a loop`)
   }
+} else if (process.env.LOOPAT_SKIP_SANDBOX_IMAGE) {
+  console.warn(`[loopat] sandbox image prepare SKIPPED (LOOPAT_SKIP_SANDBOX_IMAGE set)`)
 }
 
 // === Everything ready — open the port ====================================
