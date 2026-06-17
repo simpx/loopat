@@ -136,7 +136,7 @@ export function NewLoopDialog({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-[480px] sm:mx-4 bg-white rounded-t-xl sm:rounded-md shadow-xl border border-gray-200 flex flex-col h-dvh sm:h-auto sm:max-h-[85vh]"
+        className="w-full sm:max-w-[560px] sm:mx-4 bg-white rounded-t-xl sm:rounded-md shadow-xl border border-gray-200 flex flex-col h-dvh sm:h-auto sm:max-h-[85vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -155,17 +155,12 @@ export function NewLoopDialog({
         {/* Scrollable body */}
         <form id="new-loop-form" onSubmit={submit} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 flex flex-col gap-4">
 
-          <DialogField label="Repo" hint="Sets the workdir. Optional — leave (none) for an empty workdir.">
+          <DialogField label="Repo" hint={repos.length === 0 ? "No repos yet — add on Context → Repos page." : "Optional workdir. Leave (none) for empty."}>
             <RepoSelect
               value={repo}
               onChange={setRepo}
               repos={repos.map((r) => ({ name: r.name, remote: r.git || undefined }))}
             />
-            {repos.length === 0 && (
-              <div className="text-[11px] text-gray-400 mt-1">
-                No repos in the roster. Add them on the Context → Repos page.
-              </div>
-            )}
           </DialogField>
 
           <DialogField
@@ -294,22 +289,35 @@ export function NewLoopDialog({
           </DialogField>
 
           <DialogField label="Context" hint="Which version of personal / knowledge / notes to load.">
-            <div className="flex flex-col gap-1">
+            <div className="flex gap-2">
               {([
-                ["latest", "Latest", "Sync to newest — adds ~1-2s"],
-                ["cached", "Cached", "Use local copy — fastest, may be stale"],
-                ["custom", "Pin", "A git ref / commit — reproducible snapshot"],
-              ] as const).map(([val, label, desc]) => (
-                <label key={val} className={`flex items-start gap-2 px-1.5 py-1 rounded text-sm cursor-pointer hover:bg-gray-50 ${freshness === val ? "bg-blue-50" : ""}`}>
-                  <input type="radio" name="freshness" checked={freshness === val} onChange={() => setFreshness(val)} className="mt-0.5" />
-                  <span className="flex-1"><span className="font-medium text-gray-900">{label}</span><span className="block text-[11px] text-gray-500">{desc}</span></span>
-                </label>
+                ["latest", "Latest"],
+                ["cached", "Cached"],
+                ["custom", "Pin"],
+              ] as const).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setFreshness(val)}
+                  className={`flex-1 px-3 py-2 rounded-md text-sm font-medium border transition-colors ${
+                    freshness === val
+                      ? "bg-blue-50 text-blue-700 border-blue-200"
+                      : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50 hover:border-gray-300"
+                  }`}
+                >
+                  {label}
+                </button>
               ))}
-              {freshness === "custom" && (
-                <input type="text" value={customRef} onChange={(e) => setCustomRef(e.target.value)} placeholder="origin/main, a1b2c3d, v1.2…"
-                  className="mt-1 w-full px-3 py-2 text-sm border border-gray-300 rounded outline-none focus:border-gray-500" />
-              )}
             </div>
+            <div className="text-[11px] text-gray-500 mt-1.5">
+              {freshness === "latest" && "Sync to newest — adds ~1-2s"}
+              {freshness === "cached" && "Use local copy — fastest, may be stale"}
+              {freshness === "custom" && "A git ref / commit — reproducible snapshot"}
+            </div>
+            {freshness === "custom" && (
+              <input type="text" value={customRef} onChange={(e) => setCustomRef(e.target.value)} placeholder="origin/main, a1b2c3d, v1.2…"
+                className="mt-1 w-full px-3 py-2 text-sm border border-gray-300 rounded outline-none focus:border-gray-500" />
+            )}
           </DialogField>
 
           <DialogField label="Name" hint="Optional — leave empty and the loop will auto-name itself after the first turn.">
