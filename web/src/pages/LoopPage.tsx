@@ -641,14 +641,18 @@ function LoopHeader({
       <>
       {/* repo + branch + mode toggles */}
       <div className="text-xs text-gray-500 mt-1.5 flex items-center gap-2 flex-wrap">
-        {meta.repo && (
-          <span className="inline-flex items-center gap-1 font-mono text-gray-900">
-            <GitBranch size={12} className="text-gray-400" />
-            {meta.repo}
-            {meta.branch && <span className="text-gray-400">:</span>}
-            {meta.branch && <span className="text-blue-600">{meta.branch}</span>}
-          </span>
-        )}
+        {meta.repo && (() => {
+          const repos = meta.repo.split(",").map(s => s.trim()).filter(Boolean)
+          const branches = (meta.branch ?? "").split(",").map(s => s.trim())
+          return repos.map((r, i) => (
+            <span key={r} className="inline-flex items-center gap-1 font-mono text-gray-900">
+              <GitBranch size={12} className="text-gray-400" />
+              {r}
+              {branches[i] && <span className="text-gray-400">:</span>}
+              {branches[i] && <span className="text-blue-600">{branches[i]}</span>}
+            </span>
+          ))
+        })()}
         {viewers > 0 && (
           <>
             <span>·</span>

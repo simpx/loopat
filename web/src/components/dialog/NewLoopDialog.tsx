@@ -156,7 +156,7 @@ export function NewLoopDialog({
         <form id="new-loop-form" onSubmit={submit} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 flex flex-col gap-4">
 
           <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-          <DialogField label="Repo" hint={repos.length === 0 ? "No repos yet — add on Context → Repos page." : "Optional workdir. Leave (none) for empty."}>
+          <DialogField label="Repo" hint={repos.length === 0 ? "No repos yet — add on Context → Repos page." : "Select one or more repos for the workdir."}>
             <RepoSelect
               value={repo}
               onChange={setRepo}

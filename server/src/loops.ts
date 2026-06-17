@@ -2550,6 +2550,51 @@ async function shortBranchSlug(title: string): Promise<string> {
   return base || "loop"
 }
 
+async function initSubmodules(wd: string, repoName: string, userSsh: string) {
+  try {
+    const sshEnv = userSsh ? { ...process.env, GIT_SSH_COMMAND: userSsh } : process.env
+    if (!existsSyncBase(join(wd, ".gitmodules"))) return
+    await execFileP(
+      "git", ["-C", wd, "submodule", "update", "--init", "--recursive"],
+      { env: sshEnv, timeout: 120_000 },
+    )
+    try {
+      const fixSubmodulePaths = (subDir: string) => {
+        const gitFile = join(subDir, ".git")
+        if (!existsSyncBase(gitFile)) return
+        const content = readFileSync(gitFile, "utf8").trim()
+        if (!content.startsWith("gitdir:")) return
+        const gitdirRel = content.slice("gitdir:".length).trim()
+        const gitdirAbs = resolve(subDir, gitdirRel)
+        if (!existsSyncBase(gitdirAbs)) return
+        writeFileSync(gitFile, `gitdir: ${gitdirAbs}\n`)
+        const configPath = join(gitdirAbs, "config")
+        if (existsSyncBase(configPath)) {
+          let config = readFileSync(configPath, "utf8")
+          config = config.replace(/\s*worktree\s*=\s*.+\n?/, "\n")
+          writeFileSync(configPath, config)
+        }
+        try {
+          for (const entry of readdirSync(subDir)) {
+            const nested = join(subDir, entry)
+            if (existsSyncBase(join(nested, ".git"))) fixSubmodulePaths(nested)
+          }
+        } catch {}
+      }
+      const { stdout: finalSubOut } = await execFileP("git", ["-C", wd, "submodule", "status", "--cached"])
+      const topSubs = finalSubOut.trim().split("\n")
+        .filter(Boolean)
+        .map((l: string) => l.trim().split(/\s+/)[1])
+        .filter(Boolean)
+      for (const sub of topSubs) fixSubmodulePaths(join(wd, sub))
+    } catch (e: any) {
+      console.warn(`[loopat] submodule path fix failed for repo=${repoName}: ${e?.stderr ?? e?.message}`)
+    }
+  } catch (e: any) {
+    console.warn(`[loopat] submodule init failed for repo=${repoName}: ${e?.stderr ?? e?.message}`)
+  }
+}
+
 export async function createLoop(opts: {
   title: string
   repo?: string
@@ -2600,105 +2645,63 @@ export async function createLoop(opts: {
     )
     if (ctxWarnings.length) meta.contextWarnings = ctxWarnings
 
-    if (opts.repo) {
+    const repoList = opts.repo
+      ? opts.repo.split(",").map(s => s.trim()).filter(Boolean)
+      : []
+
+    if (repoList.length === 1) {
+      const repoName = repoList[0]
       const userSsh = sshCommandForUser(opts.createdBy, opts.vault ?? "default")
-      const repoPath = await ensureRepoMirror(opts.createdBy, opts.repo!, userSsh)
+      const repoPath = await ensureRepoMirror(opts.createdBy, repoName, userSsh)
       if (!repoPath) {
-        // Distinguish the common "no key" case from a genuine access failure: with
-        // no vault SSH key the clone uses a keyless ssh and dies at "Host key
-        // verification failed", which reads as a phantom repo/permission problem.
         if (!userHasSshKey(opts.createdBy, opts.vault ?? "default")) {
-          throw new Error(`repo "${opts.repo}": no SSH key configured for your account — set up your Personal Repo in Settings (loopat generates + registers an SSH key), then retry`)
+          throw new Error(`repo "${repoName}": no SSH key configured for your account — set up your Personal Repo in Settings (loopat generates + registers an SSH key), then retry`)
         }
-        throw new Error(`repo "${opts.repo}" not found / clone failed`)
+        throw new Error(`repo "${repoName}" not found / clone failed`)
       }
       const branch = `loop/${(await shortBranchSlug(meta.title))}-${id.slice(0, 6)}`
       try {
-        // Open the loop branch off origin/<default> so the worktree has
-        // a real tracking ref and git rebase / status work normally.
         const start = await remoteStartPoint(repoPath, userSsh)
         const addArgs = start
           ? ["-C", repoPath, "worktree", "add", "-b", branch, loopWorkdir(id), start]
           : ["-C", repoPath, "worktree", "add", "-b", branch, loopWorkdir(id)]
         await execFileP("git", addArgs)
-
-        // Init submodules: bare mirror + worktree doesn't carry submodule objects,
-        // so the checkout has .gitmodules + gitlink pointers but empty directories.
-        // Best-effort: repos without submodules are a silent noop.
-        try {
-          const sshEnv = userSsh ? { ...process.env, GIT_SSH_COMMAND: userSsh } : process.env
-          const wd = loopWorkdir(id)
-          if (existsSyncBase(join(wd, ".gitmodules"))) {
-            // Init all submodules recursively.
-            await execFileP(
-              "git", ["-C", wd, "submodule", "update", "--init", "--recursive"],
-              { env: sshEnv, timeout: 120_000 },
-            )
-
-            // Fix submodule .git paths: git writes relative gitdir references
-            // (e.g. "../../../../../...modules/dashscope-controller") which
-            // break when the workdir is accessed from a sandbox with different
-            // mount layout. Rewrite to absolute paths — same approach used for
-            // the main worktree's .git file.
-            try {
-              const fixSubmodulePaths = (subDir: string) => {
-                const gitFile = join(subDir, ".git")
-                if (!existsSyncBase(gitFile)) return
-                const content = readFileSync(gitFile, "utf8").trim()
-                if (!content.startsWith("gitdir:")) return
-
-                // Resolve relative gitdir to absolute and rewrite .git file
-                const gitdirRel = content.slice("gitdir:".length).trim()
-                const gitdirAbs = resolve(subDir, gitdirRel)
-                if (!existsSyncBase(gitdirAbs)) return
-                writeFileSync(gitFile, `gitdir: ${gitdirAbs}\n`)
-
-                // Remove core.worktree from the gitdir's config — it's a
-                // relative path that breaks from a different mount point,
-                // and it's unnecessary when running git from within the
-                // workdir (same as the main worktree, which has no
-                // core.worktree either).
-                const configPath = join(gitdirAbs, "config")
-                if (existsSyncBase(configPath)) {
-                  let config = readFileSync(configPath, "utf8")
-                  config = config.replace(/\s*worktree\s*=\s*.+\n?/, "\n")
-                  writeFileSync(configPath, config)
-                }
-
-                // Recurse into nested submodules
-                try {
-                  for (const entry of readdirSync(subDir)) {
-                    const nested = join(subDir, entry)
-                    if (existsSyncBase(join(nested, ".git"))) {
-                      fixSubmodulePaths(nested)
-                    }
-                  }
-                } catch {}
-              }
-
-              const { stdout: finalSubOut } = await execFileP(
-                "git", ["-C", wd, "submodule", "status", "--cached"],
-              )
-              const topSubs = finalSubOut.trim().split("\n")
-                .filter(Boolean)
-                .map((l: string) => l.trim().split(/\s+/)[1])
-                .filter(Boolean)
-              for (const sub of topSubs) {
-                fixSubmodulePaths(join(wd, sub))
-              }
-            } catch (e: any) {
-              console.warn(`[loopat] submodule path fix failed for repo=${opts.repo}: ${e?.stderr ?? e?.message}`)
-            }
-          }
-        } catch (e: any) {
-          console.warn(`[loopat] submodule init failed for repo=${opts.repo}: ${e?.stderr ?? e?.message}`)
-        }
-
-        meta.repo = opts.repo
+        await initSubmodules(loopWorkdir(id), repoName, userSsh)
+        meta.repo = repoName
         meta.branch = branch
       } catch (e: any) {
-        console.warn(`[loopat] git worktree add failed for repo=${opts.repo}: ${e?.stderr ?? e?.message}`)
+        console.warn(`[loopat] git worktree add failed for repo=${repoName}: ${e?.stderr ?? e?.message}`)
         await mkdir(loopWorkdir(id), { recursive: true })
+      }
+    } else if (repoList.length > 1) {
+      await mkdir(loopWorkdir(id), { recursive: true })
+      const userSsh = sshCommandForUser(opts.createdBy, opts.vault ?? "default")
+      const branches: string[] = []
+      const succeeded: string[] = []
+      for (const repoName of repoList) {
+        const repoPath = await ensureRepoMirror(opts.createdBy, repoName, userSsh)
+        if (!repoPath) {
+          console.warn(`[loopat] repo "${repoName}" mirror failed, skipping`)
+          continue
+        }
+        const branch = `loop/${(await shortBranchSlug(meta.title))}-${id.slice(0, 6)}-${await shortBranchSlug(repoName)}`
+        const checkoutDir = join(loopWorkdir(id), repoName)
+        try {
+          const start = await remoteStartPoint(repoPath, userSsh)
+          const addArgs = start
+            ? ["-C", repoPath, "worktree", "add", "-b", branch, checkoutDir, start]
+            : ["-C", repoPath, "worktree", "add", "-b", branch, checkoutDir]
+          await execFileP("git", addArgs)
+          await initSubmodules(checkoutDir, repoName, userSsh)
+          succeeded.push(repoName)
+          branches.push(branch)
+        } catch (e: any) {
+          console.warn(`[loopat] git worktree add failed for repo=${repoName}: ${e?.stderr ?? e?.message}`)
+        }
+      }
+      if (succeeded.length > 0) {
+        meta.repo = succeeded.join(",")
+        meta.branch = branches.join(",")
       }
     } else {
       await mkdir(loopWorkdir(id), { recursive: true })

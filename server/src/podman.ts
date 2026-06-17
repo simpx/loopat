@@ -246,8 +246,10 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
   // `git status` in the workdir is "fatal: not a git repository". rw because git
   // writes the worktree's index/HEAD/logs under <mirror>/worktrees/<wt>/.
   if (repo) {
-    const cache = personalRepoCacheDir(createdBy, repo)
-    mounts.push({ src: cache, dst: cache })
+    for (const r of repo.split(",").map(s => s.trim()).filter(Boolean)) {
+      const cache = personalRepoCacheDir(createdBy, r)
+      mounts.push({ src: cache, dst: cache })
+    }
   }
   mounts.push({ src: loopClaudeDir(loopId), dst: V_LOOP_CLAUDE(loopId) })
   // Knowledge is mounted rw everywhere; the write gate lives on the promote
