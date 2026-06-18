@@ -557,6 +557,21 @@ describe("GET /loops/{id}/tools/{toolUseId}", () => {
       body: JSON.stringify({ title: "tool-detail-test" }),
     })
     loopId = (await r.json()).id
+    // Write a messages.jsonl with a tool_use + tool_result pair
+    const rawId = loopId.replace(/^loop_/, "")
+    const loopPath = join(HOME, "loops", rawId)
+    await mkdir(loopPath, { recursive: true })
+    const history = [
+      { type: "human", message: { role: "user", content: [{ type: "text", text: "run ls" }] } },
+      { type: "assistant", message: { role: "assistant", content: [
+        { type: "text", text: "I'll run that for you." },
+        { type: "tool_use", id: "toolu_test_abc123", name: "Bash", input: { command: "ls -la" } },
+      ] } },
+      { type: "human", message: { role: "user", content: [
+        { type: "tool_result", tool_use_id: "toolu_test_abc123", content: "total 8\ndrwxr-xr-x  2 user user 4096 Jun 10 file.txt", is_error: false },
+      ] } },
+    ]
+    await writeFile(join(loopPath, "messages.jsonl"), history.map(h => JSON.stringify(h)).join("\n") + "\n")
   })
 
   test("unknown tool_use_id → 404", async () => {
@@ -572,6 +587,54 @@ describe("GET /loops/{id}/tools/{toolUseId}", () => {
       headers: cookieHeader(SESSION_B),
     })
     expect(r.status).toBe(403)
+  })
+
+  test("returns tool detail with input and output", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/tools/toolu_test_abc123`, {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(200)
+    const body = await r.json()
+    expect(body.tool_use_id).toBe("toolu_test_abc123")
+    expect(body.tool).toBe("Bash")
+    expect(body.input).toEqual({ command: "ls -la" })
+    expect(body.output).toContain("file.txt")
+    expect(body.ok).toBe(true)
+    expect(body.truncated).toBe(false)
+  })
+
+  test("large input/output is truncated", async () => {
+    // Create another loop with oversized tool data
+    const cr = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ title: "tool-truncate-test" }),
+    })
+    const bigLoopId = (await cr.json()).id
+    const rawBigId = bigLoopId.replace(/^loop_/, "")
+    const bigLoopPath = join(HOME, "loops", rawBigId)
+    await mkdir(bigLoopPath, { recursive: true })
+    // 70 KB string (exceeds 64 KB limit)
+    const bigStr = "x".repeat(70 * 1024)
+    const history = [
+      { type: "assistant", message: { role: "assistant", content: [
+        { type: "tool_use", id: "toolu_big_001", name: "Read", input: { path: bigStr } },
+      ] } },
+      { type: "human", message: { role: "user", content: [
+        { type: "tool_result", tool_use_id: "toolu_big_001", content: bigStr, is_error: false },
+      ] } },
+    ]
+    await writeFile(join(bigLoopPath, "messages.jsonl"), history.map(h => JSON.stringify(h)).join("\n") + "\n")
+
+    const r = await app.request(`/api/v1/loops/${bigLoopId}/tools/toolu_big_001`, {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(200)
+    const body = await r.json()
+    expect(body.truncated).toBe(true)
+    // Output should be truncated to ~64KB + "…"
+    const outputStr = typeof body.output === "string" ? body.output : JSON.stringify(body.output)
+    expect(outputStr.length).toBeLessThan(70 * 1024)
   })
 })
 
@@ -784,6 +847,180 @@ describe("workdir symlink parent escape", () => {
       method: "PUT",
       headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
       body: JSON.stringify({ content: "nope" }),
+    })
+    expect(r.status).toBe(403)
+  })
+})
+
+describe("workdir DELETE and folder", () => {
+  let loopId: string
+  let workdirRoot: string
+
+  beforeAll(async () => {
+    const r = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ title: "workdir-delete-test" }),
+    })
+    loopId = (await r.json()).id
+    const rawId = loopId.replace(/^loop_/, "")
+    workdirRoot = join(HOME, "loops", rawId, "workdir")
+    await mkdir(workdirRoot, { recursive: true })
+  })
+
+  test("DELETE /workdir/{path} removes a file", async () => {
+    // Create file first
+    await app.request(`/api/v1/loops/${loopId}/workdir/to-delete.txt`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "bye" }),
+    })
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/to-delete.txt`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(200)
+    expect((await r.json()).ok).toBe(true)
+    // Verify gone
+    const g = await app.request(`/api/v1/loops/${loopId}/workdir/to-delete.txt`, {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(g.status).toBe(404)
+  })
+
+  test("DELETE non-existent file → 404", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/no-such-file.txt`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(404)
+  })
+
+  test("DELETE path traversal → 403", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/..%2F..%2Fetc%2Fpasswd`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(403)
+  })
+
+  test("DELETE non-empty directory → 400", async () => {
+    await app.request(`/api/v1/loops/${loopId}/workdir/nonempty/child.txt`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "x" }),
+    })
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/nonempty`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(400)
+    expect((await r.json()).error.code).toBe("directory_not_empty")
+  })
+
+  test("DELETE on archived loop → 400", async () => {
+    // Archive the loop
+    await app.request(`/api/v1/loops/${loopId}`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/nonempty/child.txt`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(400)
+    expect((await r.json()).error.code).toBe("loop_archived")
+    // Restore for next tests
+    await app.request(`/api/v1/loops/${loopId}/restore`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_A),
+    })
+  })
+
+  test("DELETE by non-owner → 403", async () => {
+    await app.request(`/api/v1/loops/${loopId}/workdir/owned.txt`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "mine" }),
+    })
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/owned.txt`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_B),
+    })
+    expect(r.status).toBe(403)
+  })
+
+  test("DELETE symlink → 403", async () => {
+    const escDir = join(HOME, "wd-escape-del")
+    await mkdir(escDir, { recursive: true })
+    await writeFile(join(escDir, "f.txt"), "x")
+    await symlink(join(escDir, "f.txt"), join(workdirRoot, "evil-sym")).catch(() => {})
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/evil-sym`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(403)
+    // safeScopedPath may catch symlink as "path_escape" before our explicit "symlink_blocked" check
+    const code = (await r.json()).error.code
+    expect(["symlink_blocked", "path_escape"]).toContain(code)
+  })
+
+  test("POST /workdir/folder creates a directory", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/folder`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ path: "new-dir/sub" }),
+    })
+    expect(r.status).toBe(201)
+    expect((await r.json()).ok).toBe(true)
+  })
+
+  test("POST /workdir/folder path traversal → 403", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/folder`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ path: "../../etc" }),
+    })
+    expect(r.status).toBe(403)
+  })
+
+  test("POST /workdir/folder on archived loop → 400", async () => {
+    await app.request(`/api/v1/loops/${loopId}`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/folder`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ path: "blocked-dir" }),
+    })
+    expect(r.status).toBe(400)
+    expect((await r.json()).error.code).toBe("loop_archived")
+    // Restore for remaining tests
+    await app.request(`/api/v1/loops/${loopId}/restore`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_A),
+    })
+  })
+
+  test("POST /workdir/folder by non-owner → 403", async () => {
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/folder`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_B) },
+      body: JSON.stringify({ path: "intruder-dir" }),
+    })
+    expect(r.status).toBe(403)
+  })
+
+  test("POST /workdir/folder symlink escape → 403", async () => {
+    // Create a symlink inside workdir pointing outside
+    const escDir = join(HOME, "wd-folder-escape")
+    await mkdir(escDir, { recursive: true })
+    await symlink(escDir, join(workdirRoot, "link-out")).catch(() => {})
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/folder`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ path: "link-out/sub" }),
     })
     expect(r.status).toBe(403)
   })

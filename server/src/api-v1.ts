@@ -449,6 +449,21 @@ function isProtectedPersonalContextRoot(rawPath: string): boolean {
     p === ".loopat/.claude/agents"
 }
 
+// ── personal-full: blocklist (vs allowlist for personal context) ──────────
+//
+// personal-full exposes the entire personal directory except security-critical
+// paths. The blocklist MUST be checked after normalizeApiPath() to prevent
+// bypasses like foo/../.git/config.
+
+function isBlockedPersonalFullPath(rawPath: string): boolean {
+  const p = normalizeApiPath(rawPath)
+  if (!p) return false  // root itself is allowed for listing
+  if (p === ".git" || p.startsWith(".git/")) return true
+  if (p === ".loopat/vault" || p.startsWith(".loopat/vault/")) return true
+  if (p === ".loopat/vaults" || p.startsWith(".loopat/vaults/")) return true
+  return false
+}
+
 function actorSuffix(c: Context): string {
   const id = c.req.header("x-loopat-actor-id")?.trim()
   const name = c.req.header("x-loopat-actor-name")?.trim()
@@ -1549,6 +1564,286 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
     const s = await stat(target).catch(() => null)
     return c.json({ ok: true, path: relative(root, target), size: s?.size ?? content.length })
+  })
+
+  // ── Workdir: delete file ──────────────────────────────────────────────
+
+  v1.delete("/loops/:id/workdir/*", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
+
+    const rawPath = rawWildcardPath(c, `/api/v1/loops/${c.req.param("id")}/workdir/`)
+    if (!rawPath) return apiError(c, 400, "invalid_request_error", "missing_path", "file path required")
+
+    const root = loopWorkdir(id)
+    const target = await safeScopedPath(root, rawPath)
+    if (!target) return apiError(c, 403, "permission_error", "path_escape", "path outside workdir or symlink escape")
+
+    const ls = await lstat(target).catch(() => null)
+    if (!ls) return apiError(c, 404, "not_found_error", "file_not_found", "file not found")
+    if (ls.isSymbolicLink()) return apiError(c, 403, "permission_error", "symlink_blocked", "symlinks cannot be deleted via API")
+
+    if (ls.isDirectory()) {
+      const entries = await readdir(target).catch(() => [])
+      if (entries.length > 0) return apiError(c, 400, "invalid_request_error", "directory_not_empty", "directory is not empty")
+    }
+    await rm(target, { recursive: false, force: false })
+    return c.json({ ok: true, path: relative(root, target) })
+  })
+
+  // ── Workdir: create folder ────────────────────────────────────────────
+
+  v1.post("/loops/:id/workdir/folder", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
+
+    const body = await c.req.json().catch(() => ({}))
+    const rawPath = normalizeApiPath(typeof body.path === "string" ? body.path : "")
+    if (!rawPath) return apiError(c, 400, "invalid_request_error", "missing_path", "folder path required")
+
+    const root = loopWorkdir(id)
+    const target = await safeScopedPath(root, rawPath)
+    if (!target) return apiError(c, 403, "permission_error", "path_escape", "path outside workdir or symlink escape")
+
+    await mkdir(target, { recursive: true })
+    return c.json({ ok: true, path: relative(root, target) }, 201)
+  })
+
+  // ── Personal-full: list files ─────────────────────────────────────────
+  //
+  // Unlike /context/personal (allowlist), personal-full exposes all personal
+  // files except .git/**, .loopat/vault/**, .loopat/vaults/**.
+
+  v1.get("/context/personal-full/files", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const root = personalDir(userId)
+    const rawPath = normalizeApiPath(c.req.query("path") ?? "")
+    if (rawPath && isBlockedPersonalFullPath(rawPath)) {
+      return apiError(c, 403, "permission_error", "path_blocked", "path is blocked")
+    }
+    const target = rawPath ? await safeScopedPath(root, rawPath) : root
+    if (!target) return apiError(c, 403, "permission_error", "path_escape", "path outside personal directory or symlink escape")
+
+    type FileEntry = { path: string; name: string; type: "file" | "directory"; size: number; mtime: string }
+    const files: FileEntry[] = []
+    let count = 0
+
+    const dirLs = await lstat(target).catch(() => null)
+    if (!dirLs) return c.json({ files: [], truncated: false })
+    if (dirLs.isSymbolicLink()) return apiError(c, 403, "permission_error", "symlink_blocked", "symlinks cannot be listed via API")
+    if (!dirLs.isDirectory()) return apiError(c, 400, "invalid_request_error", "not_a_directory", "path is not a directory")
+
+    async function walk(dir: string, depth: number): Promise<void> {
+      if (depth > PERSONAL_CONTEXT_MAX_DEPTH || count >= PERSONAL_CONTEXT_MAX_ENTRIES) return
+      let entries
+      try { entries = await readdir(dir, { withFileTypes: true }) } catch { return }
+      for (const entry of entries) {
+        if (count >= PERSONAL_CONTEXT_MAX_ENTRIES) break
+        if (entry.name === ".DS_Store" || entry.name === "node_modules") continue
+        const fullPath = join(dir, entry.name)
+        const relPath = relative(root, fullPath)
+        // Skip blocked paths — entire subtree
+        if (isBlockedPersonalFullPath(relPath)) continue
+        const ls = await lstat(fullPath).catch(() => null)
+        if (!ls || ls.isSymbolicLink()) continue
+        const type = ls.isDirectory() ? "directory" : "file"
+        files.push({
+          path: relPath,
+          name: entry.name,
+          type,
+          size: ls.size,
+          mtime: ls.mtime.toISOString(),
+        })
+        count++
+        if (type === "directory") await walk(fullPath, depth + 1)
+      }
+    }
+
+    await walk(target, 0)
+    return c.json({ files, truncated: count >= PERSONAL_CONTEXT_MAX_ENTRIES })
+  })
+
+  // ── Personal-full: read file ──────────────────────────────────────────
+
+  v1.get("/context/personal-full/files/*", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const rawPath = normalizeApiPath(rawWildcardPath(c, "/api/v1/context/personal-full/files/"))
+    if (!rawPath) return apiError(c, 400, "invalid_request_error", "path_required", "file path required")
+    if (isBlockedPersonalFullPath(rawPath)) {
+      return apiError(c, 403, "permission_error", "path_blocked", "path is blocked")
+    }
+    const root = personalDir(userId)
+    const target = await safeScopedPath(root, rawPath)
+    if (!target) return apiError(c, 403, "permission_error", "path_escape", "path outside personal directory or symlink escape")
+    const ls = await lstat(target).catch(() => null)
+    if (!ls) return apiError(c, 404, "not_found_error", "file_not_found", "file not found")
+    if (ls.isSymbolicLink()) return apiError(c, 403, "permission_error", "symlink_blocked", "symlinks cannot be read via API")
+    if (!ls.isFile()) return apiError(c, 400, "invalid_request_error", "not_a_file", "path is not a file")
+    if (ls.size > PERSONAL_CONTEXT_READ_MAX_BYTES) {
+      return c.json({
+        error: { type: "payload_error", code: "file_too_large", message: `file exceeds ${PERSONAL_CONTEXT_READ_MAX_BYTES} bytes` },
+        size: ls.size,
+      }, 413)
+    }
+    const buf = await readFile(target)
+    const isText = !buf.some((b, i) => i < 8192 && b === 0)
+    if (isText) {
+      return c.json({ path: rawPath, content: buf.toString("utf8"), encoding: "utf8", size: ls.size, truncated: false })
+    }
+    return c.json({ path: rawPath, content: buf.toString("base64"), encoding: "base64", size: ls.size, truncated: false })
+  })
+
+  // ── Personal-full: write file ─────────────────────────────────────────
+
+  v1.put("/context/personal-full/files/*", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const rawPath = normalizeApiPath(rawWildcardPath(c, "/api/v1/context/personal-full/files/"))
+    if (!rawPath) return apiError(c, 400, "invalid_request_error", "path_required", "file path required")
+    if (isBlockedPersonalFullPath(rawPath)) {
+      return apiError(c, 403, "permission_error", "path_blocked", "path is blocked")
+    }
+    const body = await c.req.json().catch(() => ({}))
+    const content = typeof body.content === "string" ? body.content : undefined
+    if (content === undefined) return apiError(c, 400, "invalid_request_error", "missing_content", "JSON body must have 'content' string")
+    if (Buffer.byteLength(content, "utf8") > PERSONAL_CONTEXT_WRITE_MAX_BYTES) {
+      return apiError(c, 413, "payload_error", "content_too_large", `content exceeds ${PERSONAL_CONTEXT_WRITE_MAX_BYTES} bytes`)
+    }
+    return withPersonalRepoLock(userId, async () => {
+      const root = personalDir(userId)
+      const target = await safeScopedPath(root, rawPath)
+      if (!target) return apiError(c, 403, "permission_error", "path_escape", "path outside personal directory or symlink escape")
+      const ls = existsSync(target) ? await lstat(target).catch(() => null) : null
+      if (ls?.isSymbolicLink()) return apiError(c, 403, "permission_error", "symlink_blocked", "cannot write to symlink")
+      if (ls?.isDirectory()) return apiError(c, 400, "invalid_request_error", "not_a_file", "path is a directory")
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, content, "utf8")
+      const message = typeof body.message === "string" && body.message.trim()
+        ? body.message.trim()
+        : `loopat: update personal ${rawPath}${actorSuffix(c)}`
+      const commit = await commitPersonalContextPath(userId, rawPath, message)
+      const s = await stat(target).catch(() => null)
+      return c.json({ ok: true, path: rawPath, size: s?.size ?? Buffer.byteLength(content, "utf8"), ...commit })
+    })
+  })
+
+  // ── Personal-full: delete file ────────────────────────────────────────
+
+  v1.delete("/context/personal-full/files/*", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const rawPath = normalizeApiPath(rawWildcardPath(c, "/api/v1/context/personal-full/files/"))
+    if (!rawPath) return apiError(c, 400, "invalid_request_error", "path_required", "file path required")
+    if (isBlockedPersonalFullPath(rawPath)) {
+      return apiError(c, 403, "permission_error", "path_blocked", "path is blocked")
+    }
+    return withPersonalRepoLock(userId, async () => {
+      const root = personalDir(userId)
+      const target = await safeScopedPath(root, rawPath)
+      if (!target) return apiError(c, 403, "permission_error", "path_escape", "path outside personal directory or symlink escape")
+      const ls = await lstat(target).catch(() => null)
+      if (!ls) return apiError(c, 404, "not_found_error", "file_not_found", "file not found")
+      if (ls.isSymbolicLink()) return apiError(c, 403, "permission_error", "symlink_blocked", "symlinks cannot be deleted via API")
+      if (ls.isDirectory()) {
+        const entries = await readdir(target).catch(() => [])
+        if (entries.length > 0) return apiError(c, 400, "invalid_request_error", "directory_not_empty", "directory is not empty")
+      }
+      await rm(target, { recursive: false, force: false })
+      const message = `loopat: delete personal ${rawPath}${actorSuffix(c)}`
+      const commit = await commitPersonalContextPath(userId, rawPath, message)
+      return c.json({ ok: true, path: rawPath, ...commit })
+    })
+  })
+
+  // ── Personal-full: upload file ────────────────────────────────────────
+
+  v1.post("/context/personal-full/files/upload", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const formData = await c.req.formData()
+    const file = formData.get("file")
+    if (!(file instanceof File)) return apiError(c, 400, "invalid_request_error", "file_required", "multipart field 'file' required")
+    const rawDir = normalizeApiPath(((formData.get("path") as string) ?? "") || "")
+    const safeName = file.name.replace(/[/\\]/g, "_").replace(/^\.+/, "_")
+    const rawPath = normalizeApiPath(rawDir ? `${rawDir}/${safeName}` : safeName)
+    if (isBlockedPersonalFullPath(rawPath)) {
+      return apiError(c, 403, "permission_error", "path_blocked", "path is blocked")
+    }
+    if (rawDir && isBlockedPersonalFullPath(rawDir)) {
+      return apiError(c, 403, "permission_error", "path_blocked", "target directory is blocked")
+    }
+    const buf = await file.arrayBuffer()
+    if (buf.byteLength > PERSONAL_CONTEXT_WRITE_MAX_BYTES) {
+      return apiError(c, 413, "payload_error", "file_too_large", `file exceeds ${PERSONAL_CONTEXT_WRITE_MAX_BYTES} bytes`)
+    }
+    return withPersonalRepoLock(userId, async () => {
+      const root = personalDir(userId)
+      const target = await safeScopedPath(root, rawPath)
+      if (!target) return apiError(c, 403, "permission_error", "path_escape", "path outside personal directory or symlink escape")
+      await mkdir(dirname(target), { recursive: true })
+      await writeFile(target, new Uint8Array(buf))
+      const message = `loopat: upload personal ${rawPath}${actorSuffix(c)}`
+      const commit = await commitPersonalContextPath(userId, rawPath, message)
+      return c.json({ ok: true, path: rawPath, size: buf.byteLength, ...commit }, 201)
+    })
+  })
+
+  // ── Personal-full: create folder ──────────────────────────────────────
+
+  v1.post("/context/personal-full/folders", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const body = await c.req.json().catch(() => ({}))
+    const rawPath = normalizeApiPath(typeof body.path === "string" ? body.path : "")
+    if (!rawPath) return apiError(c, 400, "invalid_request_error", "path_required", "folder path required")
+    if (isBlockedPersonalFullPath(rawPath)) {
+      return apiError(c, 403, "permission_error", "path_blocked", "path is blocked")
+    }
+    return withPersonalRepoLock(userId, async () => {
+      const root = personalDir(userId)
+      const target = await safeScopedPath(root, rawPath)
+      if (!target) return apiError(c, 403, "permission_error", "path_escape", "path outside personal directory or symlink escape")
+      await mkdir(target, { recursive: true })
+      return c.json({ ok: true, path: rawPath }, 201)
+    })
+  })
+
+  // ── Personal-full: sync (shares logic with personal context) ──────────
+
+  v1.get("/context/personal-full/sync/status", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    return c.json(await personalContextStatus(userId))
+  })
+
+  v1.post("/context/personal-full/sync/pull", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const body = await c.req.json().catch(() => ({}))
+    const r = await pullPersonalFromRemote(userId, { force: !!body.force })
+    if (!r.ok) {
+      const status: Record<string, unknown> = { ok: false, message: sanitizeGitText(r.error) }
+      if (r.conflict) { status.conflict = true; status.files = r.files }
+      if (r.needsStash) status.needsStash = true
+      return c.json(status, (r.conflict || r.needsStash) ? 409 : 400)
+    }
+    return c.json({ ok: true, message: r.message })
+  })
+
+  v1.post("/context/personal-full/sync/push", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const r = await pushPersonalToRemote(userId)
+    if (!r.ok) {
+      const status: Record<string, unknown> = { ok: false, message: sanitizeGitText(r.error) }
+      if (r.conflict) { status.conflict = true; status.files = r.files }
+      if (r.needsPull) status.needsPull = true
+      return c.json(status, (r.conflict || r.needsPull) ? 409 : 400)
+    }
+    return c.json({ ok: true, message: r.message })
   })
 
   return v1
