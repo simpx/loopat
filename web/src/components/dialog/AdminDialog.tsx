@@ -593,6 +593,13 @@ export function WorkspacePanel() {
                 <Labeled label={p.hasKey && !p.keyDirty ? i18nT("auto.components.dialog.AdminDialog.api_key_set_type_to_overwrite") : i18nT("auto.components.dialog.AdminDialog.api_key")} className="sm:col-span-2">
                   <input
                     type="password"
+                    // new-password stops the browser password manager from
+                    // autofilling the *login* password into this field — which
+                    // would silently fire onChange, set keyDirty, and overwrite
+                    // the provider apiKey in config.json with the user's
+                    // password → every loop then 403s "invalid api-key".
+                    autoComplete="new-password"
+                    name={`apiKey-${name}`}
                     value={p.apiKey}
                     onChange={(e) => updateProv(name, { apiKey: e.target.value, keyDirty: true })}
                     placeholder={p.hasKey && !p.keyDirty ? i18nT("auto.components.dialog.AdminDialog.stored") : i18nT("auto.components.dialog.AdminDialog.api_key_2")}
