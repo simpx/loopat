@@ -791,6 +791,148 @@ export const v1OpenApiSpec = {
           "413": { description: "Content too large (>10 MB)", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
         },
       },
+      delete: {
+        summary: "Delete a workdir file or empty directory",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+          { name: "path", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Deleted", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, path: { type: "string" } } } } } },
+          "400": { description: "Loop archived or directory not empty", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "403": { description: "Not loop owner, path escape, or symlink", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Loop or file not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/loops/{id}/workdir/folder": {
+      post: {
+        summary: "Create a folder in workdir",
+        parameters: [
+          { name: "id", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { type: "object", required: ["path"], properties: { path: { type: "string" } } } } },
+        },
+        responses: {
+          "201": { description: "Folder created", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, path: { type: "string" } } } } } },
+          "400": { description: "Loop archived or missing path", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "403": { description: "Not loop owner or path escape", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Loop not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/context/personal-full/files": {
+      get: {
+        summary: "List personal files (full access, blocklist only)",
+        description: "Lists all personal files except .git/**, .loopat/vault/**, .loopat/vaults/**. Blocked paths and their subtrees are invisible.",
+        parameters: [
+          { name: "path", in: "query", schema: { type: "string" }, description: "Subdirectory to list. Omit for root." },
+        ],
+        responses: {
+          "200": { description: "File list", content: { "application/json": { schema: { type: "object", properties: { files: { type: "array", items: { $ref: "#/components/schemas/FileEntry" } }, truncated: { type: "boolean" } } } } } },
+          "403": { description: "Path blocked or escape", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/context/personal-full/files/{path}": {
+      get: {
+        summary: "Read a personal file (full access)",
+        description: "Reads any personal file except those under .git, .loopat/vault, .loopat/vaults. Returns UTF-8 text or base64 for binary.",
+        parameters: [
+          { name: "path", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "File content", content: { "application/json": { schema: { type: "object", properties: { path: { type: "string" }, content: { type: "string" }, encoding: { type: "string", enum: ["utf8", "base64"] }, size: { type: "integer" }, truncated: { type: "boolean" } } } } } },
+          "403": { description: "Path blocked, escape, or symlink", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "File not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "413": { description: "File too large", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+      put: {
+        summary: "Write a personal file (full access)",
+        description: "Creates or overwrites any personal file except those under blocked paths. Commits if personal dir is a git repo.",
+        parameters: [
+          { name: "path", in: "path", required: true, schema: { type: "string" } },
+        ],
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { type: "object", required: ["content"], properties: { content: { type: "string", maxLength: 10485760 }, message: { type: "string" } } } } },
+        },
+        responses: {
+          "200": { description: "File written", content: { "application/json": { schema: { $ref: "#/components/schemas/PersonalContextWriteResult" } } } },
+          "403": { description: "Path blocked, escape, or symlink", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "413": { description: "Content too large", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+      delete: {
+        summary: "Delete a personal file (full access)",
+        description: "Deletes a personal file or empty directory. Blocked paths are refused.",
+        parameters: [
+          { name: "path", in: "path", required: true, schema: { type: "string" } },
+        ],
+        responses: {
+          "200": { description: "Deleted", content: { "application/json": { schema: { $ref: "#/components/schemas/PersonalContextWriteResult" } } } },
+          "400": { description: "Directory not empty", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "403": { description: "Path blocked, escape, or symlink", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "File not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/context/personal-full/files/upload": {
+      post: {
+        summary: "Upload a personal file (full access)",
+        description: "Multipart upload into any non-blocked personal directory.",
+        requestBody: {
+          required: true,
+          content: { "multipart/form-data": { schema: { type: "object", required: ["file"], properties: { file: { type: "string", format: "binary" }, path: { type: "string", description: "Target directory" } } } } },
+        },
+        responses: {
+          "201": { description: "Uploaded", content: { "application/json": { schema: { $ref: "#/components/schemas/PersonalContextWriteResult" } } } },
+          "403": { description: "Path blocked or escape", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "413": { description: "File too large", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/context/personal-full/folders": {
+      post: {
+        summary: "Create a personal folder (full access)",
+        requestBody: {
+          required: true,
+          content: { "application/json": { schema: { type: "object", required: ["path"], properties: { path: { type: "string" } } } } },
+        },
+        responses: {
+          "201": { description: "Folder created" },
+          "403": { description: "Path blocked or escape", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
+    "/context/personal-full/sync/status": {
+      get: {
+        summary: "Personal sync status (full access)",
+        description: "Same as /context/personal/sync/status — reports git state for the caller's personal repo.",
+        responses: { "200": { description: "Sync state", content: { "application/json": { schema: { type: "object" } } } } },
+      },
+    },
+    "/context/personal-full/sync/pull": {
+      post: {
+        summary: "Pull personal from remote (full access)",
+        requestBody: { content: { "application/json": { schema: { type: "object", properties: { force: { type: "boolean" } } } } } },
+        responses: {
+          "200": { description: "Pulled", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, message: { type: "string" } } } } } },
+          "409": { description: "Conflict or needs stash" },
+        },
+      },
+    },
+    "/context/personal-full/sync/push": {
+      post: {
+        summary: "Push personal to remote (full access)",
+        responses: {
+          "200": { description: "Pushed", content: { "application/json": { schema: { type: "object", properties: { ok: { type: "boolean" }, message: { type: "string" } } } } } },
+          "409": { description: "Conflict or needs pull" },
+        },
+      },
     },
   },
 } as const
