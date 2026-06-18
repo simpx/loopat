@@ -1908,11 +1908,11 @@ export async function deleteA2AToken(tokenId: string): Promise<boolean> {
   return r.ok
 }
 
-// ── DingTalk binding (proxy to chimp3-agent) ──────────────────────────────
-// The browser never holds chimp3 AK/SK; these hit Loopat's own proxy which
-// signs + injects X-Loopat-User-Id. chimp3 stores the binding; loopatToken is
+// ── DingTalk binding (via configured agent gateway) ──────────────────────────────
+// The browser never holds upstream AK/SK; these hit Loopat's own gateway proxy which
+// signs + injects X-Loopat-User-Id. The binding gateway stores the binding; loopatToken is
 // auto-generated server-side, so it's not in any of these shapes.
-export type Chimp3Binding = {
+export type DingTalkBinding = {
   id: number
   name: string
   platform: string
@@ -1930,7 +1930,7 @@ export type Chimp3Binding = {
   updatedAt: string | null
 }
 
-export type Chimp3BindingInput = {
+export type DingTalkBindingInput = {
   name: string
   dingtalkClientId: string
   dingtalkClientSecret: string
@@ -1940,7 +1940,7 @@ export type Chimp3BindingInput = {
   loopatVault?: string
 }
 
-export type Chimp3BindingPatch = Partial<{
+export type DingTalkBindingPatch = Partial<{
   name: string
   description: string
   dingtalkClientId: string
@@ -1949,44 +1949,44 @@ export type Chimp3BindingPatch = Partial<{
   loopatVault: string
 }>
 
-export type Chimp3CreateResult = {
-  binding?: Chimp3Binding
+export type DingTalkBindingCreateResult = {
+  binding?: DingTalkBinding
   tokenOrphaned?: boolean
   orphanedTokenLabel?: string
   error?: string
 }
 
-async function parseChimp3(r: Response): Promise<{ ok: boolean; status: number; data?: any; error?: string }> {
+async function parseBindingGateway(r: Response): Promise<{ ok: boolean; status: number; data?: any; error?: string }> {
   const text = await r.text()
   let data: any = null
   try { data = text ? JSON.parse(text) : null } catch { data = { raw: text.slice(0, 200) } }
-  // chimp3 wraps responses in ChimpResult { success, errorCode }; proxy errors use { error: {...} }.
+  // The binding gateway may wrap responses in { success, errorCode }; proxy errors use { error: {...} }.
   const ok = r.ok && data?.success !== false
   return { ok, status: r.status, data, error: data?.errorMsg || data?.error?.message }
 }
 
-export async function listChimp3Bindings(): Promise<Chimp3Binding[]> {
-  const r = await apiFetch(`/api/chimp3-bindings`)
-  const p = await parseChimp3(r)
+export async function listDingTalkBindings(): Promise<DingTalkBinding[]> {
+  const r = await apiFetch(`/api/dingtalk-bindings`)
+  const p = await parseBindingGateway(r)
   if (!p.ok || !p.data) return []
   const content = p.data.content ?? p.data
   return Array.isArray(content) ? content : []
 }
 
-export async function getChimp3Binding(id: number): Promise<Chimp3Binding | null> {
-  const r = await apiFetch(`/api/chimp3-bindings/${id}`)
-  const p = await parseChimp3(r)
+export async function getDingTalkBinding(id: number): Promise<DingTalkBinding | null> {
+  const r = await apiFetch(`/api/dingtalk-bindings/${id}`)
+  const p = await parseBindingGateway(r)
   if (!p.ok) return null
   return (p.data.content ?? p.data) ?? null
 }
 
-export async function createChimp3Binding(input: Chimp3BindingInput): Promise<Chimp3CreateResult> {
-  const r = await apiFetch(`/api/chimp3-bindings`, {
+export async function createDingTalkBinding(input: DingTalkBindingInput): Promise<DingTalkBindingCreateResult> {
+  const r = await apiFetch(`/api/dingtalk-bindings`, {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(input),
   })
-  const p = await parseChimp3(r)
+  const p = await parseBindingGateway(r)
   return {
     binding: p.ok ? (p.data.content ?? p.data) : undefined,
     tokenOrphaned: p.data?.tokenOrphaned === true,
@@ -1995,8 +1995,8 @@ export async function createChimp3Binding(input: Chimp3BindingInput): Promise<Ch
   }
 }
 
-export async function updateChimp3Binding(id: number, patch: Chimp3BindingPatch): Promise<boolean> {
-  const r = await apiFetch(`/api/chimp3-bindings/${id}`, {
+export async function updateDingTalkBinding(id: number, patch: DingTalkBindingPatch): Promise<boolean> {
+  const r = await apiFetch(`/api/dingtalk-bindings/${id}`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(patch),
@@ -2004,24 +2004,24 @@ export async function updateChimp3Binding(id: number, patch: Chimp3BindingPatch)
   return r.ok
 }
 
-export async function deleteChimp3Binding(id: number, hard = false): Promise<{ ok: boolean; tokenRevoked?: boolean; revokeStatus?: "revoked" | "no_mapping" | "revoke_failed"; revokedTokenId?: string | null }> {
-  const r = await apiFetch(`/api/chimp3-bindings/${id}?hard=${hard}`, { method: "DELETE" })
+export async function deleteDingTalkBinding(id: number, hard = false): Promise<{ ok: boolean; tokenRevoked?: boolean; revokeStatus?: "revoked" | "no_mapping" | "revoke_failed"; revokedTokenId?: string | null }> {
+  const r = await apiFetch(`/api/dingtalk-bindings/${id}?hard=${hard}`, { method: "DELETE" })
   const text = await r.text()
   let data: any = null
   try { data = text ? JSON.parse(text) : null } catch { /* non-json */ }
   return { ok: r.ok, tokenRevoked: data?.tokenRevoked, revokeStatus: data?.revokeStatus, revokedTokenId: data?.revokedTokenId }
 }
 
-export async function testChimp3Binding(id: number): Promise<{ loopatOk: boolean; loopatDetail: string; dingtalkOk: boolean | null; dingtalkDetail: string | null } | null> {
-  const r = await apiFetch(`/api/chimp3-bindings/${id}/test`, { method: "POST" })
-  const p = await parseChimp3(r)
+export async function testDingTalkBinding(id: number): Promise<{ loopatOk: boolean; loopatDetail: string; dingtalkOk: boolean | null; dingtalkDetail: string | null } | null> {
+  const r = await apiFetch(`/api/dingtalk-bindings/${id}/test`, { method: "POST" })
+  const p = await parseBindingGateway(r)
   if (!p.ok) return null
   const c = p.data.content ?? p.data
   return c
 }
 
-export async function setChimp3BindingEnabled(id: number, enabled: boolean): Promise<boolean> {
-  const r = await apiFetch(`/api/chimp3-bindings/${id}/${enabled ? "enable" : "disable"}`, { method: "POST" })
+export async function setDingTalkBindingEnabled(id: number, enabled: boolean): Promise<boolean> {
+  const r = await apiFetch(`/api/dingtalk-bindings/${id}/${enabled ? "enable" : "disable"}`, { method: "POST" })
   return r.ok
 }
 

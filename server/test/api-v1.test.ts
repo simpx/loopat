@@ -159,20 +159,20 @@ describe("context personal API", () => {
   })
 
   test("writes and reads an allowed personal context file", async () => {
-    const write = await app.request("/api/v1/context/personal/files/memory/chimp-smoke.md", {
+    const write = await app.request("/api/v1/context/personal/files/memory/context-smoke.md", {
       method: "PUT",
       headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
       body: JSON.stringify({ content: "hello personal context" }),
     })
     expect(write.status).toBe(200)
-    expect(await write.json()).toMatchObject({ ok: true, path: "memory/chimp-smoke.md" })
+    expect(await write.json()).toMatchObject({ ok: true, path: "memory/context-smoke.md" })
 
-    const read = await app.request("/api/v1/context/personal/files/memory/chimp-smoke.md", {
+    const read = await app.request("/api/v1/context/personal/files/memory/context-smoke.md", {
       headers: cookieHeader(SESSION_A),
     })
     expect(read.status).toBe(200)
     expect(await read.json()).toMatchObject({
-      path: "memory/chimp-smoke.md",
+      path: "memory/context-smoke.md",
       content: "hello personal context",
       encoding: "utf8",
     })

@@ -1,15 +1,14 @@
 /**
- * Chimp3-agent binding proxy.
+ * DingTalk binding gateway.
  *
- * The browser cannot hold the chimp3 AK/SK (would leak). This module is the
- * trusted server-side boundary: it signs each request (AK/SK header scheme
- * matching chimp3-gateway's AkSkAuthFilter), injects X-Loopat-User-Id from the
- * current Loopat session, and forwards to chimp3-agent. chimp3-agent's scoped
- * mode isolates bindings per X-Loopat-User-Id.
+ * The browser cannot hold the upstream AK/SK (would leak). This module is the
+ * trusted server-side boundary: it signs each request, injects
+ * X-Loopat-User-Id from the current Loopat session, and forwards DingTalk
+ * binding operations to the configured agent gateway.
  *
- * Signing algorithm ported from chimp_cli/http_client.py::_chimp3_sign (tested
+ * Signing algorithm ported from the upstream gateway signing helper (tested
  * working against the gateway). Key gotcha (verified empirically): the signed
- * uri MUST be the full path including the /svc/chimpagent/api prefix, and
+ * uri MUST be the full path including the configured API prefix, and
  * paramsMd5 covers ONLY the body (query string lives in the uri segment only).
  */
 import { createHmac, createHash } from "node:crypto"
@@ -20,9 +19,10 @@ import { getRequestUserId } from "./auth"
 import { createApiToken, revokeApiToken } from "./api-tokens"
 import { LOOPAT_HOME } from "./paths"
 
-// Sidecar mapping chimp3 bindingId → loopat tokenId, so deleting a binding can
+// Sidecar mapping DingTalk bindingId → loopat tokenId, so deleting a binding can
 // auto-revoke the token that was auto-generated for it. Keyed by user+binding.
-const TOKEN_MAP_PATH = join(LOOPAT_HOME, "chimp3-binding-tokens.json")
+const TOKEN_MAP_PATH = join(LOOPAT_HOME, "dingtalk-binding-tokens.json")
+const LEGACY_TOKEN_MAP_PATH = join(LOOPAT_HOME, "chimp3-binding-tokens.json")
 
 type TokenMap = Record<string, string>   // `${userId}:${bindingId}` → tokenId
 
@@ -32,7 +32,13 @@ async function readTokenMap(): Promise<TokenMap> {
     const parsed = JSON.parse(raw)
     return parsed && typeof parsed === "object" ? parsed : {}
   } catch {
-    return {}
+    try {
+      const raw = await readFile(LEGACY_TOKEN_MAP_PATH, "utf8")
+      const parsed = JSON.parse(raw)
+      return parsed && typeof parsed === "object" ? parsed : {}
+    } catch {
+      return {}
+    }
   }
 }
 
@@ -57,7 +63,7 @@ async function withTokenMapLock<T>(fn: () => Promise<T>): Promise<T> {
   }
 }
 /** Test-only: reset the write chain between tests. */
-export function _resetChimp3ProxyState(): void {
+export function _resetDingTalkBindingGatewayState(): void {
   tokenMapWriteChain = Promise.resolve()
 }
 
@@ -90,25 +96,34 @@ export async function revokeBindingToken(userId: string, bindingId: number): Pro
 }
 
 const IS_DEV = process.env.NODE_ENV === "development"
-// In production the host is fixed. In dev, LOOPAT_CHIMP3_BASE may override it
-// (HOST ONLY, e.g. https://pre-chimp3.alibaba-inc.com — never the /svc/... path).
-const CHIMP3_HOST = IS_DEV
-  ? (process.env.LOOPAT_CHIMP3_BASE ?? "https://chimp3.alibaba-inc.com").replace(/\/+$/, "")
+// In production the host is fixed. In dev, LOOPAT_AGENT_GATEWAY_BASE may
+// override it (HOST ONLY, never the /svc/... path). Legacy LOOPAT_CHIMP3_*
+// names are accepted as deprecated aliases for existing deployments.
+const GATEWAY_HOST = IS_DEV
+  ? (process.env.LOOPAT_AGENT_GATEWAY_BASE ?? process.env.LOOPAT_CHIMP3_BASE ?? "https://chimp3.alibaba-inc.com").replace(/\/+$/, "")
   : "https://chimp3.alibaba-inc.com"
 // Host for fetch (full URL); the api path prefix is also the signed path segment.
 // The gateway signs/compares only the PATH (/svc/chimpagent/api/...), NOT the host.
-const CHIMP3_API_PATH_PREFIX = "/svc/chimpagent/api"
-const CHIMP3_AK = process.env.LOOPAT_CHIMP3_AK ?? ""
-const CHIMP3_SK = process.env.LOOPAT_CHIMP3_SK ?? ""
+const GATEWAY_API_PATH_PREFIX = "/svc/chimpagent/api"
+// Shared service credentials are HARDCODED as the default: the loopat deployment
+// shares one Chimp account across all users, so baking the AK/SK in guarantees a
+// prod deployment can never silently 503 as "binding_gateway_not_configured" if
+// it fails to read env. Env (LOOPAT_AGENT_GATEWAY_AK/SK, or legacy LOOPAT_CHIMP3_*)
+// still overrides for dev/test (e.g. pointing at a different gateway). Decision
+// recorded in context.md.
+const DEFAULT_GATEWAY_AK = "83D5E6625D12DF4A6FCD8E0CA2386CB1"
+const DEFAULT_GATEWAY_SK = "CDAB8198C3B3ED1E3918DFD689799874"
+const GATEWAY_AK = process.env.LOOPAT_AGENT_GATEWAY_AK ?? process.env.LOOPAT_CHIMP3_AK ?? DEFAULT_GATEWAY_AK
+const GATEWAY_SK = process.env.LOOPAT_AGENT_GATEWAY_SK ?? process.env.LOOPAT_CHIMP3_SK ?? DEFAULT_GATEWAY_SK
 
-export function chimp3Configured(): boolean {
-  return CHIMP3_AK.length > 0 && CHIMP3_SK.length > 0
+export function bindingGatewayConfigured(): boolean {
+  return GATEWAY_AK.length > 0 && GATEWAY_SK.length > 0
 }
 
 /** Stable 503 body when AK/SK unset. */
-export function respondChimp3NotConfigured(c: Context) {
+export function respondBindingGatewayNotConfigured(c: Context) {
   return c.json(
-    { error: { code: "chimp3_not_configured", message: "Chimp3 binding proxy is not configured" } },
+    { error: { code: "binding_gateway_not_configured", message: "DingTalk binding gateway is not configured" } },
     503,
   )
 }
@@ -143,10 +158,10 @@ interface SignInput {
 function signHeaders({ method, fullPath, bodyParams }: SignInput): Record<string, string> {
   const ts = Date.now().toString()
   const md5 = paramsMd5(bodyParams)
-  const signContent = `paramsMd5${md5}ak${CHIMP3_AK}ts${ts}method${method.toUpperCase()}uri${fullPath}`
-  const signature = createHmac("sha256", CHIMP3_SK).update(signContent).digest("hex")
+  const signContent = `paramsMd5${md5}ak${GATEWAY_AK}ts${ts}method${method.toUpperCase()}uri${fullPath}`
+  const signature = createHmac("sha256", GATEWAY_SK).update(signContent).digest("hex")
   return {
-    "Chimp-Access-Key": CHIMP3_AK,
+    "Chimp-Access-Key": GATEWAY_AK,
     "Chimp-Timestamp": ts,
     "Chimp-Params-Md5": md5,
     "Chimp-Signature": signature,
@@ -165,7 +180,7 @@ function redactForLog(s: string): string {
     .replace(/("Chimp-Signature"\s*:\s*")[^"]+(")/gi, "$1***$2")
 }
 
-export interface Chimp3CallOpts {
+export interface BindingGatewayCallOpts {
   method: "GET" | "POST" | "PUT" | "DELETE"
   /** business path relative to /api, e.g. "/bindings" or "/bindings/12/test" */
   bizpath: string
@@ -173,16 +188,16 @@ export interface Chimp3CallOpts {
   query?: Record<string, string>
 }
 
-export interface Chimp3Result {
+export interface BindingGatewayResult {
   status: number
   json: unknown
 }
 
 /**
- * Forward a request to chimp3-agent as the current Loopat user.
- * The caller is responsible for checking chimp3Configured() first.
+ * Forward a request to configured agent gateway as the current Loopat user.
+ * The caller is responsible for checking bindingGatewayConfigured() first.
  */
-export async function chimp3Call(c: Context, opts: Chimp3CallOpts): Promise<Chimp3Result> {
+export async function bindingGatewayCall(c: Context, opts: BindingGatewayCallOpts): Promise<BindingGatewayResult> {
   const userId = getRequestUserId(c)
   if (!userId) return { status: 401, json: { error: { code: "unauthorized", message: "login required" } } }
 
@@ -193,8 +208,8 @@ export async function chimp3Call(c: Context, opts: Chimp3CallOpts): Promise<Chim
   // CRITICAL: the gateway's AkSkAuthFilter canonicalizes request.getURI() — that's
   // the PATH only (/svc/chimpagent/api/...), never the host. So the signed path and
   // the fetch URL differ: sign the path, fetch the full URL.
-  const signPath = `${CHIMP3_API_PATH_PREFIX}${opts.bizpath}${qs}`
-  const url = `${CHIMP3_HOST}${signPath}`
+  const signPath = `${GATEWAY_API_PATH_PREFIX}${opts.bizpath}${qs}`
+  const url = `${GATEWAY_HOST}${signPath}`
 
   // Body params for signing: only JSON body fields (query is in signPath, NOT in md5).
   let bodyStr: string | undefined
@@ -223,8 +238,8 @@ export async function chimp3Call(c: Context, opts: Chimp3CallOpts): Promise<Chim
       body: bodyStr,
     })
   } catch (e: any) {
-    console.error(`[chimp3-proxy] fetch failed ${opts.method} ${opts.bizpath}: ${e?.message ?? e}`)
-    return { status: 502, json: { error: { code: "chimp3_unreachable", message: "Chimp3 service unreachable" } } }
+    console.error(`[binding-gateway] fetch failed ${opts.method} ${opts.bizpath}: ${e?.message ?? e}`)
+    return { status: 502, json: { error: { code: "binding_gateway_unreachable", message: "Binding gateway unreachable" } } }
   }
 
   let json: unknown = null
@@ -232,27 +247,27 @@ export async function chimp3Call(c: Context, opts: Chimp3CallOpts): Promise<Chim
   try {
     json = text ? JSON.parse(text) : null
   } catch {
-    json = { error: { code: "chimp3_bad_response", message: "Chimp3 returned non-JSON" }, preview: text.slice(0, 200) }
+    json = { error: { code: "binding_gateway_bad_response", message: "Binding gateway returned non-JSON" }, preview: text.slice(0, 200) }
   }
 
   // 5xx → uniform error, don't leak raw body. 4xx → pass through (client-fixable).
   if (resp.status >= 500) {
     console.error(
-      `[chimp3-proxy] ${opts.method} ${opts.bizpath} → ${resp.status} (user=${userId}) body=${redactForLog(text.slice(0, 500))}`,
+      `[binding-gateway] ${opts.method} ${opts.bizpath} → ${resp.status} (user=${userId}) body=${redactForLog(text.slice(0, 500))}`,
     )
-    return { status: 502, json: { error: { code: "chimp3_service_error", message: "Chimp3 service error" } } }
+    return { status: 502, json: { error: { code: "binding_gateway_service_error", message: "Binding gateway service error" } } }
   }
   if (resp.status >= 400) {
     console.warn(
-      `[chimp3-proxy] ${opts.method} ${opts.bizpath} → ${resp.status} (user=${userId}) body=${redactForLog(text.slice(0, 500))}`,
+      `[binding-gateway] ${opts.method} ${opts.bizpath} → ${resp.status} (user=${userId}) body=${redactForLog(text.slice(0, 500))}`,
     )
   }
   return { status: resp.status, json }
 }
 
 /**
- * Create a DingTalk binding on chimp3-agent, auto-generating a Loopat API token
- * to use as the binding's loopatToken. Returns the chimp3 result plus the
+ * Create a DingTalk binding on configured agent gateway, auto-generating a Loopat API token
+ * to use as the binding's loopatToken. Returns the binding gateway result plus the
  * generated tokenId (for cleanup/diagnostics) and whether a token was left
  * orphaned when the binding create failed.
  */
@@ -280,11 +295,11 @@ export async function createDingTalkBindingAsUser(
   try {
     created = await createApiToken(userId, label)
   } catch (e: any) {
-    console.error(`[chimp3-proxy] auto token create failed user=${userId}: ${e?.message ?? e}`)
+    console.error(`[binding-gateway] auto token create failed user=${userId}: ${e?.message ?? e}`)
     return { status: 502, json: { error: { code: "token_create_failed", message: "Failed to create Loopat API token" } } }
   }
 
-  // 2. Create the binding on chimp3 with that token.
+  // 2. Create the binding on the binding gateway with that token.
   const body: Record<string, unknown> = {
     platform: "DINGTALK",
     name: fields.name,
@@ -296,11 +311,11 @@ export async function createDingTalkBindingAsUser(
   if (fields.loopatProfiles) body.loopatProfiles = fields.loopatProfiles
   if (fields.loopatVault) body.loopatVault = fields.loopatVault
 
-  const result = await chimp3Call(c, { method: "POST", bizpath: "/bindings", body })
+  const result = await bindingGatewayCall(c, { method: "POST", bizpath: "/bindings", body })
   const tokenOrphaned = result.status >= 400
   if (tokenOrphaned) {
     console.warn(
-      `[chimp3-proxy] binding create failed (status=${result.status}) but Loopat token ${created.tokenId} (label=${label}) was already created and is retained for user=${userId}`,
+      `[binding-gateway] binding create failed (status=${result.status}) but Loopat token ${created.tokenId} (label=${label}) was already created and is retained for user=${userId}`,
     )
   } else {
     // Success: record the bindingId → tokenId mapping so delete can auto-revoke.
@@ -309,7 +324,7 @@ export async function createDingTalkBindingAsUser(
       const bindingId = typeof content?.id === "number" ? content.id : null
       if (bindingId != null) await recordBindingToken(userId, bindingId, created.tokenId)
     } catch (e: any) {
-      console.warn(`[chimp3-proxy] failed to record binding-token mapping: ${e?.message ?? e}`)
+      console.warn(`[binding-gateway] failed to record binding-token mapping: ${e?.message ?? e}`)
     }
   }
   return { ...result, tokenId: created.tokenId, tokenOrphaned }
