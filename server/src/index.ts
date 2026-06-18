@@ -1220,6 +1220,20 @@ app.get("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
 
 app.put("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
   const body = await c.req.json().catch(() => ({}))
+  // Defense-in-depth against a browser password-manager autofilling the login
+  // password into an API-key field (the AdminDialog input is type=password):
+  // such a value is short and overwrites a real provider key, 403-ing every
+  // loop. A newly-supplied apiKey shorter than 20 chars is almost certainly a
+  // password, not a key — reject it. (Empty/omitted apiKey is fine: the save
+  // preserves the existing one.)
+  if (body.providers && typeof body.providers === "object") {
+    for (const [name, p] of Object.entries(body.providers as Record<string, any>)) {
+      const k = typeof p?.apiKey === "string" ? p.apiKey.trim() : ""
+      if (k && k.length < 20) {
+        return c.json({ error: `provider "${name}": apiKey looks too short (${k.length} chars) — likely a browser-autofilled password, refusing to overwrite the stored key. Re-enter the real key.` }, 400)
+      }
+    }
+  }
   try {
     await saveWorkspaceConfig({
       providers: body.providers,
