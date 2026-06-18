@@ -407,6 +407,16 @@ export default function AssistantMessage() {
   // recent user message verbatim. Skip on bash echo messages (upstream guard).
   const showRetry = !isRunning && isLast && !textContent.startsWith("```bash");
 
+  // Provider/auth failures (invalid or missing API key) are retried by the SDK
+  // and frequently surface as a cryptic "Unable to connect to API
+  // (ConnectionRefused)" — users read that as a network outage rather than "the
+  // key is wrong". Detect the auth/provider-error signatures on the last failed
+  // turn and show an actionable hint so they know to fix the key in Settings and
+  // hit Retry (which re-posts the last user message once the key is corrected).
+  const providerAuthError =
+    !isRunning && isLast &&
+    /invalid api[-\s]?key|无效的\s*api\s*key|failed to authenticate|unable to connect to api|connectionrefused|api error:\s*40[0-3]/i.test(textContent);
+
   const contentRef = useRef<HTMLDivElement | null>(null);
   const getMarkdown = useCallback(() => textContent, [textContent]);
 
@@ -587,6 +597,29 @@ export default function AssistantMessage() {
       <div ref={contentRef} className="w-full text-[13px] md:text-sm text-gray-700">
         {children}
       </div>
+
+      {/* Actionable hint for provider/auth (invalid API key) failures — the raw
+          error is misleading, so tell the user what to actually do. */}
+      {providerAuthError && (
+        <div
+          data-copy-ignore=""
+          className="mt-2 rounded-md border border-amber-300/70 bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-900"
+        >
+          <div className="font-medium">模型鉴权失败 · API key 无效或缺失</div>
+          <div className="mt-0.5 text-amber-800">
+            这通常不是网络问题。请到 Settings → AI Providers 检查/更新 API key（workspace 的 key 需填明文），改好后点
+            <button
+              type="button"
+              onClick={retryLastUser}
+              data-copy-ignore=""
+              className="mx-1 inline-flex items-center gap-1 rounded bg-amber-600 px-1.5 py-0.5 align-middle text-white transition-colors hover:bg-amber-700"
+            >
+              <RotateCcwIcon className="h-3 w-3" /> 重试
+            </button>
+            重发本轮。
+          </div>
+        </div>
+      )}
 
       {/* Footer: time + actions */}
       <div
