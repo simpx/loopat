@@ -2001,7 +2001,8 @@ export async function updateDingTalkBinding(id: number, patch: DingTalkBindingPa
     headers: { "content-type": "application/json" },
     body: JSON.stringify(patch),
   })
-  return r.ok
+  const p = await parseBindingGateway(r)
+  return p.ok
 }
 
 export async function deleteDingTalkBinding(id: number, hard = false): Promise<{ ok: boolean; tokenRevoked?: boolean; revokeStatus?: "revoked" | "no_mapping" | "revoke_failed"; revokedTokenId?: string | null }> {
@@ -2009,7 +2010,8 @@ export async function deleteDingTalkBinding(id: number, hard = false): Promise<{
   const text = await r.text()
   let data: any = null
   try { data = text ? JSON.parse(text) : null } catch { /* non-json */ }
-  return { ok: r.ok, tokenRevoked: data?.tokenRevoked, revokeStatus: data?.revokeStatus, revokedTokenId: data?.revokedTokenId }
+  const ok = r.ok && data?.success !== false
+  return { ok, tokenRevoked: data?.tokenRevoked, revokeStatus: data?.revokeStatus, revokedTokenId: data?.revokedTokenId }
 }
 
 export async function testDingTalkBinding(id: number): Promise<{ loopatOk: boolean; loopatDetail: string; dingtalkOk: boolean | null; dingtalkDetail: string | null } | null> {
@@ -2022,7 +2024,8 @@ export async function testDingTalkBinding(id: number): Promise<{ loopatOk: boole
 
 export async function setDingTalkBindingEnabled(id: number, enabled: boolean): Promise<boolean> {
   const r = await apiFetch(`/api/dingtalk-bindings/${id}/${enabled ? "enable" : "disable"}`, { method: "POST" })
-  return r.ok
+  const p = await parseBindingGateway(r)
+  return p.ok
 }
 
 export type McpServerInventory = { servers: McpServerEntry[] }
