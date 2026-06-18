@@ -322,7 +322,17 @@ class LoopSession {
    * (`continue: true` when `hasPriorSdkSession` is true).
    *
    * Idempotent: calling on a session that doesn't currently hold a query is
-   * a no-op. Fire-and-forget; the interrupt runs in the background.
+   * a no-op for the SDK side. Fire-and-forget; the interrupt runs in the
+   * background.
+   *
+   * Also tears down the egress gateway. The gateway pins its upstream at
+   * construction; `ensureStarted`'s upstream-diff guard rebuilds it when the
+   * resolved upstream string changes, but that guard alone can leave a live
+   * gateway (and its OS-ephemeral port) bound across a respawn triggered by a
+   * provider switch / goal change / driver handoff. Dropping it here forces
+   * the next `ensureStarted` to rebuild it fresh with the current provider's
+   * upstream, so a dying turn's stale port can never be reused to misroute a
+   * later turn (e.g. a bailian request forwarded to idealab → "无效的api key").
    */
   restartOnNextMessage() {
     if (this.q) {
@@ -330,6 +340,11 @@ class LoopSession {
       this.q = null
       this.input = pushIterable<SDKUserMessage>()
       dying.interrupt().catch(() => {})
+    }
+    if (this.gateway) {
+      try { this.gateway.stop() } catch {}
+      this.gateway = null
+      this.gatewayUpstream = null
     }
   }
 
