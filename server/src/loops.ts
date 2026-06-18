@@ -2914,6 +2914,15 @@ export async function patchLoopMeta(id: string, patch: Partial<LoopMeta>): Promi
   const meta = await getLoop(id)
   if (!meta) return null
   const updated = { ...meta, ...patch }
+  // `config` is a nested object that many callers patch field-by-field
+  // (default_model/provider, permission_mode, goal, vault, profiles, …). The
+  // top-level spread above REPLACES it wholesale, so a partial write like
+  // `{config:{permission_mode}}` would silently wipe sibling keys such as
+  // default_model — that's how a user's UI-selected provider got lost after an
+  // idle-timeout respawn (the persisted default_model was clobbered by a later
+  // permission_mode patch, so resolveProvider fell back to the personal
+  // default). Deep-merge config so each patch only touches the keys it sets.
+  if (patch.config) updated.config = { ...(meta.config ?? {}), ...patch.config }
   await writeFile(loopMetaPath(id), JSON.stringify(updated, null, 2))
   return updated
 }
