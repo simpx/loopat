@@ -1,17 +1,17 @@
 /**
  * DingTalk robot → Loopat connection management.
  *
- * These bindings live on chimp3-agent; this UI drives them through Loopat's
- * own proxy (/api/chimp3-bindings), which signs + injects X-Loopat-User-Id.
- * The browser never holds chimp3 AK/SK. The binding's loopatToken is
+ * These bindings are managed by the configured agent gateway; this UI drives them through Loopat's
+ * own proxy (/api/dingtalk-bindings), which signs + injects X-Loopat-User-Id.
+ * The browser never holds upstream AK/SK. The binding's loopatToken is
  * auto-generated server-side, so there's no token field here.
  */
 import { useEffect, useState } from "react"
 import {
-  listChimp3Bindings, createChimp3Binding, updateChimp3Binding,
-  deleteChimp3Binding, testChimp3Binding, setChimp3BindingEnabled,
+  listDingTalkBindings, createDingTalkBinding, updateDingTalkBinding,
+  deleteDingTalkBinding, testDingTalkBinding, setDingTalkBindingEnabled,
   listProfiles, getA2A,
-  type Chimp3Binding,
+  type DingTalkBinding,
 } from "../../api"
 
 /** Parse the stored JSON-array string '["default"]' → string[]. */
@@ -41,7 +41,7 @@ const EMPTY_FORM: FormState = {
 }
 
 export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: () => void }) {
-  const [bindings, setBindings] = useState<Chimp3Binding[]>([])
+  const [bindings, setBindings] = useState<DingTalkBinding[]>([])
   const [loading, setLoading] = useState(true)
   const [availProfiles, setAvailProfiles] = useState<string[]>([])
   const [availVaults, setAvailVaults] = useState<string[]>([])
@@ -53,7 +53,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
   const load = async () => {
     setLoading(true)
     try {
-      const [list, ps, a2a] = await Promise.all([listChimp3Bindings(), listProfiles(), getA2A()])
+      const [list, ps, a2a] = await Promise.all([listDingTalkBindings(), listProfiles(), getA2A()])
       setBindings(list)
       setAvailProfiles(ps.map((p) => p.name))
       setAvailVaults(a2a?.availableVaults ?? [])
@@ -79,7 +79,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
     setBusy(true); setNotice(null)
     try {
       if (form.id) {
-        const patch: Parameters<typeof updateChimp3Binding>[1] = {
+        const patch: Parameters<typeof updateDingTalkBinding>[1] = {
           name: form.name.trim(),
           description: form.description,
           dingtalkClientId: form.dingtalkClientId.trim(),
@@ -87,10 +87,10 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
           loopatVault: form.vault,
         }
         if (form.dingtalkClientSecret.trim()) patch.dingtalkClientSecret = form.dingtalkClientSecret
-        const ok = await updateChimp3Binding(form.id, patch)
+        const ok = await updateDingTalkBinding(form.id, patch)
         setNotice(ok ? "Updated" : "Update failed")
       } else {
-        const res = await createChimp3Binding({
+        const res = await createDingTalkBinding({
           name: form.name.trim(),
           dingtalkClientId: form.dingtalkClientId.trim(),
           dingtalkClientSecret: form.dingtalkClientSecret,
@@ -117,7 +117,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
     }
   }
 
-  const onEdit = (b: Chimp3Binding) => {
+  const onEdit = (b: DingTalkBinding) => {
     setForm({
       id: b.id,
       name: b.name,
@@ -130,10 +130,10 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
     setNotice(null)
   }
 
-  const onDelete = async (b: Chimp3Binding) => {
+  const onDelete = async (b: DingTalkBinding) => {
     setBusy(true)
     try {
-      const res = await deleteChimp3Binding(b.id, false)
+      const res = await deleteDingTalkBinding(b.id, false)
       if (!res.ok) {
         setNotice("Delete failed")
       } else if (res.revokeStatus === "no_mapping") {
@@ -151,10 +151,10 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
     }
   }
 
-  const onTest = async (b: Chimp3Binding) => {
+  const onTest = async (b: DingTalkBinding) => {
     setBusy(true); setNotice(null)
     try {
-      const r = await testChimp3Binding(b.id)
+      const r = await testDingTalkBinding(b.id)
       if (!r) { setNotice("Test failed"); return }
       const parts: string[] = []
       parts.push(`Loopat: ${r.loopatOk ? "✓" : "✗"} ${r.loopatDetail}`)
@@ -165,10 +165,10 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
     }
   }
 
-  const onToggle = async (b: Chimp3Binding) => {
+  const onToggle = async (b: DingTalkBinding) => {
     setBusy(true)
     try {
-      const ok = await setChimp3BindingEnabled(b.id, !b.enabled)
+      const ok = await setDingTalkBindingEnabled(b.id, !b.enabled)
       setNotice(ok ? (b.enabled ? "Disabled" : "Enabled") : "Operation failed")
       await load()
     } finally {
@@ -180,7 +180,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
     <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 space-y-3">
       <div className="text-[13px] font-medium text-gray-800">DingTalk Robot Connections</div>
       <p className="text-[11px] text-gray-500 leading-relaxed">
-        Connect a DingTalk robot to your Loopat account. The robot's conversations are forwarded to Loopat by chimp3-agent.
+        Connect a DingTalk robot to your Loopat account. The robot's conversations are forwarded to Loopat by the configured agent gateway.
         A Loopat API Token is auto-generated when you create a connection.
       </p>
 

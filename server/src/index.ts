@@ -1891,18 +1891,18 @@ app.get("/api/profiles", requireAuth, async (c) => {
   return c.json({ profiles })
 })
 
-// ── Chimp3-agent DingTalk binding proxy (Loopat frontend → chimp3-agent) ──
-// Browser never holds chimp3 AK/SK; this server signs + injects X-Loopat-User-Id.
+// ── DingTalk binding gateway (Loopat frontend → configured agent gateway) ──
+// Browser never holds upstream AK/SK; this server signs + injects X-Loopat-User-Id.
 {
   const {
-    chimp3Configured,
-    respondChimp3NotConfigured,
-    chimp3Call,
+    bindingGatewayConfigured,
+    respondBindingGatewayNotConfigured,
+    bindingGatewayCall,
     createDingTalkBindingAsUser,
     revokeBindingToken,
     pickBindingFields,
     ProfileError,
-  } = await import("./chimp3-proxy")
+  } = await import("./dingtalk-binding-gateway")
 
   // Returns a 400 for ProfileError, rethrows anything else. pickBindingFields may throw.
   const withProfileGuard = (h: (c: Context) => Promise<Response>) => async (c: Context) => {
@@ -1917,26 +1917,26 @@ app.get("/api/profiles", requireAuth, async (c) => {
 
   // Wraps a handler with config-gate. Uses inferred handler type.
   const wrap = (h: (c: Context) => Promise<Response>) => async (c: Context) => {
-    if (!chimp3Configured()) return respondChimp3NotConfigured(c)
+    if (!bindingGatewayConfigured()) return respondBindingGatewayNotConfigured(c)
     return h(c)
   }
 
-  app.get("/api/chimp3-bindings", requireAuth, wrap(async (c) => {
+  app.get("/api/dingtalk-bindings", requireAuth, wrap(async (c) => {
     const query: Record<string, string> = {}
     for (const k of ["mine", "externalOwnerId"]) {
       const v = c.req.query(k)
       if (v) query[k] = v
     }
-    const r = await chimp3Call(c, { method: "GET", bizpath: "/bindings", query })
+    const r = await bindingGatewayCall(c, { method: "GET", bizpath: "/bindings", query })
     return c.json(r.json, r.status as any)
   }))
 
-  app.get("/api/chimp3-bindings/:id", requireAuth, wrap(async (c) => {
-    const r = await chimp3Call(c, { method: "GET", bizpath: `/bindings/${c.req.param("id")}` })
+  app.get("/api/dingtalk-bindings/:id", requireAuth, wrap(async (c) => {
+    const r = await bindingGatewayCall(c, { method: "GET", bizpath: `/bindings/${c.req.param("id")}` })
     return c.json(r.json, r.status as any)
   }))
 
-  app.post("/api/chimp3-bindings", requireAuth, wrap(withProfileGuard(async (c) => {
+  app.post("/api/dingtalk-bindings", requireAuth, wrap(withProfileGuard(async (c) => {
     const body = await c.req.json().catch(() => ({}))
     const f = pickBindingFields(body)
     // Required for a DingTalk binding.
@@ -1952,21 +1952,21 @@ app.get("/api/profiles", requireAuth, async (c) => {
     return c.json(augmented, r.status as any)
   })))
 
-  app.put("/api/chimp3-bindings/:id", requireAuth, wrap(withProfileGuard(async (c) => {
+  app.put("/api/dingtalk-bindings/:id", requireAuth, wrap(withProfileGuard(async (c) => {
     const body = await c.req.json().catch(() => ({}))
     const f = pickBindingFields(body)
-    // Forward only allowlisted, non-empty fields; chimp3 skips unchanged ones.
+    // Forward only allowlisted, non-empty fields; the binding gateway skips unchanged ones.
     const forward: Record<string, unknown> = {}
     for (const [k, v] of Object.entries(f)) if (v !== undefined) forward[k] = v
-    const r = await chimp3Call(c, { method: "PUT", bizpath: `/bindings/${c.req.param("id")}`, body: forward })
+    const r = await bindingGatewayCall(c, { method: "PUT", bizpath: `/bindings/${c.req.param("id")}`, body: forward })
     return c.json(r.json, r.status as any)
   })))
 
-  app.delete("/api/chimp3-bindings/:id", requireAuth, wrap(async (c) => {
+  app.delete("/api/dingtalk-bindings/:id", requireAuth, wrap(async (c) => {
     const query: Record<string, string> = {}
     const hard = c.req.query("hard")
     if (hard) query.hard = hard
-    const r = await chimp3Call(c, { method: "DELETE", bizpath: `/bindings/${c.req.param("id")}`, query })
+    const r = await bindingGatewayCall(c, { method: "DELETE", bizpath: `/bindings/${c.req.param("id")}`, query })
     // On successful delete, best-effort auto-revoke the Loopat token that was
     // auto-generated for this binding (recorded at create time). Append the
     // revoke status at top level so the frontend can warn appropriately:
@@ -1983,11 +1983,11 @@ app.get("/api/profiles", requireAuth, async (c) => {
           revokeStatus = rev.reason
           revokedTokenId = rev.tokenId
           if (rev.reason === "revoke_failed") {
-            console.warn(`[chimp3] binding ${id} deleted but token ${rev.tokenId} auto-revoke failed for user=${userId}`)
+            console.warn(`[binding-gateway] binding ${id} deleted but token ${rev.tokenId} auto-revoke failed for user=${userId}`)
           }
         }
       } catch (e: any) {
-        console.warn(`[chimp3] auto-revoke on delete failed: ${e?.message ?? e}`)
+        console.warn(`[binding-gateway] auto-revoke on delete failed: ${e?.message ?? e}`)
         revokeStatus = "revoke_failed"
       }
     }
@@ -1995,18 +1995,18 @@ app.get("/api/profiles", requireAuth, async (c) => {
     return c.json({ ...base, tokenRevoked: revokeStatus === "revoked", revokeStatus, revokedTokenId }, r.status as any)
   }))
 
-  app.post("/api/chimp3-bindings/:id/test", requireAuth, wrap(async (c) => {
-    const r = await chimp3Call(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/test` })
+  app.post("/api/dingtalk-bindings/:id/test", requireAuth, wrap(async (c) => {
+    const r = await bindingGatewayCall(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/test` })
     return c.json(r.json, r.status as any)
   }))
 
-  app.post("/api/chimp3-bindings/:id/enable", requireAuth, wrap(async (c) => {
-    const r = await chimp3Call(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/enable` })
+  app.post("/api/dingtalk-bindings/:id/enable", requireAuth, wrap(async (c) => {
+    const r = await bindingGatewayCall(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/enable` })
     return c.json(r.json, r.status as any)
   }))
 
-  app.post("/api/chimp3-bindings/:id/disable", requireAuth, wrap(async (c) => {
-    const r = await chimp3Call(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/disable` })
+  app.post("/api/dingtalk-bindings/:id/disable", requireAuth, wrap(async (c) => {
+    const r = await bindingGatewayCall(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/disable` })
     return c.json(r.json, r.status as any)
   }))
 }
