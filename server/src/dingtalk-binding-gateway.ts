@@ -21,8 +21,10 @@ import { LOOPAT_HOME } from "./paths"
 
 // Sidecar mapping DingTalk bindingId → loopat tokenId, so deleting a binding can
 // auto-revoke the token that was auto-generated for it. Keyed by user+binding.
-const TOKEN_MAP_PATH = join(LOOPAT_HOME, "dingtalk-binding-tokens.json")
-const LEGACY_TOKEN_MAP_PATH = join(LOOPAT_HOME, "chimp3-binding-tokens.json")
+// NOTE: file keeps the original name to support safe rollback to older versions
+// that only read "chimp3-binding-tokens.json". The "chimp3" prefix is a legacy
+// artifact of the storage layer only; public API / code uses "dingtalk-binding".
+const TOKEN_MAP_PATH = join(LOOPAT_HOME, "chimp3-binding-tokens.json")
 
 type TokenMap = Record<string, string>   // `${userId}:${bindingId}` → tokenId
 
@@ -32,13 +34,7 @@ async function readTokenMap(): Promise<TokenMap> {
     const parsed = JSON.parse(raw)
     return parsed && typeof parsed === "object" ? parsed : {}
   } catch {
-    try {
-      const raw = await readFile(LEGACY_TOKEN_MAP_PATH, "utf8")
-      const parsed = JSON.parse(raw)
-      return parsed && typeof parsed === "object" ? parsed : {}
-    } catch {
-      return {}
-    }
+    return {}
   }
 }
 
@@ -312,10 +308,13 @@ export async function createDingTalkBindingAsUser(
   if (fields.loopatVault) body.loopatVault = fields.loopatVault
 
   const result = await bindingGatewayCall(c, { method: "POST", bizpath: "/bindings", body })
-  const tokenOrphaned = result.status >= 400
+  // Business success requires full 2xx AND no { success: false } in body.
+  const tokenOrphaned: boolean =
+    !(result.status >= 200 && result.status < 300) ||
+    !!(result.json && typeof result.json === "object" && (result.json as any).success === false)
   if (tokenOrphaned) {
     console.warn(
-      `[binding-gateway] binding create failed (status=${result.status}) but Loopat token ${created.tokenId} (label=${label}) was already created and is retained for user=${userId}`,
+      `[binding-gateway] binding create failed (status=${result.status}, success=${(result.json as any)?.success}) but Loopat token ${created.tokenId} (label=${label}) was already created and is retained for user=${userId}`,
     )
   } else {
     // Success: record the bindingId → tokenId mapping so delete can auto-revoke.

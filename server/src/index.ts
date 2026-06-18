@@ -1971,9 +1971,14 @@ app.get("/api/profiles", requireAuth, async (c) => {
     // auto-generated for this binding (recorded at create time). Append the
     // revoke status at top level so the frontend can warn appropriately:
     //   revoked / no_mapping / revoke_failed
+    // IMPORTANT: must check BOTH HTTP status AND business-level success to avoid
+    // revoking a token when the upstream returns 200 + { success: false }.
+    const businessOk =
+      r.status >= 200 && r.status < 300 &&
+      !(r.json && typeof r.json === "object" && (r.json as any).success === false)
     let revokeStatus: "revoked" | "no_mapping" | "revoke_failed" | undefined
     let revokedTokenId: string | null = null
-    if (r.status < 300) {
+    if (businessOk) {
       try {
         const id = Number(c.req.param("id"))
         const { getRequestUserId } = await import("./auth")
