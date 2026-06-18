@@ -597,6 +597,13 @@ export function WorkspacePanel() {
                 <Labeled label={p.hasKey && !p.keyDirty ? "API Key (set — type to overwrite)" : "API Key"} className="sm:col-span-2">
                   <input
                     type="password"
+                    // new-password stops the browser password manager from
+                    // autofilling the *login* password into this field — which
+                    // would silently fire onChange, set keyDirty, and overwrite
+                    // the provider apiKey in config.json with the user's
+                    // password → every loop then 403s "invalid api-key".
+                    autoComplete="new-password"
+                    name={`apiKey-${name}`}
                     value={p.apiKey}
                     onChange={(e) => updateProv(name, { apiKey: e.target.value, keyDirty: true })}
                     placeholder={p.hasKey && !p.keyDirty ? "•••••• stored" : "API key"}
