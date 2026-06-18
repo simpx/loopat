@@ -621,6 +621,18 @@ export type A2ASkill = {
   /** Whether this skill advertises SSE streaming (text/event-stream) in its
    *  outputModes — clients (e.g. 研小喵) gate streaming on this. Default true. */
   streaming?: boolean
+  /** Override the advertised inputModes. Default ["text/plain","application/json"].
+   *  Tool-style skills set ["application/json"] to signal structured JSON input. */
+  inputModes?: string[]
+  /** Override the advertised outputModes. Default derived from `streaming`
+   *  (["text/plain","text/event-stream"] when streaming, else ["text/plain"]). */
+  outputModes?: string[]
+  /** JSON Schema (A2A AgentSkill.inputJsonSchema) describing the structured
+   *  application/json input this skill accepts. Convention: a `userInput`
+   *  string field carries the natural-language request; other properties are
+   *  typed params. When a caller sends a matching data part, the server folds
+   *  these fields into the turn prompt (see a2a.ts parseMessage). */
+  inputJsonSchema?: Record<string, unknown>
 }
 export type A2AUserConfig = {
   // `skills`: custom A2A skills advertised on the agent card. Empty/absent =>

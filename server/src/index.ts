@@ -1705,17 +1705,7 @@ app.put("/api/a2a", requireAuth, async (c) => {
       description: typeof body.card.description === "string" ? body.card.description.slice(0, 2000) : undefined,
     }
     if (Array.isArray(body.card.skills)) {
-      patch.card.skills = body.card.skills
-        .filter((sk: any) => sk && typeof sk === "object" && typeof sk.id === "string" && sk.id.trim() && typeof sk.name === "string")
-        .slice(0, 20)
-        .map((sk: any) => ({
-          id: sk.id.trim().slice(0, 64),
-          name: String(sk.name).slice(0, 120),
-          description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
-          tags: Array.isArray(sk.tags) ? sk.tags.filter((t: unknown): t is string => typeof t === "string").slice(0, 16).map((t: string) => t.slice(0, 40)) : [],
-          examples: Array.isArray(sk.examples) ? sk.examples.filter((e: unknown): e is string => typeof e === "string").slice(0, 8).map((e: string) => e.slice(0, 500)) : [],
-          streaming: sk.streaming !== false,
-        }))
+      patch.card.skills = sanitizeCardSkills(body.card.skills)
     }
   }
   if (Array.isArray(body.profiles)) patch.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string")
@@ -1737,19 +1727,45 @@ app.post("/api/a2a/key", requireAuth, async (c) => {
 // ── A2A multi-token management: each token can carry its own profiles/vault ──
 // (per-token override of the user-level A2A defaults). Validate profiles/vault
 // against what the user actually has so a typo can't silently misroute.
+// A2A media-type modes we allow on a skill's inputModes/outputModes overrides.
+const A2A_MODE_WHITELIST = new Set(["text/plain", "application/json", "text/event-stream"])
+function sanitizeModes(raw: any): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out = Array.from(new Set(
+    raw.filter((m: unknown): m is string => typeof m === "string" && A2A_MODE_WHITELIST.has(m)),
+  ))
+  return out.length ? out : undefined
+}
+// inputJsonSchema: accept a plain JSON object, bounded in size. We don't deeply
+// validate the schema (it's advertised verbatim on the card per A2A spec) — we
+// only guard the shape and a sane size ceiling.
+function sanitizeInputJsonSchema(raw: any): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  try {
+    const json = JSON.stringify(raw)
+    if (json.length > 8000) return undefined
+    return JSON.parse(json) as Record<string, unknown>
+  } catch { return undefined }
+}
 function sanitizeCardSkills(raw: any): any[] {
   if (!Array.isArray(raw)) return []
   return raw
     .filter((sk: any) => sk && typeof sk === "object" && typeof sk.id === "string" && sk.id.trim() && typeof sk.name === "string")
     .slice(0, 20)
-    .map((sk: any) => ({
-      id: sk.id.trim().slice(0, 64),
-      name: String(sk.name).slice(0, 120),
-      description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
-      tags: Array.isArray(sk.tags) ? sk.tags.filter((t: unknown): t is string => typeof t === "string").slice(0, 16).map((t: string) => t.slice(0, 40)) : [],
-      examples: Array.isArray(sk.examples) ? sk.examples.filter((e: unknown): e is string => typeof e === "string").slice(0, 8).map((e: string) => e.slice(0, 500)) : [],
-      streaming: sk.streaming !== false,
-    }))
+    .map((sk: any) => {
+      const out: any = {
+        id: sk.id.trim().slice(0, 64),
+        name: String(sk.name).slice(0, 120),
+        description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
+        tags: Array.isArray(sk.tags) ? sk.tags.filter((t: unknown): t is string => typeof t === "string").slice(0, 16).map((t: string) => t.slice(0, 40)) : [],
+        examples: Array.isArray(sk.examples) ? sk.examples.filter((e: unknown): e is string => typeof e === "string").slice(0, 8).map((e: string) => e.slice(0, 500)) : [],
+        streaming: sk.streaming !== false,
+      }
+      const im = sanitizeModes(sk.inputModes); if (im) out.inputModes = im
+      const om = sanitizeModes(sk.outputModes); if (om) out.outputModes = om
+      const ijs = sanitizeInputJsonSchema(sk.inputJsonSchema); if (ijs) out.inputJsonSchema = ijs
+      return out
+    })
 }
 
 async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } }> {

@@ -34,7 +34,7 @@ type StoredToken = {
   card?: { name?: string; description?: string; skills?: A2ASkillStored[] }
 }
 
-export type A2ASkillStored = { id: string; name: string; description: string; tags?: string[]; examples?: string[]; streaming?: boolean }
+export type A2ASkillStored = { id: string; name: string; description: string; tags?: string[]; examples?: string[]; streaming?: boolean; inputModes?: string[]; outputModes?: string[]; inputJsonSchema?: Record<string, unknown> }
 
 type TokensFile = {
   // keyed by SHA-256(token plaintext)
