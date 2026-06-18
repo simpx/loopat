@@ -51,8 +51,8 @@ const DEFAULT_A2A_SKILL = {
   outputModes: ["text/plain", "text/event-stream"],
 }
 
-type CardOverride = { name?: string; description?: string; skills?: Array<{ id: string; name: string; description: string; tags?: string[]; examples?: string[]; streaming?: boolean }> }
-function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig, override?: CardOverride) {
+type CardOverride = { name?: string; description?: string; skills?: Array<{ id: string; name: string; description: string; tags?: string[]; examples?: string[]; streaming?: boolean; inputModes?: string[]; outputModes?: string[]; inputJsonSchema?: Record<string, unknown> }> }
+export function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig, override?: CardOverride) {
   // Per-token card override (if any) wins over the user-level card.
   const name = override?.name?.trim() || cfg.card?.name?.trim() || `Loopat Agent (${user})`
   const description = override?.description?.trim() || cfg.card?.description?.trim() ||
@@ -68,8 +68,15 @@ function agentCard(user: string, publicUrl: string, cfg: A2AUserConfig, override
         description: sk.description,
         tags: sk.tags ?? [],
         ...(sk.examples && sk.examples.length ? { examples: sk.examples } : {}),
-        inputModes: ["text/plain", "application/json"],
-        outputModes: sk.streaming === false ? ["text/plain"] : ["text/plain", "text/event-stream"],
+        // Tool-style skills override inputModes (e.g. ["application/json"]); else
+        // accept both text and JSON. outputModes override wins too; else derive
+        // from `streaming` (SSE when streaming, plain text otherwise).
+        inputModes: (sk.inputModes && sk.inputModes.length) ? sk.inputModes : ["text/plain", "application/json"],
+        outputModes: (sk.outputModes && sk.outputModes.length)
+          ? sk.outputModes
+          : (sk.streaming === false ? ["text/plain"] : ["text/plain", "text/event-stream"]),
+        // A2A AgentSkill.inputJsonSchema — advertised verbatim when present.
+        ...(sk.inputJsonSchema ? { inputJsonSchema: sk.inputJsonSchema } : {}),
       }))
     : [DEFAULT_A2A_SKILL]
   // Advertise SSE at the card level if ANY skill streams.
@@ -115,7 +122,7 @@ type ParsedMsg = {
   importParts: ImportPart[]
 }
 
-function parseMessage(params: any): ParsedMsg {
+export function parseMessage(params: any): ParsedMsg {
   const message = params?.message ?? {}
   const meta = (message.metadata && typeof message.metadata === "object") ? message.metadata : {}
   let text = ""
@@ -135,6 +142,17 @@ function parseMessage(params: any): ParsedMsg {
           importId: typeof d.import_id === "string" ? d.import_id : undefined,
           force: d.force === true,
         })
+      } else if (typeof d.userInput === "string" && d.userInput.trim()) {
+        // Tool-style skill input (see config A2ASkill.inputJsonSchema): the
+        // natural-language request lives in `userInput`; any other scalar
+        // properties are typed params. Fold userInput into the turn text and
+        // append the remaining scalar params as labeled lines so the agent
+        // receives the full structured input.
+        text += d.userInput
+        const extras = Object.entries(d)
+          .filter(([k, v]) => k !== "userInput" && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))
+          .map(([k, v]) => `- ${k}: ${v}`)
+        if (extras.length) text += `\n\n[structured input]\n${extras.join("\n")}`
       } else {
         // Generic data part — extract text as before.
         text += typeof d.message === "string" ? d.message
