@@ -451,11 +451,11 @@ class LoopSession {
     // otherwise requests for the new provider keep hitting the first provider's
     // endpoint (e.g. a deepseek model forwarded to idealab → "模型不存在").
     const gatewayUpstream = extraEnv.ANTHROPIC_BASE_URL ?? provider.baseUrl
-    if (!this.gateway || this.gatewayUpstream !== gatewayUpstream) {
-      if (this.gateway) { try { this.gateway.stop() } catch {} }
-      this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE)
-      this.gatewayUpstream = gatewayUpstream
-    }
+    const tag = loopId.slice(0, 8)
+    if (this.gateway) { try { this.gateway.stop() } catch {} }
+    this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE)
+    this.gatewayUpstream = gatewayUpstream
+    console.log(`[gw:${tag}] gateway port=${this.gateway.port} upstream=${gatewayUpstream.slice(0, 40)}`)
     extraEnv.ANTHROPIC_BASE_URL = `http://host.containers.internal:${this.gateway.port}`
 
     let modelId: string | undefined = meta.config?.default_model_id
