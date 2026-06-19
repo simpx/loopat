@@ -1450,7 +1450,10 @@ class LoopSession {
     // will be `podman stop`'d after CONTAINER_IDLE_MS unless something else
     // (e.g. PTY subscribers) keeps it active.
     markInactive(this.id, "sdk")
-    if (this.gateway) { try { this.gateway.stop() } catch {}; this.gateway = null; this.gatewayUpstream = null }
+    // Interrupt the SDK child BEFORE stopping the gateway. The exec process
+    // holds the gateway port in its env; stopping the gateway first frees the
+    // port while the child is still alive, and another session can grab it —
+    // the dying child's next API call then hits the wrong upstream.
     if (this.q) {
       try { await this.q.interrupt() } catch {}
       this.q = null
@@ -1459,6 +1462,7 @@ class LoopSession {
       pending.reject(new Error("loop archived"))
     }
     this.pendingQuestions.clear()
+    if (this.gateway) { try { this.gateway.stop() } catch {}; this.gateway = null; this.gatewayUpstream = null }
     const closeMsg = JSON.stringify({ type: "error", message: "loop archived" })
     for (const [ws] of this.subscribers) {
       try { ws.send(closeMsg) } catch {}
