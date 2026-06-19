@@ -230,6 +230,7 @@ class LoopSession {
   private currentDriver: string | null = null
   private gateway: LoopGateway | null = null
   private gatewayUpstream: string | null = null
+  private childPid: number | null = null
 
   constructor(id: string) {
     this.id = id
@@ -703,6 +704,7 @@ class LoopSession {
             stdio: ["pipe", "pipe", "pipe"],
             signal,
           })
+          this.childPid = proc.pid ?? null
 
           if (DEBUG) {
             console.error(`[sdk:${tag}] spawned pid=${proc.pid}`)
@@ -1457,6 +1459,14 @@ class LoopSession {
     if (this.q) {
       try { await this.q.interrupt() } catch {}
       this.q = null
+    }
+    // SIGKILL the podman exec child — q.interrupt() only sends SIGTERM and
+    // the SDK's SIGTERM→SIGKILL grace (~5s) leaves a window where the child
+    // is still alive and can make API calls through a gateway that may have
+    // already been reused by another session on the same port.
+    if (this.childPid) {
+      try { process.kill(this.childPid, "SIGKILL") } catch {}
+      this.childPid = null
     }
     for (const [, pending] of this.pendingQuestions) {
       pending.reject(new Error("loop archived"))
