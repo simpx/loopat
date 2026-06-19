@@ -247,6 +247,7 @@ class LoopSession {
     if (this.idleTimer) return
     if (this.subscribers.size > 0) return
     if (this.consuming) return // never interrupt an active generation
+    if (this.pendingQuestions.size > 0) return // SDK waiting for user input (AskUserQuestion)
     const tag = this.id.slice(0, 8)
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
