@@ -202,6 +202,47 @@ type QueuedMessage = {
 
 export type LoopSessionMessageListener = (msg: any) => void
 
+/** Claude (Anthropic-native) vs everything else. Non-Claude providers in this
+ *  deploy are reached through an OpenAI-compatible gateway (e.g. bailian),
+ *  whose Anthropic→OpenAI conversion is what makes thinking blocks fail
+ *  signature checks and tool_result images become invalid (see below). Mirror
+ *  the same heuristic the frontend ModelSelector uses. */
+export function isClaudeModelId(id: string | undefined | null): boolean {
+  return !!id && id.toLowerCase().startsWith("claude")
+}
+
+/** Drop thinking / redacted_thinking items from a message content array.
+ *  Returns the filtered content + how many items were removed. */
+export function stripThinkingFromContent(content: any[]): { content: any[]; removed: number } {
+  const filtered = content.filter((c: any) => c?.type !== "thinking" && c?.type !== "redacted_thinking")
+  return { content: filtered, removed: content.length - filtered.length }
+}
+
+/** Drop image items from a message content array — both top-level (user-
+ *  attached images) and images nested inside a tool_result block (e.g. Read
+ *  reading a PNG). Non-Claude gateways route through OpenAI-compat, where an
+ *  image inside a role:tool message is rejected ("Unexpected item type in
+ *  content" / InvalidParameter), and text-only models can't use vision anyway.
+ *  An emptied tool_result keeps a text placeholder so the turn stays valid. */
+export function stripImagesFromContent(content: any[]): { content: any[]; removed: number } {
+  let removed = 0
+  const mapped = content.map((c: any) => {
+    if (c?.type === "tool_result" && Array.isArray(c.content)) {
+      const inner = c.content.filter((x: any) => x?.type !== "image")
+      if (inner.length !== c.content.length) {
+        removed += c.content.length - inner.length
+        return { ...c, content: inner.length ? inner : [{ type: "text", text: "[image omitted — model has no vision]" }] }
+      }
+    }
+    return c
+  })
+  const filtered = mapped.filter((c: any) => {
+    if (c?.type === "image") { removed++; return false }
+    return true
+  })
+  return { content: filtered, removed }
+}
+
 class LoopSession {
   id: string
   private q: Query | null = null
@@ -469,6 +510,21 @@ class LoopSession {
     const activeModel = (modelId ? provider.models.find(m => m.id === modelId) : undefined)
       ?? provider.models[0]
     const autoCompactWindow = activeModel?.maxContextTokens
+    // Non-Claude models are reached via an OpenAI-compatible gateway whose
+    // Anthropic→OpenAI conversion rejects images carried in a tool_result
+    // (image_url is only valid on a role:user message → "Unexpected item type
+    // in content" / InvalidParameter), and such models are usually text-only
+    // anyway. If a previous turn (or another model) left images in history,
+    // strip them from the replayed jsonl before spawning so the turn doesn't
+    // 400. Cheap no-op when there are none; only touches non-Claude spawns.
+    // Done here (not via stripImageBlocks) to avoid resetting this.input, which
+    // holds the just-queued user message.
+    if (!isClaudeModelId(activeModel?.id)) {
+      try {
+        const r = await this.sanitizeSessionJsonl(stripImagesFromContent)
+        if (r.stripped > 0) console.warn(`[sdk:${loopId.slice(0, 8)}] stripped ${r.stripped} image block(s) from history for non-vision model ${activeModel?.id}`)
+      } catch {}
+    }
     // Ensure the per-loop podman container exists and is running. Idempotent:
     // if the container is already up with the same config-hash, no-op.
     let building = false
@@ -1513,12 +1569,13 @@ class LoopSession {
    * Side effects: interrupts current query and resets the pushIterable so
    * the next sendUserText spawns fresh against the rewritten jsonl.
    */
-  async stripThinkingBlocks(): Promise<{ stripped: number; sessionsTouched: number }> {
-    if (this.q) {
-      try { await this.q.interrupt() } catch {}
-      this.q = null
-      this.input = pushIterable<SDKUserMessage>()
-    }
+  /** Rewrite every CC session jsonl, applying `transform` to each message's
+   *  content array (archiving originals before writing). Pure jsonl I/O — does
+   *  NOT touch this.q / this.input, so it's safe to call mid-spawn (the
+   *  auto-strip path) without dropping a queued user message. */
+  private async sanitizeSessionJsonl(
+    transform: (content: any[]) => { content: any[]; removed: number },
+  ): Promise<{ stripped: number; sessionsTouched: number }> {
     const projectsDir = join(loopClaudeDir(this.id), "projects")
     let stripped = 0
     let sessionsTouched = 0
@@ -1542,10 +1599,10 @@ class LoopSession {
               const obj = JSON.parse(line)
               const content = obj?.message?.content
               if (Array.isArray(content)) {
-                const filtered = content.filter((c: any) => c?.type !== "thinking" && c?.type !== "redacted_thinking")
-                if (filtered.length !== content.length) {
-                  stripped += content.length - filtered.length
-                  obj.message.content = filtered
+                const r = transform(content)
+                if (r.removed > 0) {
+                  stripped += r.removed
+                  obj.message.content = r.content
                   changed = true
                   out.push(JSON.stringify(obj))
                   continue
@@ -1566,6 +1623,27 @@ class LoopSession {
       }
     } catch {}
     return { stripped, sessionsTouched }
+  }
+
+  /** Interrupt the current query + reset the input stream, so the next message
+   *  respawns and replays the just-rewritten history. Shared by the manual
+   *  strip endpoints. */
+  private async resetForHistoryRewrite() {
+    if (this.q) {
+      try { await this.q.interrupt() } catch {}
+      this.q = null
+      this.input = pushIterable<SDKUserMessage>()
+    }
+  }
+
+  async stripThinkingBlocks(): Promise<{ stripped: number; sessionsTouched: number }> {
+    await this.resetForHistoryRewrite()
+    return this.sanitizeSessionJsonl(stripThinkingFromContent)
+  }
+
+  async stripImageBlocks(): Promise<{ stripped: number; sessionsTouched: number }> {
+    await this.resetForHistoryRewrite()
+    return this.sanitizeSessionJsonl(stripImagesFromContent)
   }
 
   async clear(by: string) {
