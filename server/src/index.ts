@@ -2310,6 +2310,25 @@ app.post("/api/loops/:id/strip-thinking", requireAuth, async (c) => {
   return c.json(r)
 })
 
+// Remove image content blocks (top-level + nested in tool_result) from the
+// loop's history. Non-Claude gateways (OpenAI-compat) reject a tool_result
+// image with "Unexpected item type in content"; this un-bricks a loop that
+// Read an image while on a text-only model. (ensureStarted also strips these
+// automatically before spawning a non-Claude model; this is the manual escape
+// hatch.) Mirrors /strip-thinking.
+app.post("/api/loops/:id/strip-images", requireAuth, async (c) => {
+  const id = c.req.param("id") ?? ""
+  const userId = c.get("userId") as string
+  const meta = await getLoop(id)
+  if (!meta) return c.json({ error: "not found" }, 404)
+  if (meta.archived) return c.json({ error: "loop is archived (read-only)" }, 409)
+  if (meta.rfdRequestedAt) return c.json({ error: "loop is in RFD state — click Drive to take over" }, 409)
+  if (!isDriver(meta, userId)) return c.json({ error: `only driver (${effectiveDriver(meta)}) can write` }, 403)
+  const session = getSession(id)
+  const r = await session.stripImageBlocks()
+  return c.json(r)
+})
+
 // List sub-agents composed into this loop's .claude/agents/ (workspace +
 // personal tiers). Returns {name, description, color?} per agent — same shape
 // consumed by the @-mention dropdown in Composer. Read-only; auth required.
