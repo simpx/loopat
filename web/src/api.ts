@@ -2396,9 +2396,10 @@ export async function createSchedule(input: { label?: string; prompt: string; lo
   if (!r.ok) return { ok: false, error: (await r.json().catch(() => ({}))).error ?? `HTTP ${r.status}` }
   return { ok: true }
 }
-export async function updateSchedule(id: string, patch: Partial<{ label: string; prompt: string; schedule: Schedule; enabled: boolean; loopId: string; newLoop: { repo?: string; profiles?: string[]; vault?: string; mountAllLoops?: boolean } }>): Promise<boolean> {
+export async function updateSchedule(id: string, patch: Partial<{ label: string; prompt: string; schedule: Schedule; enabled: boolean; loopId: string; newLoop: { repo?: string; profiles?: string[]; vault?: string; mountAllLoops?: boolean } }>): Promise<{ ok: boolean; error?: string }> {
   const r = await apiFetch(`/api/schedules/${encodeURIComponent(id)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) })
-  return r.ok
+  if (!r.ok) return { ok: false, error: (await r.json().catch(() => ({}))).error ?? `HTTP ${r.status}` }
+  return { ok: true }
 }
 export async function deleteSchedule(id: string): Promise<boolean> {
   const r = await apiFetch(`/api/schedules/${encodeURIComponent(id)}`, { method: "DELETE" })
