@@ -2896,6 +2896,14 @@ app.post("/api/schedules", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}))
   if (typeof body.prompt !== "string" || !body.prompt.trim()) return c.json({ error: "prompt required" }, 400)
   if (!body.schedule || typeof body.schedule !== "object") return c.json({ error: "schedule required" }, 400)
+  // Mirror POST /loops privacy guard: mountAllLoops exposes every other loop's
+  // chats/workdir to the spawned loop — admin-only at create time.
+  if (body.newLoop && body.newLoop.mountAllLoops === true) {
+    const me = await findUser(userId)
+    if (!me || me.role !== "admin") {
+      return c.json({ error: "newLoop.mountAllLoops requires admin role" }, 403)
+    }
+  }
   try {
     const created = await createSchedule(userId, {
       label: typeof body.label === "string" ? body.label.slice(0, 120) : undefined,
@@ -2911,6 +2919,12 @@ app.post("/api/schedules", requireAuth, async (c) => {
 app.put("/api/schedules/:id", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
+  if (body.newLoop && body.newLoop.mountAllLoops === true) {
+    const me = await findUser(userId)
+    if (!me || me.role !== "admin") {
+      return c.json({ error: "newLoop.mountAllLoops requires admin role" }, 403)
+    }
+  }
   try {
     const updated = await updateSchedule(userId, c.req.param("id") ?? "", {
       label: typeof body.label === "string" ? body.label.slice(0, 120) : undefined,

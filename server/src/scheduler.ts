@@ -36,7 +36,7 @@ export type ScheduledTask = {
   /** Target an existing loop (continue it). Mutually exclusive with newLoop. */
   loopId?: string
   /** Create a fresh loop each fire. */
-  newLoop?: { repo?: string; profiles?: string[]; vault?: string }
+  newLoop?: { repo?: string; profiles?: string[]; vault?: string; mountAllLoops?: boolean }
   schedule: Schedule
   enabled: boolean
   createdAt: string
@@ -177,7 +177,7 @@ export async function listSchedules(userId: string): Promise<ScheduledTaskView[]
 
 export async function createSchedule(userId: string, input: {
   label?: string; prompt: string; loopId?: string;
-  newLoop?: { repo?: string; profiles?: string[]; vault?: string };
+  newLoop?: { repo?: string; profiles?: string[]; vault?: string; mountAllLoops?: boolean };
   schedule: Schedule; enabled?: boolean;
 }): Promise<ScheduledTaskView> {
   if (!input.prompt || !input.prompt.trim()) throw new Error("prompt required")
@@ -205,7 +205,7 @@ export async function createSchedule(userId: string, input: {
 
 export async function updateSchedule(userId: string, id: string, patch: {
   label?: string; prompt?: string; schedule?: Schedule; enabled?: boolean;
-  loopId?: string; newLoop?: { repo?: string; profiles?: string[]; vault?: string };
+  loopId?: string; newLoop?: { repo?: string; profiles?: string[]; vault?: string; mountAllLoops?: boolean };
 }): Promise<ScheduledTaskView | null> {
   if (patch.schedule) validateSchedule(patch.schedule)
   return withLock(async () => {
@@ -260,6 +260,7 @@ async function fireTask(t: ScheduledTask): Promise<{ ok: boolean; error?: string
         profiles: t.newLoop?.profiles,
         vault: t.newLoop?.vault,
         repo: t.newLoop?.repo,
+        mountAllLoops: t.newLoop?.mountAllLoops,
       })
       loopId = meta.id
     }

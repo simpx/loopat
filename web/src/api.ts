@@ -2377,7 +2377,7 @@ export type ScheduledTask = {
   label: string
   prompt: string
   loopId?: string
-  newLoop?: { repo?: string; profiles?: string[]; vault?: string }
+  newLoop?: { repo?: string; profiles?: string[]; vault?: string; mountAllLoops?: boolean }
   schedule: Schedule
   enabled: boolean
   createdAt: string
@@ -2391,12 +2391,12 @@ export async function listSchedules(): Promise<ScheduledTask[]> {
   if (!r.ok) return []
   return ((await r.json()).schedules ?? []) as ScheduledTask[]
 }
-export async function createSchedule(input: { label?: string; prompt: string; loopId?: string; newLoop?: { repo?: string; profiles?: string[]; vault?: string }; schedule: Schedule; enabled?: boolean }): Promise<{ ok: boolean; error?: string }> {
+export async function createSchedule(input: { label?: string; prompt: string; loopId?: string; newLoop?: { repo?: string; profiles?: string[]; vault?: string; mountAllLoops?: boolean }; schedule: Schedule; enabled?: boolean }): Promise<{ ok: boolean; error?: string }> {
   const r = await apiFetch("/api/schedules", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) })
   if (!r.ok) return { ok: false, error: (await r.json().catch(() => ({}))).error ?? `HTTP ${r.status}` }
   return { ok: true }
 }
-export async function updateSchedule(id: string, patch: Partial<{ label: string; prompt: string; schedule: Schedule; enabled: boolean; loopId: string }>): Promise<boolean> {
+export async function updateSchedule(id: string, patch: Partial<{ label: string; prompt: string; schedule: Schedule; enabled: boolean; loopId: string; newLoop: { repo?: string; profiles?: string[]; vault?: string; mountAllLoops?: boolean } }>): Promise<boolean> {
   const r = await apiFetch(`/api/schedules/${encodeURIComponent(id)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) })
   return r.ok
 }
