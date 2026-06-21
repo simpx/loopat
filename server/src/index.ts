@@ -1786,7 +1786,7 @@ async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?
   const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } } = {}
   if (Array.isArray(body.profiles)) {
     const { listProfiles } = await import("./profiles")
-    const known = new Set(await listProfiles(userId))
+    const known = new Set((await listProfiles(userId)).map((p) => p.name))
     out.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string" && known.has(p))
   }
   if (typeof body.vault === "string") {
@@ -1902,21 +1902,25 @@ app.get("/api/loop-stats", requireAuth, async (c) => {
 })
 
 app.get("/api/profiles", requireAuth, async (c) => {
-  // Profile = a subdir of `.loopat/profiles/` with a `.claude/` inside.
-  // No loopat-invented metadata file: `description` is pulled from the
-  // profile's CLAUDE.md frontmatter `description:` field (preferred) or
-  // its first heading (legacy fallback) — see extractProfileDescription.
+  // Profile = a subdir of `.loopat/profiles/` (workspace tier, shared via the
+  // user's knowledge repo) OR `personal/<u>/.loopat/profiles/` (personal tier,
+  // private). Each carries a `.claude/` subdir. When the same name exists in
+  // both tiers, the personal tier wins (see resolveProfileSource).
+  // `description` is pulled from the profile's CLAUDE.md frontmatter
+  // `description:` field (preferred) or its first heading (legacy fallback).
   const userId = c.get("userId") as string
   const { listProfiles } = await import("./profiles")
   const { extractProfileDescription } = await import("./tiers")
-  const { personalKnowledgeProfileClaudeMdPath } = await import("./paths")
+  const { personalKnowledgeProfileClaudeMdPath, personalProfileClaudeMdPath } = await import("./paths")
   const { existsSync } = await import("node:fs")
   const { readFile } = await import("node:fs/promises")
-  const names = await listProfiles(userId)
-  const profiles = await Promise.all(names.map(async (name) => {
-    const mdPath = personalKnowledgeProfileClaudeMdPath(userId, name)
+  const entries = await listProfiles(userId)
+  const profiles = await Promise.all(entries.map(async ({ name, tier }) => {
+    const mdPath = tier === "personal"
+      ? personalProfileClaudeMdPath(userId, name)
+      : personalKnowledgeProfileClaudeMdPath(userId, name)
     const md = existsSync(mdPath) ? await readFile(mdPath, "utf8").catch(() => null) : null
-    return { name, description: extractProfileDescription(md) ?? undefined }
+    return { name, tier, description: extractProfileDescription(md) ?? undefined }
   }))
   return c.json({ profiles })
 })

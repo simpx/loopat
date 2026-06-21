@@ -219,10 +219,10 @@ async function main() {
   }
 
   if (args.cmd === "list") {
-    const profiles = await listProfiles()
-    console.log(`Available profiles in ${LOOPAT_HOME}:`)
+    const profiles = await listProfiles(args.user)
+    console.log(`Available profiles for user "${args.user}" in ${LOOPAT_HOME}:`)
     if (profiles.length === 0) console.log("  (none)")
-    for (const p of profiles) console.log(`  · ${p}`)
+    for (const p of profiles) console.log(`  · ${p.name}  [${p.tier}]`)
     return
   }
 

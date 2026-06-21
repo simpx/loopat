@@ -532,7 +532,8 @@ export async function createLoop(opts: {
   } as LoopMeta
 }
 
-export type ProfileEntry = { name: string; description?: string }
+export type ProfileTier = "workspace" | "personal"
+export type ProfileEntry = { name: string; tier: ProfileTier; description?: string }
 export async function listProfiles(): Promise<ProfileEntry[]> {
   const r = await apiFetch(`/api/profiles`)
   if (!r.ok) return []
@@ -1856,7 +1857,7 @@ export type A2ASettings = {
   endpoint: string
   hasKey: boolean
   tokens: A2ATokenView[]
-  availableProfiles: string[]
+  availableProfiles: ProfileEntry[]
   availableVaults: string[]
   availableRepos: string[]
 }

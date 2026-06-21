@@ -40,7 +40,7 @@ import {
 } from "./session"
 import { listProfiles } from "./profiles"
 import { extractProfileDescription } from "./tiers"
-import { personalDir, personalKnowledgeProfileClaudeMdPath, loopWorkdir } from "./paths"
+import { personalDir, personalKnowledgeProfileClaudeMdPath, personalProfileClaudeMdPath, loopWorkdir } from "./paths"
 import { existsSync } from "node:fs"
 import { readFile, readdir, stat, lstat, realpath, mkdir, writeFile, rm } from "node:fs/promises"
 import { join, relative, resolve, normalize, dirname } from "node:path"
@@ -1147,11 +1147,13 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
   v1.get("/profiles", requireApiAuth, async (c) => {
     const userId = c.get("userId") as string
-    const names = await listProfiles(userId)
-    const profiles = await Promise.all(names.map(async (name) => {
-      const mdPath = personalKnowledgeProfileClaudeMdPath(userId, name)
+    const entries = await listProfiles(userId)
+    const profiles = await Promise.all(entries.map(async ({ name, tier }) => {
+      const mdPath = tier === "personal"
+        ? personalProfileClaudeMdPath(userId, name)
+        : personalKnowledgeProfileClaudeMdPath(userId, name)
       const md = existsSync(mdPath) ? await readFile(mdPath, "utf8").catch(() => null) : null
-      return { name, description: extractProfileDescription(md) ?? undefined }
+      return { name, tier, description: extractProfileDescription(md) ?? undefined }
     }))
     return c.json({ profiles })
   })
