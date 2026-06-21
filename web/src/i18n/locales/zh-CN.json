@@ -361,7 +361,9 @@
           "released_for_drive": "已释放驾驶权",
           "no_one_can_write_until_someone_takes_ove": "，在有人接管前无人可写入。",
           "drive": "驾驶",
-          "scroll_to_bottom": "滚动到底部"
+          "scroll_to_bottom": "滚动到底部",
+          "resume_auto_scroll_to_bottom": "恢复自动滚动到底部",
+          "auto_scroll_paused_click_to_resume": "自动滚动已暂停，点击恢复"
         },
         "Composer": {
           "remove_from_queue": "从队列中移除",

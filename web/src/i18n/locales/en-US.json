@@ -361,7 +361,9 @@
           "released_for_drive": "Released for drive",
           "no_one_can_write_until_someone_takes_ove": "— no one can write until someone takes over.",
           "drive": "Drive",
-          "scroll_to_bottom": "Scroll to bottom"
+          "scroll_to_bottom": "Scroll to bottom",
+          "resume_auto_scroll_to_bottom": "Resume auto-scroll to bottom",
+          "auto_scroll_paused_click_to_resume": "Auto-scroll paused — click to resume"
         },
         "Composer": {
           "remove_from_queue": "Remove from queue",
