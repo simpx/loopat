@@ -64,11 +64,21 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
   const containerRef = useRef<HTMLDivElement>(null);
   const vpRef = useRef<HTMLElement | null>(null);
 
-  // Custom scroll-to-bottom button — only shows when scrolled > 200px from bottom
+  // Custom scroll-to-bottom button — doubles as "stick-to-bottom" toggle.
+  // `stickToBottom` is the explicit mode: true = auto-follow new messages,
+  // false = user scrolled up, don't yank them back. Clicking the button
+  // re-enables stick mode AND jumps to bottom.
+  const [stickToBottom, setStickToBottom] = useState(true);
+  const stickToBottomRef = useRef(true);
+  // Keep a React-state mirror for the UI (button visibility) — derived from
+  // scroll position and stick mode.
   const [showScrollToBottom, setShowScrollToBottom] = useState(false);
   const scrollToBottom = useCallback(() => {
     const vp = vpRef.current;
     if (!vp) return;
+    stickToBottomRef.current = true;
+    setStickToBottom(true);
+    setShowScrollToBottom(false);
     vp.scrollTo({ top: vp.scrollHeight, behavior: "smooth" });
   }, []);
 
@@ -271,32 +281,32 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
     vpRef.current = vp;
     const nearBottom = () => vp.scrollTop + vp.clientHeight >= vp.scrollHeight - 120;
 
-    let userScrolledUp = false;
-    // Track upward wheel events so we can suppress auto-scroll immediately,
-    // before the user has scrolled past the 120px nearBottom() threshold.
-    // Without this, during rapid streaming the user can never escape the
-    // nearBottom() zone — each ResizeObserver tick yanks them back down.
-    let wheelUpTimer: ReturnType<typeof setTimeout> | null = null;
-    const onWheel = (e: WheelEvent) => {
-      if (e.deltaY < 0) {
-        userScrolledUp = true;
-        if (wheelUpTimer) clearTimeout(wheelUpTimer);
-        wheelUpTimer = setTimeout(() => {
-          wheelUpTimer = null;
-          if (nearBottom()) userScrolledUp = false;
-        }, 200);
+    // "stickToBottom" is an explicit mode (see state declaration above).
+    // The handlers below only ever flip it to false on genuine upward scroll;
+    // flipping back to true happens exclusively via scrollToBottom() (button
+    // click) or the initial/history-load snaps. This prevents the auto-scroll
+    // machinery from silently re-engaging while the user is reading up.
+    const unstick = () => {
+      if (stickToBottomRef.current) {
+        stickToBottomRef.current = false;
+        setStickToBottom(false);
       }
     };
+    // Upward wheel: flip stick mode off immediately, before the user has
+    // scrolled past the nearBottom() threshold — otherwise during rapid
+    // streaming each ResizeObserver tick yanks them back down.
+    const onWheel = (e: WheelEvent) => {
+      if (e.deltaY < 0) unstick();
+    };
     const onScroll = () => {
-      // Only reset userScrolledUp when near bottom if there's no pending
-      // upward-wheel timer — otherwise the onWheel handler's timer will
-      // decide once the user stops scrolling.
-      if (!wheelUpTimer && nearBottom()) {
-        userScrolledUp = false;
-      } else if (!nearBottom()) {
-        userScrolledUp = true;
-      }
-      setShowScrollToBottom(vp.scrollTop + vp.clientHeight < vp.scrollHeight - 200);
+      // Leaving the bottom zone ⇒ unstick. Staying near bottom does NOT
+      // re-stick — only the user clicking the button (or initial load) does.
+      if (!nearBottom()) unstick();
+      // Button visibility: show whenever we're far from bottom OR stick mode
+      // is off (so users can see + re-engage stick even if they're currently
+      // near the bottom after having scrolled up).
+      const farFromBottom = vp.scrollTop + vp.clientHeight < vp.scrollHeight - 200;
+      setShowScrollToBottom(farFromBottom || !stickToBottomRef.current);
       setShowHistoryButton(vp.scrollTop < 20 && hasHistoryRef.current);
       // Auto-load when scrolled near top
       if (vp.scrollTop < 40 && hasOlderRef.current && !loadingMoreRef.current) {
@@ -309,7 +319,7 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
     let timer: ReturnType<typeof setTimeout> | null = null;
     let suppressScroll = false;
     const scroll = () => {
-      if (didInitialScroll.current && userScrolledUp) return;
+      if (didInitialScroll.current && !stickToBottomRef.current) return;
       // After a programmatic scroll, briefly suppress re-triggers to break
       // the cycle: scrollTop change → content-visibility renders →
       // layout shift → ResizeObserver → scroll → ...
@@ -323,7 +333,8 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
         if (!loadingHistoryRef.current) {
           didInitialScroll.current = true;
         }
-        userScrolledUp = false;
+        stickToBottomRef.current = true;
+        setStickToBottom(true);
       }
       // Suppress ResizeObserver callbacks for 120ms after a programmatic
       // scroll to let content-visibility settle without re-triggering.
@@ -355,8 +366,9 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
       vp.scrollTop = target;
       vp.style.scrollBehavior = prevBehavior;
       anchor.active = false;
-      // Keep userScrolledUp true so the bottom-snap doesn't yank.
-      userScrolledUp = true;
+      // Keep stick mode off so the bottom-snap doesn't yank.
+      stickToBottomRef.current = false;
+      setStickToBottom(false);
       return true;
     };
     const ro = new ResizeObserver(() => {
@@ -370,7 +382,6 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
     return () => {
       ro.disconnect();
       if (timer) clearTimeout(timer);
-      if (wheelUpTimer) clearTimeout(wheelUpTimer);
       vp.removeEventListener("scroll", onScroll);
       vp.removeEventListener("wheel", onWheel);
     };
@@ -387,6 +398,8 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
         vp.scrollTop = vp.scrollHeight;
         vp.style.scrollBehavior = prev;
         didInitialScroll.current = true;
+        stickToBottomRef.current = true;
+        setStickToBottom(true);
       }
     }
     prevLoading.current = loadingHistory;
@@ -634,13 +647,22 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
         />
       )}
 
-      {/* Scroll-to-bottom button — bottom-right, outside viewport so it isn't clipped */}
+      {/* Scroll-to-bottom / stick-mode button — bottom-right, outside viewport so it isn't clipped.
+          Shows when far from bottom OR stick mode is off. Visual state:
+          - stick mode on (just "jump down"): neutral gray
+          - stick mode off (auto-follow paused): accent ring so user notices */}
       {showScrollToBottom && (
         <button
           type="button"
           onClick={scrollToBottom}
-          className="absolute bottom-40 right-4 z-20 flex h-7 w-7 items-center justify-center rounded-full bg-white border border-gray-200 shadow-sm text-gray-400 hover:text-gray-600 hover:border-gray-300 transition-all"
-          aria-label="Scroll to bottom"
+          className={
+            "absolute bottom-40 right-4 z-20 flex h-7 w-7 items-center justify-center rounded-full border shadow-sm transition-all " +
+            (stickToBottom
+              ? "bg-white border-gray-200 text-gray-400 hover:text-gray-600 hover:border-gray-300"
+              : "bg-white border-blue-400 text-blue-500 hover:bg-blue-50 ring-2 ring-blue-100")
+          }
+          aria-label={stickToBottom ? "Scroll to bottom" : "Resume auto-scroll to bottom"}
+          title={stickToBottom ? "Scroll to bottom" : "Auto-scroll paused — click to resume"}
         >
           <ArrowDownIcon className="h-3.5 w-3.5" />
         </button>
