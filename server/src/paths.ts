@@ -143,6 +143,18 @@ export const personalClaudeMdPath = (user: string) => join(personalClaudeDir(use
 export const personalSettingsPath = (user: string) => join(personalClaudeDir(user), "settings.json")
 export const personalSkillsDir = (user: string) => join(personalClaudeDir(user), "skills")
 export const personalAgentsDir = (user: string) => join(personalClaudeDir(user), "agents")
+// Personal profiles — per-user private profiles, parallel to workspace
+// profiles in knowledge/.loopat/profiles/. Same CC-native shape per profile
+// (.claude/ with settings.json + CLAUDE.md + skills/ + agents/). When a
+// personal profile shares a name with a workspace profile, the personal one
+// wins (resolveLoopPlan in profiles.ts).
+export const personalProfilesDir = (user: string) => join(personalLoopatDir(user), "profiles")
+export const personalProfileDir = (user: string, name: string) =>
+  join(personalProfilesDir(user), name)
+export const personalProfileClaudeDir = (user: string, name: string) =>
+  join(personalProfileDir(user, name), ".claude")
+export const personalProfileClaudeMdPath = (user: string, name: string) =>
+  join(personalProfileClaudeDir(user, name), "CLAUDE.md")
 // Composed output inside each loop's .claude/. Regenerated every spawn.
 // Plugin loading does NOT touch the loop's .claude/ — SDK loads plugins via
 // its `plugins` option (resolved from server cache; see plugin-installer.ts).

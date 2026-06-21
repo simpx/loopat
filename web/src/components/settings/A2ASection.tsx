@@ -4,7 +4,12 @@
  * that A2A-created loops use, and (re)generate the service key.
  */
 import { useEffect, useState } from "react"
-import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView, type A2ASkill } from "../../api"
+import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView, type A2ASkill, type ProfileEntry } from "../../api"
+
+function ProfileTierBadge({ tier }: { tier: "workspace" | "personal" }) {
+  const color = tier === "personal" ? "text-violet-600" : "text-gray-400"
+  return <span className={`ml-1 text-[9px] uppercase tracking-wide ${color}`}>{tier === "personal" ? "p" : "w"}</span>
+}
 
 function CopyRow({ label, value }: { label: string; value: string }) {
   const [copied, setCopied] = useState(false)
@@ -165,15 +170,17 @@ export function A2ASection() {
             <div className="flex flex-wrap gap-1.5">
               {a2a.availableProfiles.map((p) => (
                 <button
-                  key={p}
-                  onClick={() => toggleProfile(p)}
+                  key={`${p.tier}:${p.name}`}
+                  onClick={() => toggleProfile(p.name)}
                   className={`text-[11px] px-2 h-6 rounded border ${
-                    profiles.includes(p)
+                    profiles.includes(p.name)
                       ? "bg-gray-900 text-white border-gray-900"
                       : "bg-white text-gray-600 border-gray-300 hover:bg-gray-50"
                   }`}
+                  title={p.description}
                 >
-                  {p}
+                  {p.name}
+                  <ProfileTierBadge tier={p.tier} />
                 </button>
               ))}
             </div>
@@ -265,7 +272,7 @@ function TokenManager({
   onChanged,
 }: {
   tokens: A2ATokenView[]
-  availableProfiles: string[]
+  availableProfiles: ProfileEntry[]
   availableVaults: string[]
   endpoint: string
   onChanged: () => void
@@ -330,7 +337,7 @@ function TokenRow({
   onChanged,
 }: {
   token: A2ATokenView
-  availableProfiles: string[]
+  availableProfiles: ProfileEntry[]
   availableVaults: string[]
   endpoint: string
   onChanged: () => void
@@ -385,11 +392,13 @@ function TokenRow({
             {availableProfiles.length === 0 ? (
               <span className="text-[11px] text-gray-400 italic">no profiles in knowledge repo</span>
             ) : availableProfiles.map((p) => (
-              <button key={p} onClick={() => toggle(p)}
-                className={profiles.includes(p)
+              <button key={`${p.tier}:${p.name}`} onClick={() => toggle(p.name)}
+                title={p.description}
+                className={profiles.includes(p.name)
                   ? "text-[11px] px-2 h-6 rounded border border-gray-800 bg-gray-800 text-white"
                   : "text-[11px] px-2 h-6 rounded border border-gray-200 text-gray-600 hover:bg-gray-50"}>
-                {p}
+                {p.name}
+                <ProfileTierBadge tier={p.tier} />
               </button>
             ))}
           </div>
