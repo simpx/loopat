@@ -56,6 +56,9 @@ beforeAll(async () => {
   await writeFile(join(pDir, ".loopat", "vault", "secrets", "key.pem"), "secret-key")
   await writeFile(join(pDir, ".loopat", "vaults", "team", "pass.txt"), "password")
   await writeFile(join(pDir, ".loopat", ".claude", "CLAUDE.md"), "# system prompt")
+  // node_modules should be visible in personal-full (no extra filtering)
+  await mkdir(join(pDir, "node_modules", "some-pkg"), { recursive: true })
+  await writeFile(join(pDir, "node_modules", "some-pkg", "index.js"), "module.exports = {}")
 })
 
 function h(): Record<string, string> {
@@ -78,6 +81,13 @@ describe("personal-full: normal file CRUD", () => {
     expect(paths.filter((p: string) => p === ".loopat/vault" || p.startsWith(".loopat/vault/"))).toHaveLength(0)
     // .loopat/vaults must NOT appear
     expect(paths.filter((p: string) => p === ".loopat/vaults" || p.startsWith(".loopat/vaults/"))).toHaveLength(0)
+  })
+
+  test("node_modules is visible (no extra filtering beyond blocklist)", async () => {
+    const r = await app.request("/api/v1/context/personal-full/files", { headers: h() })
+    const { files } = await r.json() as any
+    const paths = files.map((f: any) => f.path)
+    expect(paths).toContain("node_modules")
   })
 
   test("list subdirectory", async () => {

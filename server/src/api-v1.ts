@@ -1651,7 +1651,6 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       try { entries = await readdir(dir, { withFileTypes: true }) } catch { return }
       for (const entry of entries) {
         if (count >= PERSONAL_CONTEXT_MAX_ENTRIES) break
-        if (entry.name === ".DS_Store" || entry.name === "node_modules") continue
         const fullPath = join(dir, entry.name)
         const relPath = relative(root, fullPath)
         // Skip blocked paths — entire subtree
