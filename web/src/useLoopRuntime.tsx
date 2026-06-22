@@ -2,6 +2,7 @@ import React, { createContext, useCallback, useContext, useEffect, useMemo, useR
 import { useExternalStoreRuntime, type AppendMessage } from "@assistant-ui/react"
 import type { PermissionMode } from "@/components/chat/PlanModeToggle"
 import { getVersion, getBuildInfo, type ModelEntry } from "@/api"
+import { resultIsError } from "@/lib/errorHint"
 
 // ── Slash-commands cache ──
 // Persists the last known slash commands per loopId so they're available
@@ -377,6 +378,11 @@ export interface TurnStats {
   ttftMs: number | null
   /** Sum of result.duration_ms across the turn's result events. */
   totalMs: number
+  /** True when the turn ended in a provider/SDK error (result.is_error /
+   *  error subtype / api_error_status >= 400). Gates the actionable error hint
+   *  so normal prose mentioning "access denied" etc. never triggers a false
+   *  error banner. */
+  isError?: boolean
 }
 
 /** Image attached to an outgoing user message. `data` is base64 *without* the
@@ -687,6 +693,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     ttftMs: number | null
     totalMs: number
     endMessageId: string | null
+    isError: boolean
   }>>(new Map())
   const [turnStatsVersion, setTurnStatsVersion] = useState(0)
   // The turn currently accumulating stats (its turnStartedAt) and the id of
@@ -1062,7 +1069,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     currentTurnIdRef.current = turnStartedAt
     currentTurnHeadIdRef.current = null
     if (!turnStatsRef.current.has(turnStartedAt)) {
-      turnStatsRef.current.set(turnStartedAt, { input: 0, output: 0, ttftMs: null, totalMs: 0, endMessageId: null })
+      turnStatsRef.current.set(turnStartedAt, { input: 0, output: 0, ttftMs: null, totalMs: 0, endMessageId: null, isError: false })
     }
   }, [turnStartedAt])
 
@@ -1074,8 +1081,10 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     const out = new Map<string, TurnStats>()
     for (const [, e] of turnStatsRef.current) {
       if (!e.endMessageId) continue
-      if (e.input <= 0 && e.output <= 0) continue
-      out.set(e.endMessageId, { input: e.input, output: e.output, ttftMs: e.ttftMs, totalMs: e.totalMs })
+      // Keep error turns even with zero token usage (a 403 can fail before any
+      // generation) so the error-hint gate can see them.
+      if (e.input <= 0 && e.output <= 0 && !e.isError) continue
+      out.set(e.endMessageId, { input: e.input, output: e.output, ttftMs: e.ttftMs, totalMs: e.totalMs, isError: e.isError })
     }
     return out
   }, [turnStatsVersion])
@@ -1406,6 +1415,9 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
                 if (typeof u?.output_tokens === "number") e.output += u.output_tokens
                 if (typeof m.duration_ms === "number") e.totalMs += m.duration_ms
                 if (currentTurnHeadIdRef.current) e.endMessageId = currentTurnHeadIdRef.current
+                // Sticky: once any result of the turn signals an error, the turn
+                // is failed. Drives the actionable error hint (errorHint.ts).
+                if (resultIsError(m)) e.isError = true
                 setTurnStatsVersion((v) => v + 1)
               }
             }
