@@ -840,13 +840,13 @@ export async function vaultBacklinks(vault: VaultId, path: string): Promise<Back
 // personal/<user>/.loopat/config.json. Physical clones stay on-demand at loop
 // creation. Edited via the /context/repos page.
 export type ContextRepoSpec = { name: string; git: string }
-export type ContextRepoRoster = { repos: ContextRepoSpec[] }
+export type ContextRepoRoster = { repos: ContextRepoSpec[]; knowledge?: { git: string } }
 
 export async function getContextRepos(): Promise<ContextRepoRoster> {
   const r = await apiFetch(`/api/context/repos`)
   if (!r.ok) return { repos: [] }
   const j = await r.json()
-  return { repos: (j.repos ?? []) as ContextRepoSpec[] }
+  return { repos: (j.repos ?? []) as ContextRepoSpec[], knowledge: j.knowledge }
 }
 
 export async function putContextRepos(roster: ContextRepoRoster): Promise<{ ok: boolean; error?: string }> {
