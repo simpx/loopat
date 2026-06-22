@@ -1869,14 +1869,38 @@ export async function pushPersonalToRemote(
  * rebuilt from origin if missing.
  */
 export async function ensureUiNotesWorktree(user: string): Promise<void> {
-  // Only BUILD the worktree when it's missing. Do NOT re-clone/fetch on every
-  // read — that made every notes file-open run ensureUserContext (2 gitlab
-  // fetches) + a worktree rebuild, which was noticeably laggy. Keeping notes
-  // fresh is the UI's background-sync job (POST /api/notes/refresh), same as
-  // knowledge's background pull — not this per-read setup.
-  if (existsSyncBase(join(uiNotesDir(user), ".git"))) return
-  await ensureUserContext(user).catch(() => {})
-  await ensurePerUserContextWorktree(personalNotesDir(user), uiNotesDir(user), `ui/${user}`)
+  const wt = uiNotesDir(user)
+  const notesDir = personalNotesDir(user)
+
+  // Read notes URL from knowledge config (local file read, no git fetch)
+  const kcfg = await loadKnowledgeConfig(user)
+  const expectedUrl = kcfg.notes?.git ?? ""
+
+  // Compare with current notes repo's remote URL
+  if (existsSyncBase(join(notesDir, ".git")) && expectedUrl) {
+    const currentRemote = await execFileP("git", ["-C", notesDir, "remote", "get-url", "origin"])
+      .then(r => r.stdout.trim()).catch(() => "")
+
+    if (currentRemote && isDifferentRepo(currentRemote, expectedUrl)) {
+      // URL changed → rm notes repo + worktree, re-clone
+      await rm(notesDir, { recursive: true, force: true })
+      await rm(wt, { recursive: true, force: true })
+      await mkdir(join(notesDir, ".."), { recursive: true })
+      const env = { ...process.env, GIT_TERMINAL_PROMPT: "0", GIT_SSH_COMMAND: sshCommandForUser(user) }
+      await execFileP("git", ["clone", "--", expectedUrl, notesDir], { env })
+    }
+  }
+
+  // Build worktree if missing or was cleared above
+  if (existsSyncBase(join(wt, ".git"))) {
+    try {
+      await execFileP("git", ["-C", wt, "rev-parse", "--git-dir"])
+      return
+    } catch {
+      try { await rm(wt, { recursive: true, force: true }) } catch {}
+    }
+  }
+  await ensurePerUserContextWorktree(notesDir, wt, `ui/${user}`)
 }
 
 /**
