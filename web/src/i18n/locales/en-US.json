@@ -1167,6 +1167,7 @@
         "new_dm": "New DM"
       },
       "ChatPage": {
+        "message": "Message",
         "send":"send",
         "spawn_failed": "spawn failed:",
         "close_sidebar": "close sidebar",

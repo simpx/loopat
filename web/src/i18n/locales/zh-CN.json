@@ -1167,6 +1167,7 @@
         "new_dm": "新建私信"
       },
       "ChatPage": {
+        "message": "消息",
         "send":"发送",
         "spawn_failed": "spawn 失败：",
         "close_sidebar": "关闭侧边栏",

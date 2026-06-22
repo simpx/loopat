@@ -677,7 +677,7 @@ export function ChatPage() {
                     }
                   }}
                   rows={1}
-                  placeholder={`Message ${convSigil(active)}${convDisplayName(active)}…`}
+                  placeholder={`${i18nT("auto.pages.ChatPage.message")} ${convSigil(active)}${convDisplayName(active)}…`}
                   className="field-sizing-content w-full max-h-40 min-h-10 resize-none bg-transparent px-1.5 py-1 text-sm text-gray-900 outline-none placeholder:text-gray-400"
                 />
                 <div className="flex items-center justify-between border-t border-gray-100 pt-2 px-0.5">
