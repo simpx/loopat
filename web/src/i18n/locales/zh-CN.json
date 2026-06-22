@@ -1167,6 +1167,7 @@
         "new_dm": "新建私信"
       },
       "ChatPage": {
+        "send":"发送",
         "spawn_failed": "spawn 失败：",
         "close_sidebar": "关闭侧边栏",
         "chat": "聊天",
@@ -1604,10 +1605,10 @@
   },
   "contextPage": {
     "subs": {
-      "knowledge": "Knowledge 知识库",
-      "notes": "Notes 笔记",
-      "personal": "Personal 个人",
-      "repos": "Repos 仓库"
+      "knowledge": "知识库",
+      "notes": "笔记",
+      "personal": "个人",
+      "repos": "仓库"
     }
   },
   "errorBoundary": {
