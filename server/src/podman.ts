@@ -59,7 +59,7 @@ import {
   loopDir,
   personalVaultMountsHomeDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, pickProvider } from "./config"
+import { loadConfig, loadPersonalConfig, parseDefault, pickProvider } from "./config"
 import { DEFAULT_VAULT, ensureVaultSshPerms, listVaultHomeMounts } from "./vaults"
 import { hostExecDir, writeHostShims } from "./host-exec"
 import { resolveSandboxClaudeBinary } from "./claude-binary"
@@ -444,6 +444,54 @@ export async function buildLoopEnv(opts: {
     if (pv.sonnet_model) env.ANTHROPIC_DEFAULT_SONNET_MODEL = pv.sonnet_model
     if (pv.haiku_model) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = pv.haiku_model
     if (pv.agent_model) env.CLAUDE_CODE_SUBAGENT_MODEL = pv.agent_model
+
+    // Default all four CC model-tier env vars to the user-selected
+    // provider+model. Most gateway providers serve only the picked model, so
+    // CC's built-in default tier names would 400/403 ("model not found" /
+    // "access denied"). Pinning every tier to the selected model keeps every
+    // CC request — including background/subagent ones — on a model the
+    // provider actually exposes.
+    //
+    // Resolution mirrors session.ts: explicit loop modelId override → personal
+    // default's modelId (when it points at this provider) → provider's first
+    // model. Precedence (highest→lowest):
+    //   1. user vault env (already spread into `env` above)
+    //   2. explicit per-tier provider config (opus_model / sonnet_model / haiku_model)
+    //   3. selected model (filled here only when tier is still unset)
+    const personalDefault = parseDefault(pCfg.default)
+    let selectedModel = opts.modelIdOverride
+    if (!selectedModel && personalDefault.modelId && personalDefault.providerName === resolved.name) {
+      selectedModel = personalDefault.modelId
+    }
+    selectedModel = selectedModel ?? pv.models[0]?.id
+
+    const tag = opts.loopId.slice(0, 8)
+    console.log(
+      `[loop:${tag}] model resolution: selected=${opts.modelIdOverride ?? "(none)"} ` +
+      `personalDefault=${personalDefault.providerName === resolved.name && personalDefault.modelId ? personalDefault.modelId : "(n/a)"} ` +
+      `provider=${resolved.name} → final=${selectedModel ?? "(provider default)"}`,
+    )
+
+    // Log user-explicitly-configured model tier env vars (from vaultEnvs only).
+    const USER_MODEL_VARS = [
+      "ANTHROPIC_DEFAULT_SONNET_MODEL",
+      "ANTHROPIC_DEFAULT_OPUS_MODEL",
+      "ANTHROPIC_DEFAULT_HAIKU_MODEL",
+      "ANTHROPIC_DEFAULT_FABLE_MODEL",
+    ] as const
+    const userConfigured = USER_MODEL_VARS.filter(k => pCfg.vaultEnvs[k] !== undefined)
+    if (userConfigured.length > 0) {
+      console.log(
+        `[loop:${tag}] user-configured model vars: ` +
+        userConfigured.map(k => `${k}=${pCfg.vaultEnvs[k]}`).join(" "),
+      )
+    }
+
+    if (selectedModel) {
+      for (const k of USER_MODEL_VARS) {
+        if (env[k] === undefined) env[k] = selectedModel
+      }
+    }
   }
 
   return env
