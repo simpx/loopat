@@ -96,14 +96,14 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
     setSyncing(false)
     setSyncNote(
       !r ? "刷新失败"
-        : r.updated ? `已拉取最新 (+${r.behind})`
-        : r.note ? r.note
-        : "已是最新",
+        : !r.ok ? r.error ?? "刷新失败"
+        : r.message === "already up to date" ? "已是最新"
+        : r.message ?? "已拉取最新",
     )
     setTimeout(() => setSyncNote(null), 3000)
   }, [refresh])
 
-  useEffect(() => { refresh() }, [refresh])
+  useEffect(() => { refreshTiers().then(() => refresh()) }, [refresh])
 
   const toggleExpand = (id: string) => {
     const next = new Set(expanded)
