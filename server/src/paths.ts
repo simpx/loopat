@@ -250,6 +250,21 @@ export const personalKnowledgeProfileClaudeDir = (user: string, name: string) =>
   join(personalKnowledgeProfileDir(user, name), ".claude")
 export const personalKnowledgeProfileClaudeMdPath = (user: string, name: string) =>
   join(personalKnowledgeProfileClaudeDir(user, name), "CLAUDE.md")
+export const personalKnowledgeProfileSettingsPath = (user: string, name: string) =>
+  join(personalKnowledgeProfileClaudeDir(user, name), "settings.json")
+export const personalKnowledgeProfileSkillsDir = (user: string, name: string) =>
+  join(personalKnowledgeProfileClaudeDir(user, name), "skills")
+export const personalKnowledgeProfileAgentsDir = (user: string, name: string) =>
+  join(personalKnowledgeProfileClaudeDir(user, name), "agents")
+
+export const personalKnowledgeTeamSettingsPath = (user: string) =>
+  join(personalKnowledgeTeamClaudeDir(user), "settings.json")
+export const personalKnowledgeTeamClaudeMdPath = (user: string) =>
+  join(personalKnowledgeTeamClaudeDir(user), "CLAUDE.md")
+export const personalKnowledgeTeamSkillsDir = (user: string) =>
+  join(personalKnowledgeTeamClaudeDir(user), "skills")
+export const personalKnowledgeTeamAgentsDir = (user: string) =>
+  join(personalKnowledgeTeamClaudeDir(user), "agents")
 export const workspaceProfileClaudeMdPath = (name: string) =>
   join(workspaceProfileClaudeDir(name), "CLAUDE.md")
 export const workspaceProfileSkillsDir = (name: string) =>
