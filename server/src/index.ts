@@ -1,6 +1,6 @@
 import rootPkg from "../../package.json" with { type: "json" }
 import { traceMiddleware, shutdownTracing } from "./tracer"
-import { Hono } from "hono"
+import { Hono, type Context } from "hono"
 import { cors } from "hono/cors"
 import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
@@ -1924,6 +1924,131 @@ app.get("/api/profiles", requireAuth, async (c) => {
   }))
   return c.json({ profiles })
 })
+
+// ── DingTalk binding gateway (Loopat frontend → configured agent gateway) ──
+// Browser never holds upstream AK/SK; this server signs + injects X-Loopat-User-Id.
+{
+  const {
+    bindingGatewayConfigured,
+    respondBindingGatewayNotConfigured,
+    bindingGatewayCall,
+    createDingTalkBindingAsUser,
+    revokeBindingToken,
+    pickBindingFields,
+    ProfileError,
+  } = await import("./dingtalk-binding-gateway")
+
+  // Returns a 400 for ProfileError, rethrows anything else. pickBindingFields may throw.
+  const withProfileGuard = (h: (c: Context) => Promise<Response>) => async (c: Context) => {
+    try { return await h(c) }
+    catch (e) {
+      if (e instanceof ProfileError) {
+        return c.json({ error: { code: "invalid_loopat_profiles", message: "loopatProfiles must be a JSON array of profile names" } }, 400)
+      }
+      throw e
+    }
+  }
+
+  // Wraps a handler with config-gate. Uses inferred handler type.
+  const wrap = (h: (c: Context) => Promise<Response>) => async (c: Context) => {
+    if (!bindingGatewayConfigured()) return respondBindingGatewayNotConfigured(c)
+    return h(c)
+  }
+
+  app.get("/api/dingtalk-bindings", requireAuth, wrap(async (c) => {
+    const query: Record<string, string> = {}
+    for (const k of ["mine", "externalOwnerId"]) {
+      const v = c.req.query(k)
+      if (v) query[k] = v
+    }
+    const r = await bindingGatewayCall(c, { method: "GET", bizpath: "/bindings", query })
+    return c.json(r.json, r.status as any)
+  }))
+
+  app.get("/api/dingtalk-bindings/:id", requireAuth, wrap(async (c) => {
+    const r = await bindingGatewayCall(c, { method: "GET", bizpath: `/bindings/${c.req.param("id")}` })
+    return c.json(r.json, r.status as any)
+  }))
+
+  app.post("/api/dingtalk-bindings", requireAuth, wrap(withProfileGuard(async (c) => {
+    const body = await c.req.json().catch(() => ({}))
+    const f = pickBindingFields(body)
+    // Required for a DingTalk binding.
+    if (!f.name || !f.dingtalkClientId || !f.dingtalkClientSecret) {
+      return c.json({ error: { code: "invalid_request_error", message: "name / dingtalkClientId / dingtalkClientSecret are required" } }, 400)
+    }
+    const r = await createDingTalkBindingAsUser(c, f)
+    // Augment the response so the frontend can show the orphan-token hint.
+    const augmented =
+      r.tokenOrphaned && r.json && typeof r.json === "object"
+        ? { ...(r.json as object), tokenOrphaned: true, orphanedTokenLabel: `dingtalk:${f.name}`.slice(0, 64) }
+        : r.json
+    return c.json(augmented, r.status as any)
+  })))
+
+  app.put("/api/dingtalk-bindings/:id", requireAuth, wrap(withProfileGuard(async (c) => {
+    const body = await c.req.json().catch(() => ({}))
+    const f = pickBindingFields(body)
+    // Forward only allowlisted, non-empty fields; the binding gateway skips unchanged ones.
+    const forward: Record<string, unknown> = {}
+    for (const [k, v] of Object.entries(f)) if (v !== undefined) forward[k] = v
+    const r = await bindingGatewayCall(c, { method: "PUT", bizpath: `/bindings/${c.req.param("id")}`, body: forward })
+    return c.json(r.json, r.status as any)
+  })))
+
+  app.delete("/api/dingtalk-bindings/:id", requireAuth, wrap(async (c) => {
+    const query: Record<string, string> = {}
+    const hard = c.req.query("hard")
+    if (hard) query.hard = hard
+    const r = await bindingGatewayCall(c, { method: "DELETE", bizpath: `/bindings/${c.req.param("id")}`, query })
+    // On successful delete, best-effort auto-revoke the Loopat token that was
+    // auto-generated for this binding (recorded at create time). Append the
+    // revoke status at top level so the frontend can warn appropriately:
+    //   revoked / no_mapping / revoke_failed
+    // IMPORTANT: must check BOTH HTTP status AND business-level success to avoid
+    // revoking a token when the upstream returns 200 + { success: false }.
+    const businessOk =
+      r.status >= 200 && r.status < 300 &&
+      !(r.json && typeof r.json === "object" && (r.json as any).success === false)
+    let revokeStatus: "revoked" | "no_mapping" | "revoke_failed" | undefined
+    let revokedTokenId: string | null = null
+    if (businessOk) {
+      try {
+        const id = Number(c.req.param("id"))
+        const { getRequestUserId } = await import("./auth")
+        const userId = getRequestUserId(c)
+        if (userId && Number.isFinite(id)) {
+          const rev = await revokeBindingToken(userId, id)
+          revokeStatus = rev.reason
+          revokedTokenId = rev.tokenId
+          if (rev.reason === "revoke_failed") {
+            console.warn(`[binding-gateway] binding ${id} deleted but token ${rev.tokenId} auto-revoke failed for user=${userId}`)
+          }
+        }
+      } catch (e: any) {
+        console.warn(`[binding-gateway] auto-revoke on delete failed: ${e?.message ?? e}`)
+        revokeStatus = "revoke_failed"
+      }
+    }
+    const base = (r.json && typeof r.json === "object" ? r.json : {}) as object
+    return c.json({ ...base, tokenRevoked: revokeStatus === "revoked", revokeStatus, revokedTokenId }, r.status as any)
+  }))
+
+  app.post("/api/dingtalk-bindings/:id/test", requireAuth, wrap(async (c) => {
+    const r = await bindingGatewayCall(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/test` })
+    return c.json(r.json, r.status as any)
+  }))
+
+  app.post("/api/dingtalk-bindings/:id/enable", requireAuth, wrap(async (c) => {
+    const r = await bindingGatewayCall(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/enable` })
+    return c.json(r.json, r.status as any)
+  }))
+
+  app.post("/api/dingtalk-bindings/:id/disable", requireAuth, wrap(async (c) => {
+    const r = await bindingGatewayCall(c, { method: "POST", bizpath: `/bindings/${c.req.param("id")}/disable` })
+    return c.json(r.json, r.status as any)
+  }))
+}
 
 app.post("/api/loops", requireAuth, async (c) => {
   const userId = c.get("userId") as string
@@ -3879,7 +4004,7 @@ if (podmanProbe.ok) {
 const bootReady = await printBootstrapBanner(cfg)
 console.log(`[loopat] v${rootPkg.version}`)
 
-if (podmanProbe.ok) {
+if (podmanProbe.ok && !process.env.LOOPAT_SKIP_SANDBOX_IMAGE) {
   // Build the sandbox base image now so the first loop opens instantly. Skips
   // immediately when the image for this Containerfile already exists.
   try {
@@ -3889,6 +4014,8 @@ if (podmanProbe.ok) {
   } catch (e: any) {
     console.warn(`[loopat] sandbox image build failed: ${e?.message ?? e}; loopat will retry when you open a loop`)
   }
+} else if (process.env.LOOPAT_SKIP_SANDBOX_IMAGE) {
+  console.warn(`[loopat] sandbox image prepare SKIPPED (LOOPAT_SKIP_SANDBOX_IMAGE set)`)
 }
 
 // === Everything ready — open the port ====================================

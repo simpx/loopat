@@ -1909,6 +1909,126 @@ export async function deleteA2AToken(tokenId: string): Promise<boolean> {
   return r.ok
 }
 
+// ── DingTalk binding (via configured agent gateway) ──────────────────────────────
+// The browser never holds upstream AK/SK; these hit Loopat's own gateway proxy which
+// signs + injects X-Loopat-User-Id. The binding gateway stores the binding; loopatToken is
+// auto-generated server-side, so it's not in any of these shapes.
+export type DingTalkBinding = {
+  id: number
+  name: string
+  platform: string
+  description: string | null
+  dingtalkClientId: string | null
+  dingtalkRobotCode: string | null
+  loopatToken: string | null          // masked (la_***xxxx)
+  loopatProfiles: string | null        // JSON array string, e.g. '["default"]'
+  loopatVault: string | null
+  enabled: boolean
+  creatorId: string
+  creatorName: string | null
+  externalOwnerId: string | null
+  createdAt: string | null
+  updatedAt: string | null
+}
+
+export type DingTalkBindingInput = {
+  name: string
+  dingtalkClientId: string
+  dingtalkClientSecret: string
+  description?: string
+  /** array; serialized to a JSON array string by the backend proxy */
+  loopatProfiles?: string[]
+  loopatVault?: string
+}
+
+export type DingTalkBindingPatch = Partial<{
+  name: string
+  description: string
+  dingtalkClientId: string
+  dingtalkClientSecret: string
+  loopatProfiles: string[]
+  loopatVault: string
+}>
+
+export type DingTalkBindingCreateResult = {
+  binding?: DingTalkBinding
+  tokenOrphaned?: boolean
+  orphanedTokenLabel?: string
+  error?: string
+}
+
+async function parseBindingGateway(r: Response): Promise<{ ok: boolean; status: number; data?: any; error?: string }> {
+  const text = await r.text()
+  let data: any = null
+  try { data = text ? JSON.parse(text) : null } catch { data = { raw: text.slice(0, 200) } }
+  // The binding gateway may wrap responses in { success, errorCode }; proxy errors use { error: {...} }.
+  const ok = r.ok && data?.success !== false
+  return { ok, status: r.status, data, error: data?.errorMsg || data?.error?.message }
+}
+
+export async function listDingTalkBindings(): Promise<DingTalkBinding[]> {
+  const r = await apiFetch(`/api/dingtalk-bindings`)
+  const p = await parseBindingGateway(r)
+  if (!p.ok || !p.data) return []
+  const content = p.data.content ?? p.data
+  return Array.isArray(content) ? content : []
+}
+
+export async function getDingTalkBinding(id: number): Promise<DingTalkBinding | null> {
+  const r = await apiFetch(`/api/dingtalk-bindings/${id}`)
+  const p = await parseBindingGateway(r)
+  if (!p.ok) return null
+  return (p.data.content ?? p.data) ?? null
+}
+
+export async function createDingTalkBinding(input: DingTalkBindingInput): Promise<DingTalkBindingCreateResult> {
+  const r = await apiFetch(`/api/dingtalk-bindings`, {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(input),
+  })
+  const p = await parseBindingGateway(r)
+  return {
+    binding: p.ok ? (p.data.content ?? p.data) : undefined,
+    tokenOrphaned: p.data?.tokenOrphaned === true,
+    orphanedTokenLabel: p.data?.orphanedTokenLabel,
+    error: p.error,
+  }
+}
+
+export async function updateDingTalkBinding(id: number, patch: DingTalkBindingPatch): Promise<boolean> {
+  const r = await apiFetch(`/api/dingtalk-bindings/${id}`, {
+    method: "PUT",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify(patch),
+  })
+  const p = await parseBindingGateway(r)
+  return p.ok
+}
+
+export async function deleteDingTalkBinding(id: number, hard = false): Promise<{ ok: boolean; tokenRevoked?: boolean; revokeStatus?: "revoked" | "no_mapping" | "revoke_failed"; revokedTokenId?: string | null }> {
+  const r = await apiFetch(`/api/dingtalk-bindings/${id}?hard=${hard}`, { method: "DELETE" })
+  const text = await r.text()
+  let data: any = null
+  try { data = text ? JSON.parse(text) : null } catch { /* non-json */ }
+  const ok = r.ok && data?.success !== false
+  return { ok, tokenRevoked: data?.tokenRevoked, revokeStatus: data?.revokeStatus, revokedTokenId: data?.revokedTokenId }
+}
+
+export async function testDingTalkBinding(id: number): Promise<{ loopatOk: boolean; loopatDetail: string; dingtalkOk: boolean | null; dingtalkDetail: string | null } | null> {
+  const r = await apiFetch(`/api/dingtalk-bindings/${id}/test`, { method: "POST" })
+  const p = await parseBindingGateway(r)
+  if (!p.ok) return null
+  const c = p.data.content ?? p.data
+  return c
+}
+
+export async function setDingTalkBindingEnabled(id: number, enabled: boolean): Promise<boolean> {
+  const r = await apiFetch(`/api/dingtalk-bindings/${id}/${enabled ? "enable" : "disable"}`, { method: "POST" })
+  const p = await parseBindingGateway(r)
+  return p.ok
+}
+
 export type McpServerInventory = { servers: McpServerEntry[] }
 
 export async function reprobeMcpServers(url?: string): Promise<void> {

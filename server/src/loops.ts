@@ -89,6 +89,10 @@ function runExclusive<T>(key: string, fn: () => Promise<T>): Promise<T> {
   return next
 }
 
+export function withPersonalRepoLock<T>(userId: string, fn: () => Promise<T>): Promise<T> {
+  return runExclusive(`personal:${userId}`, fn)
+}
+
 export type LoopMeta = {
   id: string
   title: string
@@ -1550,7 +1554,7 @@ export async function inspectPersonalDirty(userId: string): Promise<PersonalDirt
  * Stage + commit + push everything in personal/<user>/. Best-effort. If
  * there's nothing to commit but there are unpushed commits, just push.
  */
-export async function syncPersonalToRemote(
+async function syncPersonalToRemoteUnlocked(
   userId: string,
 ): Promise<{ ok: true } | { ok: false, error: string }> {
   const dir = personalDir(userId)
@@ -1625,6 +1629,12 @@ export async function syncPersonalToRemote(
     return { ok: false, error: `push failed: ${stderr || e?.message || e}` }
   }
   return { ok: true }
+}
+
+export async function syncPersonalToRemote(
+  userId: string,
+): Promise<{ ok: true } | { ok: false, error: string }> {
+  return withPersonalRepoLock(userId, () => syncPersonalToRemoteUnlocked(userId))
 }
 
 /**
@@ -1710,7 +1720,7 @@ export type PersonalPullResult =
   | { ok: true; message: string }
   | { ok: false; error: string; conflict?: boolean; files?: string[]; needsStash?: boolean }
 
-export async function pullPersonalFromRemote(
+async function pullPersonalFromRemoteUnlocked(
   userId: string,
   opts?: { force?: boolean },
 ): Promise<PersonalPullResult> {
@@ -1758,6 +1768,13 @@ export async function pullPersonalFromRemote(
   return { ok: true, message: `aligned to origin/${branch}` }
 }
 
+export async function pullPersonalFromRemote(
+  userId: string,
+  opts?: { force?: boolean },
+): Promise<PersonalPullResult> {
+  return withPersonalRepoLock(userId, () => pullPersonalFromRemoteUnlocked(userId, opts))
+}
+
 /**
  * Push = land this checkout on origin (the SoT). Commits local edits, rebases
  * onto origin/<branch> (held back on a real conflict — never a blind merge),
@@ -1768,7 +1785,7 @@ export type PersonalPushResult =
   | { ok: true; message: string }
   | { ok: false; error: string; conflict?: boolean; files?: string[]; needsPull?: boolean }
 
-export async function pushPersonalToRemote(
+async function pushPersonalToRemoteUnlocked(
   userId: string,
 ): Promise<PersonalPushResult> {
   const dir = personalDir(userId)
@@ -1803,6 +1820,12 @@ export async function pushPersonalToRemote(
     return { ok: false, error: `push failed: ${stderr || e?.message || e}`, needsPull: true }
   }
   return { ok: true, message: c.committed ? "committed and pushed" : "pushed" }
+}
+
+export async function pushPersonalToRemote(
+  userId: string,
+): Promise<PersonalPushResult> {
+  return withPersonalRepoLock(userId, () => pushPersonalToRemoteUnlocked(userId))
 }
 
 /**
