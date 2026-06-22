@@ -14,7 +14,7 @@ import { test, expect } from "bun:test"
 
 process.env.LOOPAT_HOME ??= `/tmp/loopat-egress-${process.pid}`
 
-const { getSession } = await import("../src/session")
+const { getSession, gatewayNeedsRebuild } = await import("../src/session")
 
 test("restartOnNextMessage tears down the egress gateway so the next ensureStarted rebuilds it", () => {
   const s: any = getSession(`egress-respawn-${process.pid}`)
@@ -38,4 +38,20 @@ test("restartOnNextMessage is a no-op on a session with no gateway", () => {
   s.restartOnNextMessage()
   expect(s.gateway).toBeNull()
   expect(s.gatewayUpstream).toBeNull()
+})
+
+test("gatewayNeedsRebuild: rebuild when no gateway yet", () => {
+  expect(gatewayNeedsRebuild(null, null, "https://dashscope.example/v1")).toBe(true)
+})
+
+test("gatewayNeedsRebuild: reuse the live gateway when upstream is unchanged", () => {
+  // Same-provider next turn must NOT rebuild — rebuilding would churn the port
+  // and sever in-flight CC→gateway streams ("socket connection was closed").
+  const gw = { port: 35279 }
+  expect(gatewayNeedsRebuild(gw, "https://dashscope.example/v1", "https://dashscope.example/v1")).toBe(false)
+})
+
+test("gatewayNeedsRebuild: rebuild when the resolved upstream changes (provider switch)", () => {
+  const gw = { port: 35279 }
+  expect(gatewayNeedsRebuild(gw, "https://idealab.example/v1", "https://dashscope.example/v1")).toBe(true)
 })

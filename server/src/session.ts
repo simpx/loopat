@@ -243,6 +243,26 @@ export function stripImagesFromContent(content: any[]): { content: any[]; remove
   return { content: filtered, removed }
 }
 
+/**
+ * Whether the per-loop egress gateway must be (re)built for `upstream`.
+ *
+ * Pure decision so it can be unit-tested without booting a real gateway. Returns
+ * true only when there is no live gateway yet, or the resolved upstream actually
+ * changed (genuine provider/model switch). A same-upstream next turn returns
+ * false so the live gateway is reused — rebuilding unconditionally would churn
+ * the OS-ephemeral port and stop the running gateway, severing any in-flight
+ * CC→gateway stream (undici "socket connection was closed unexpectedly"). The
+ * respawn-misroute case is handled separately by restartOnNextMessage() nulling
+ * the gateway, after which this returns true on the next ensureStarted.
+ */
+export function gatewayNeedsRebuild(
+  gateway: unknown,
+  gatewayUpstream: string | null,
+  upstream: string,
+): boolean {
+  return !gateway || gatewayUpstream !== upstream
+}
+
 class LoopSession {
   id: string
   private q: Query | null = null
@@ -493,11 +513,21 @@ class LoopSession {
     // endpoint (e.g. a deepseek model forwarded to idealab → "模型不存在").
     const gatewayUpstream = extraEnv.ANTHROPIC_BASE_URL ?? provider.baseUrl
     const tag = loopId.slice(0, 8)
-    if (this.gateway) { try { this.gateway.stop() } catch {} }
-    this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE)
-    this.gatewayUpstream = gatewayUpstream
-    console.log(`[gw:${tag}] gateway port=${this.gateway.port} upstream=${gatewayUpstream.slice(0, 40)}`)
-    extraEnv.ANTHROPIC_BASE_URL = `http://host.containers.internal:${this.gateway.port}`
+    // Rebuild ONLY when the resolved upstream actually changes (or there is no
+    // gateway yet). Rebuilding unconditionally on every ensureStarted churns the
+    // OS-ephemeral port and stops the live gateway — which severs any in-flight
+    // CC→gateway stream and surfaces as undici "socket connection was closed
+    // unexpectedly", interrupting the running turn. The respawn-misroute case is
+    // already covered by restartOnNextMessage() nulling this.gateway /
+    // this.gatewayUpstream, so a genuine provider switch still rebuilds here via
+    // the upstream diff; a same-provider next turn reuses the live gateway.
+    if (gatewayNeedsRebuild(this.gateway, this.gatewayUpstream, gatewayUpstream)) {
+      if (this.gateway) { try { this.gateway.stop() } catch {} }
+      this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE)
+      this.gatewayUpstream = gatewayUpstream
+      console.log(`[gw:${tag}] gateway port=${this.gateway.port} upstream=${gatewayUpstream.slice(0, 40)}`)
+    }
+    extraEnv.ANTHROPIC_BASE_URL = `http://host.containers.internal:${this.gateway!.port}`
 
     let modelId: string | undefined = meta.config?.default_model_id
     if (!modelId) {
