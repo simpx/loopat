@@ -19,7 +19,22 @@
 import { readFileSync, readdirSync, statSync, writeFileSync } from "node:fs"
 import { dirname, join, relative } from "node:path"
 import { fileURLToPath } from "node:url"
-import ts from "typescript"
+
+const fix = process.argv.includes("--fix")
+const checkOnly = process.argv.includes("--check")
+const showAll = process.argv.includes("--all") || process.argv.includes("--extract")
+
+let ts = null
+if (process.env.I18N_SCAN_DISABLE_TYPESCRIPT !== "1") {
+  try {
+    ts = (await import("typescript")).default
+  } catch (error) {
+    if (!checkOnly) {
+      console.error("typescript is required for AST i18n scanning. Install dependencies or run --check for CI-only validation.")
+      throw error
+    }
+  }
+}
 
 const SCRIPT_DIR = dirname(fileURLToPath(import.meta.url))
 const ROOT = join(SCRIPT_DIR, "..")
@@ -66,10 +81,6 @@ const UI_CALL_NAMES = new Set([
   "setMsg",
   "setPendingNotice",
 ])
-
-const fix = process.argv.includes("--fix")
-const checkOnly = process.argv.includes("--check")
-const showAll = process.argv.includes("--all") || process.argv.includes("--extract")
 
 function walk(dir, out = []) {
   for (const name of readdirSync(dir)) {
@@ -441,6 +452,27 @@ function scanFile(file, en, zh) {
   return hits
 }
 
+function scanFileFallback(file) {
+  const content = readFileSync(file, "utf8")
+  return content
+    .split(/\r?\n/)
+    .flatMap((line, index) => {
+      if (!CHINESE_RE.test(line)) return []
+      const trimmed = line.trim()
+      if (/^(\/\/|\*|\/\*)/.test(trimmed)) return []
+      if (/\/.*[\u4e00-\u9fff].*\//.test(trimmed)) return []
+      const text = cleanText(line).slice(0, 80)
+      if (!text || /i18n\/locales/.test(file)) return []
+      return [{
+        file: relative(ROOT, file),
+        line: index + 1,
+        text,
+        key: "(typescript unavailable)",
+        fixable: false,
+      }]
+    })
+}
+
 function checkCompleteness(en) {
   const baseKeys = new Set(flattenKeys(en))
   const locales = readdirSync(LOCALES_DIR)
@@ -460,7 +492,10 @@ const zhPath = join(LOCALES_DIR, `${ZH_LOCALE}.json`)
 const en = loadJson(enPath)
 const zh = loadJson(zhPath)
 const files = walk(WEB_SRC)
-const hardcoded = files.flatMap((file) => scanFile(file, en, zh))
+const astAvailable = !!ts
+const hardcoded = astAvailable
+  ? files.flatMap((file) => scanFile(file, en, zh))
+  : files.flatMap((file) => scanFileFallback(file))
 
 if (fix) {
   saveJson(enPath, en)
@@ -493,6 +528,7 @@ function printReport() {
 
   console.log("\n### Stats\n")
   console.log(`- scanned files: ${files.length}`)
+  console.log(`- scanner: ${astAvailable ? "typescript AST" : "fallback text scan (typescript unavailable)"}`)
   console.log(`- candidates: ${hardcoded.length}`)
   console.log(`- fixable candidates: ${hardcoded.filter((hit) => hit.fixable).length}`)
   console.log(`- chinese candidates: ${hardcoded.filter((hit) => CHINESE_RE.test(hit.text)).length}`)
