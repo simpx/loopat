@@ -14,6 +14,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { useLoopRuntimeExtra, type TurnStats } from "@/useLoopRuntime";
+import { classifyErrorHint } from "@/lib/errorHint";
 import { cn } from "@/lib/utils";
 import ErrorBoundary from "./ErrorBoundary";
 import MessageCopyButton from "./MessageCopyButton";
@@ -404,26 +405,18 @@ export default function AssistantMessage() {
   // recent user message verbatim. Skip on bash echo messages (upstream guard).
   const showRetry = !isRunning && isLast && !textContent.startsWith("```bash");
 
-  // Classify the last failed turn so the hint is actionable AND accurate.
-  // Provider errors get retried by the SDK and often surface as a cryptic
-  // "Unable to connect to API (ConnectionRefused)" — but the real cause is just
-  // as often throttling / quota, model-access, or a bad request as a wrong key.
-  // Don't blame the API key when it isn't one: match the specific signature and
-  // fall back to a neutral message (NOT "key invalid") for bare ConnectionRefused.
+  // Actionable hint for a FAILED turn. Gate strictly on the turn's structural
+  // error signal (turnStats.isError, from the SDK result frame's is_error /
+  // error subtype / api_error_status) — NOT on the message text. A loop doing
+  // model-ops / CI work legitimately writes "access denied" / "未开通" /
+  // "API Error: 403" etc. in normal output; classifying raw prose painted a
+  // false error banner on successful messages (and re-painted it on every
+  // reload). Only once we know the turn actually errored do we classify the
+  // text to choose the most specific hint. See lib/errorHint.ts.
   const errorHint = ((): { title: string; body: string } | null => {
     if (isRunning || !isLast || !textContent) return null
-    const t = textContent;
-    if (/429|throttl|exceeded your current quota|token[-\s]?limit|rate ?limit|too many requests|限流|配额/i.test(t))
-      return { title: "模型提供方限流 / 配额超限", body: "该 provider / workspace 的 token 配额或调用频率到上限了。请提升配额,或降低调用频率(调稀定时任务、减少并发)后" };
-    if (/access denied|accessdenied|model access denied|无访问权限|未开通|not authorized/i.test(t))
-      return { title: "模型访问被拒 · 未开通或无权限", body: "当前 API key / 账号未开通这个模型。请到 provider 控制台开通该模型后" };
-    if (/invalid api[-\s]?key|无效的\s*api\s*key|invalid_api_key|unauthorized|api error:\s*401/i.test(t))
-      return { title: "API key 无效或缺失", body: "请到 Settings → AI Providers 检查 / 更新 API key(workspace 的 key 需填明文),改好后" };
-    if (/invalid\s?parameter|unexpected item type|messages input is invalid/i.test(t))
-      return { title: "请求内容不被模型接受", body: "本轮历史可能含该模型不支持的内容(图片 / 思考块)或参数。换用支持的模型、或清理历史后" };
-    if (/unable to connect to api|connectionrefused|failed to authenticate|模型提供方错误|api error:\s*[45]\d\d|event:\s*error/i.test(t))
-      return { title: "模型调用失败", body: "可能是鉴权失败、限流 / 配额超限、或服务暂不可用(不一定是网络)。请检查 API key 与配额后" };
-    return null;
+    if (!turnStatsByMessageId.get(messageId)?.isError) return null
+    return classifyErrorHint(textContent)
   })();
 
   const contentRef = useRef<HTMLDivElement | null>(null);
