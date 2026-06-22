@@ -99,14 +99,14 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
     setSyncing(false)
     setSyncNote(
       !r ? t("settings.refreshFailed")
-        : r.updated ? t("settings.pulledLatest", { count: r.behind })
-        : r.note ? r.note
-        : t("settings.upToDate"),
+        : !r.ok ? r.error ?? t("settings.refreshFailed")
+        : r.message === "already up to date" ? t("settings.upToDate")
+        : r.message ?? t("settings.pulledLatest", { count: 0 }),
     )
     setTimeout(() => setSyncNote(null), 3000)
   }, [refresh, t])
 
-  useEffect(() => { refresh() }, [refresh])
+  useEffect(() => { refreshTiers().then(() => refresh()) }, [refresh])
 
   const toggleExpand = (id: string) => {
     const next = new Set(expanded)

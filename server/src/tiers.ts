@@ -13,18 +13,18 @@ import {
   personalSettingsPath,
   personalSkillsDir,
   personalAgentsDir,
-  workspaceProfilesDir,
-  workspaceProfileClaudeDir,
-  workspaceProfileDir,
-  workspaceProfileSettingsPath,
-  workspaceProfileClaudeMdPath,
-  workspaceProfileSkillsDir,
-  workspaceProfileAgentsDir,
-  workspaceTeamClaudeDir,
-  workspaceTeamSettingsPath,
-  workspaceTeamClaudeMdPath,
-  workspaceTeamSkillsDir,
-  workspaceTeamAgentsDir,
+  personalKnowledgeProfilesDir,
+  personalKnowledgeProfileClaudeDir,
+  personalKnowledgeProfileDir,
+  personalKnowledgeProfileSettingsPath,
+  personalKnowledgeProfileClaudeMdPath,
+  personalKnowledgeProfileSkillsDir,
+  personalKnowledgeProfileAgentsDir,
+  personalKnowledgeTeamClaudeDir,
+  personalKnowledgeTeamSettingsPath,
+  personalKnowledgeTeamClaudeMdPath,
+  personalKnowledgeTeamSkillsDir,
+  personalKnowledgeTeamAgentsDir,
 } from "./paths"
 import { countToolchainTools } from "./loop-stats"
 
@@ -194,8 +194,8 @@ export async function getTiers(user: string, isAdmin: boolean): Promise<TiersRes
   let merged: Record<string, any> = {}
 
   // 1. Team tier
-  const teamDir = workspaceTeamClaudeDir()
-  const teamSettings = await readJsonOrNull(workspaceTeamSettingsPath())
+  const teamDir = personalKnowledgeTeamClaudeDir(user)
+  const teamSettings = await readJsonOrNull(personalKnowledgeTeamSettingsPath(user))
   tiers.push({
     id: "team",
     label: "Team",
@@ -204,24 +204,24 @@ export async function getTiers(user: string, isAdmin: boolean): Promise<TiersRes
     editable: isAdmin,
     managedBy: "admin",
     settings: teamSettings,
-    claudeMd: await readMdOrNull(workspaceTeamClaudeMdPath()),
+    claudeMd: await readMdOrNull(personalKnowledgeTeamClaudeMdPath(user)),
     ...settingsSummary(teamSettings),
-    skillCount: await countDir(workspaceTeamSkillsDir()),
-    agentCount: await countDir(workspaceTeamAgentsDir()),
+    skillCount: await countDir(personalKnowledgeTeamSkillsDir(user)),
+    agentCount: await countDir(personalKnowledgeTeamAgentsDir(user)),
     toolchainCount: countToolchainTools(teamDir).length,
     overrides: {},
   })
   if (teamSettings) merged = shallowUnion(merged, teamSettings)
 
   // 2. Profile tiers (all existing profiles)
-  const profilesDir = workspaceProfilesDir()
+  const profilesDir = personalKnowledgeProfilesDir(user)
   if (existsSync(profilesDir)) {
     const entries = await readdir(profilesDir, { withFileTypes: true })
     for (const e of entries) {
       if (!e.isDirectory() || e.name.startsWith(".")) continue
-      const claudeDir = workspaceProfileClaudeDir(e.name)
+      const claudeDir = personalKnowledgeProfileClaudeDir(user, e.name)
       if (!existsSync(claudeDir)) continue
-      const ps = await readJsonOrNull(workspaceProfileSettingsPath(e.name))
+      const ps = await readJsonOrNull(personalKnowledgeProfileSettingsPath(user, e.name))
       const overrides = computeOverrides(ps, merged)
       tiers.push({
         id: `profile:${e.name}`,
@@ -231,10 +231,10 @@ export async function getTiers(user: string, isAdmin: boolean): Promise<TiersRes
         editable: isAdmin,
         managedBy: "admin",
         settings: ps,
-        claudeMd: await readMdOrNull(workspaceProfileClaudeMdPath(e.name)),
+        claudeMd: await readMdOrNull(personalKnowledgeProfileClaudeMdPath(user, e.name)),
         ...settingsSummary(ps),
-        skillCount: await countDir(workspaceProfileSkillsDir(e.name)),
-        agentCount: await countDir(workspaceProfileAgentsDir(e.name)),
+        skillCount: await countDir(personalKnowledgeProfileSkillsDir(user, e.name)),
+        agentCount: await countDir(personalKnowledgeProfileAgentsDir(user, e.name)),
         toolchainCount: countToolchainTools(claudeDir).length,
         overrides,
       })
@@ -314,18 +314,18 @@ async function readMdOrNull(path: string): Promise<string | null> {
 // ── per-tier settings read/write ──
 
 function resolveTierClaudeDir(tierId: string, user: string): string | null {
-  if (tierId === "team") return workspaceTeamClaudeDir()
+  if (tierId === "team") return personalKnowledgeTeamClaudeDir(user)
   if (tierId === "personal") return personalClaudeDir(user)
   if (tierId.startsWith("profile:")) {
     const name = tierId.slice("profile:".length)
-    return workspaceProfileClaudeDir(name)
+    return personalKnowledgeProfileClaudeDir(user, name)
   }
   return null
 }
 
 function resolveTierPath(tierId: string, user: string): { settingsPath: string; exists: boolean } | null {
   if (tierId === "team") {
-    const p = workspaceTeamSettingsPath()
+    const p = personalKnowledgeTeamSettingsPath(user)
     return { settingsPath: p, exists: existsSync(p) }
   }
   if (tierId === "personal") {
@@ -334,7 +334,7 @@ function resolveTierPath(tierId: string, user: string): { settingsPath: string; 
   }
   if (tierId.startsWith("profile:")) {
     const name = tierId.slice("profile:".length)
-    const p = workspaceProfileSettingsPath(name)
+    const p = personalKnowledgeProfileSettingsPath(user, name)
     return { settingsPath: p, exists: existsSync(p) }
   }
   return null
@@ -560,18 +560,18 @@ export async function refreshMarketplaces(user: string): Promise<{ ok: boolean; 
     const extras: Record<string, any> = {}
 
     // Team tier
-    const teamSettings = await readJsonOrNull(workspaceTeamSettingsPath())
+    const teamSettings = await readJsonOrNull(personalKnowledgeTeamSettingsPath(user))
     if (teamSettings?.extraKnownMarketplaces) {
       Object.assign(extras, teamSettings.extraKnownMarketplaces)
     }
 
     // All profiles
-    const profilesDir = workspaceProfilesDir()
+    const profilesDir = personalKnowledgeProfilesDir(user)
     if (existsSync(profilesDir)) {
       const entries = await readdir(profilesDir, { withFileTypes: true })
       for (const e of entries) {
         if (!e.isDirectory() || e.name.startsWith(".")) continue
-        const ps = await readJsonOrNull(workspaceProfileSettingsPath(e.name))
+        const ps = await readJsonOrNull(personalKnowledgeProfileSettingsPath(user, e.name))
         if (ps?.extraKnownMarketplaces) {
           Object.assign(extras, ps.extraKnownMarketplaces)
         }
@@ -670,17 +670,17 @@ export type ProfileDetail = {
   toolchainCount: number
 }
 
-export async function listProfilesRich(): Promise<ProfileDetail[]> {
-  const root = workspaceProfilesDir()
+export async function listProfilesRich(user: string): Promise<ProfileDetail[]> {
+  const root = personalKnowledgeProfilesDir(user)
   if (!existsSync(root)) return []
   const entries = await readdir(root, { withFileTypes: true })
   const out: ProfileDetail[] = []
   for (const e of entries) {
     if (!e.isDirectory() || e.name.startsWith(".")) continue
-    const cd = workspaceProfileClaudeDir(e.name)
+    const cd = personalKnowledgeProfileClaudeDir(user, e.name)
     if (!existsSync(cd)) continue
-    const settings = await readJsonOrNull(workspaceProfileSettingsPath(e.name))
-    const md = await readMdOrNull(workspaceProfileClaudeMdPath(e.name))
+    const settings = await readJsonOrNull(personalKnowledgeProfileSettingsPath(user, e.name))
+    const md = await readMdOrNull(personalKnowledgeProfileClaudeMdPath(user, e.name))
     const desc = extractProfileDescription(md)
     out.push({
       name: e.name,
@@ -689,34 +689,34 @@ export async function listProfilesRich(): Promise<ProfileDetail[]> {
       settings,
       claudeMd: md,
       ...settingsSummary(settings),
-      skillCount: await countDir(workspaceProfileSkillsDir(e.name)),
-      agentCount: await countDir(workspaceProfileAgentsDir(e.name)),
+      skillCount: await countDir(personalKnowledgeProfileSkillsDir(user, e.name)),
+      agentCount: await countDir(personalKnowledgeProfileAgentsDir(user, e.name)),
       toolchainCount: countToolchainTools(cd).length,
     })
   }
   return out.sort((a, b) => a.name.localeCompare(b.name))
 }
 
-export async function createProfile(name: string): Promise<{ ok: boolean; error?: string }> {
+export async function createProfile(name: string, user: string): Promise<{ ok: boolean; error?: string }> {
   if (!/^[a-zA-Z0-9_-]+$/.test(name)) return { ok: false, error: "name must be alphanumeric, dash, or underscore" }
-  const dir = workspaceProfileDir(name)
+  const dir = personalKnowledgeProfileDir(user, name)
   if (existsSync(dir)) return { ok: false, error: `profile "${name}" already exists` }
   try {
-    await mkdir(workspaceProfileClaudeDir(name), { recursive: true })
+    await mkdir(personalKnowledgeProfileClaudeDir(user, name), { recursive: true })
     // Seed with empty settings.json and stub CLAUDE.md
-    await writeFile(workspaceProfileSettingsPath(name), "{}\n")
-    await writeFile(workspaceProfileClaudeMdPath(name), `# ${name} profile\n\nAdd instructions for this profile here.\n`)
+    await writeFile(personalKnowledgeProfileSettingsPath(user, name), "{}\n")
+    await writeFile(personalKnowledgeProfileClaudeMdPath(user, name), `# ${name} profile\n\nAdd instructions for this profile here.\n`)
     return { ok: true }
   } catch (e: any) {
     return { ok: false, error: e?.message ?? "create failed" }
   }
 }
 
-export async function getProfile(name: string): Promise<ProfileDetail | null> {
-  const cd = workspaceProfileClaudeDir(name)
+export async function getProfile(name: string, user: string): Promise<ProfileDetail | null> {
+  const cd = personalKnowledgeProfileClaudeDir(user, name)
   if (!existsSync(cd)) return null
-  const settings = await readJsonOrNull(workspaceProfileSettingsPath(name))
-  const md = await readMdOrNull(workspaceProfileClaudeMdPath(name))
+  const settings = await readJsonOrNull(personalKnowledgeProfileSettingsPath(user, name))
+  const md = await readMdOrNull(personalKnowledgeProfileClaudeMdPath(user, name))
   const desc = extractProfileDescription(md)
   return {
     name,
@@ -725,8 +725,8 @@ export async function getProfile(name: string): Promise<ProfileDetail | null> {
     settings,
     claudeMd: md,
     ...settingsSummary(settings),
-    skillCount: await countDir(workspaceProfileSkillsDir(name)),
-    agentCount: await countDir(workspaceProfileAgentsDir(name)),
+    skillCount: await countDir(personalKnowledgeProfileSkillsDir(user, name)),
+    agentCount: await countDir(personalKnowledgeProfileAgentsDir(user, name)),
     toolchainCount: countToolchainTools(cd).length,
   }
 }
@@ -734,15 +734,16 @@ export async function getProfile(name: string): Promise<ProfileDetail | null> {
 export async function updateProfile(
   name: string,
   data: { settings?: Record<string, any>; claudeMd?: string },
+  user: string,
 ): Promise<{ ok: boolean; error?: string }> {
-  const cd = workspaceProfileClaudeDir(name)
+  const cd = personalKnowledgeProfileClaudeDir(user, name)
   if (!existsSync(cd)) return { ok: false, error: `profile "${name}" not found` }
   try {
     if (data.settings !== undefined) {
-      await writeFile(workspaceProfileSettingsPath(name), JSON.stringify(data.settings, null, 2) + "\n")
+      await writeFile(personalKnowledgeProfileSettingsPath(user, name), JSON.stringify(data.settings, null, 2) + "\n")
     }
     if (data.claudeMd !== undefined) {
-      await writeFile(workspaceProfileClaudeMdPath(name), data.claudeMd)
+      await writeFile(personalKnowledgeProfileClaudeMdPath(user, name), data.claudeMd)
     }
     return { ok: true }
   } catch (e: any) {
@@ -750,8 +751,8 @@ export async function updateProfile(
   }
 }
 
-export async function deleteProfile(name: string): Promise<{ ok: boolean; error?: string }> {
-  const dir = workspaceProfileDir(name)
+export async function deleteProfile(name: string, user: string): Promise<{ ok: boolean; error?: string }> {
+  const dir = personalKnowledgeProfileDir(user, name)
   if (!existsSync(dir)) return { ok: false, error: `profile "${name}" not found` }
   try {
     await rm(dir, { recursive: true, force: true })

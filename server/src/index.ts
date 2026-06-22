@@ -6,7 +6,7 @@ import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { promisify } from "node:util"
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll, refreshWorkspaceKnowledge } from "./loops"
+import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll } from "./loops"
 import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage, buildPodmanExecArgs, ensureContainer, containerName, startCniLeaseGc, V_LOOP_WORKDIR } from "./podman"
 import { listLoopAgents } from "./compose"
 import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, mcpRequiredEnvs, parseTemplateVars, type OAuthSupport } from "./mcp-oauth"
@@ -590,41 +590,46 @@ app.post("/api/admin/users/:id/reset-password", requireAdmin, async (c) => {
 // ── profile CRUD (admin) ──
 
 app.get("/api/admin/profiles", requireAdmin, async (c) => {
+  const u = c.get("userId") as string
   const { listProfilesRich } = await import("./tiers")
-  return c.json({ profiles: await listProfilesRich() })
+  return c.json({ profiles: await listProfilesRich(u) })
 })
 
 app.post("/api/admin/profiles", requireAdmin, async (c) => {
+  const u = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
   const name = typeof body.name === "string" ? body.name.trim() : ""
   if (!name) return c.json({ error: "name required" }, 400)
   const { createProfile } = await import("./tiers")
-  const r = await createProfile(name)
+  const r = await createProfile(name, u)
   if (!r.ok) return c.json({ error: r.error }, 400)
   return c.json({ ok: true })
 })
 
 app.get("/api/admin/profiles/:name", requireAdmin, async (c) => {
+  const u = c.get("userId") as string
   const name = c.req.param("name") ?? ""
   const { getProfile } = await import("./tiers")
-  const p = await getProfile(name)
+  const p = await getProfile(name, u)
   if (!p) return c.json({ error: "not found" }, 404)
   return c.json(p)
 })
 
 app.put("/api/admin/profiles/:name", requireAdmin, async (c) => {
+  const u = c.get("userId") as string
   const name = c.req.param("name") ?? ""
   const body = await c.req.json().catch(() => ({}))
   const { updateProfile } = await import("./tiers")
-  const r = await updateProfile(name, { settings: body.settings, claudeMd: body.claudeMd })
+  const r = await updateProfile(name, { settings: body.settings, claudeMd: body.claudeMd }, u)
   if (!r.ok) return c.json({ error: r.error }, 400)
   return c.json({ ok: true })
 })
 
 app.delete("/api/admin/profiles/:name", requireAdmin, async (c) => {
+  const u = c.get("userId") as string
   const name = c.req.param("name") ?? ""
   const { deleteProfile } = await import("./tiers")
-  const r = await deleteProfile(name)
+  const r = await deleteProfile(name, u)
   if (!r.ok) return c.json({ error: r.error }, 400)
   return c.json({ ok: true })
 })
@@ -1126,11 +1131,12 @@ app.get("/api/tiers", requireAuth, async (c) => {
   return c.json(await getTiers(userId, isAdmin))
 })
 
-// Explicit Settings "refresh": pull the workspace knowledge mirror up to its
-// origin so the next GET /api/tiers reflects profiles added elsewhere. Cheap
-// no-op when the mirror is up to date or has no remote.
+// Explicit Settings "refresh": pull the per-user knowledge repo from origin so
+// the next GET /api/tiers reflects profiles added elsewhere. Same sync mechanism
+// as the Knowledge page's /api/sync/knowledge/pull.
 app.post("/api/tiers/refresh", requireAuth, async (c) => {
-  return c.json(await refreshWorkspaceKnowledge())
+  const u = c.get("userId") as string
+  return c.json(await pullRepoFromRemote(personalKnowledgeDir(u), u))
 })
 
 app.get("/api/tiers/:tier/settings", requireAuth, async (c) => {
