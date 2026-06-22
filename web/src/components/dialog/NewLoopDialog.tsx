@@ -203,6 +203,16 @@ export function NewLoopDialog({
                     />
                     <span className="flex-1">
                       <span className="font-medium text-gray-900">{p.name}</span>
+                      <span
+                        className={`ml-1.5 px-1 py-px text-[10px] rounded ${
+                          p.tier === "personal"
+                            ? "bg-violet-100 text-violet-700"
+                            : "bg-gray-100 text-gray-500"
+                        }`}
+                        title={p.tier === "personal" ? "personal profile (overrides workspace same-name)" : "workspace profile"}
+                      >
+                        {p.tier}
+                      </span>
                       {isDefault && (
                         <span
                           className="ml-1.5 px-1 py-px text-[10px] rounded bg-gray-200 text-gray-600"

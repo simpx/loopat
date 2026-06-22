@@ -16,10 +16,8 @@ import { existsSync, readdirSync, statSync } from "node:fs"
 import { readFile } from "node:fs/promises"
 import { join } from "node:path"
 import { parse as parseToml } from "smol-toml"
-import {
-  personalKnowledgeTeamClaudeDir,
-  personalKnowledgeProfileClaudeDir,
-} from "./paths"
+import { personalKnowledgeTeamClaudeDir } from "./paths"
+import { resolveProfileSource } from "./profiles"
 import { lookupPluginInstallPath } from "./plugin-installer"
 
 export type LoopStats = {
@@ -159,13 +157,15 @@ async function scanPlugin(pluginDir: string): Promise<{
  */
 export async function computeLoopStats(user: string, profiles: string[]): Promise<LoopStats> {
   // Collect all source .claude/ dirs to scan — from the user's PER-USER
-  // knowledge repo (matching resolveLoopPlan / listProfiles).
+  // knowledge repo (matching resolveLoopPlan / listProfiles). Each profile
+  // name resolves through resolveProfileSource so personal-tier overrides
+  // win, mirroring resolveLoopPlan's behavior.
   const sources: Array<{ source: string; dir: string }> = []
   const teamDir = personalKnowledgeTeamClaudeDir(user)
   if (existsSync(teamDir)) sources.push({ source: "team", dir: teamDir })
   for (const p of profiles) {
-    const d = personalKnowledgeProfileClaudeDir(user, p)
-    if (existsSync(d)) sources.push({ source: `profile:${p}`, dir: d })
+    const r = resolveProfileSource(user, p)
+    if (r) sources.push({ source: `profile:${p}`, dir: r.dir })
   }
 
   // Sets to dedupe across sources
