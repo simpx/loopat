@@ -15,6 +15,7 @@ import { CheckIcon, CopyIcon } from "lucide-react";
 import { TooltipIconButton } from "@/components/assistant-ui/tooltip-icon-button";
 import { cn } from "@/lib/utils";
 import { useClipboard } from "@/lib/useClipboard";
+import { useTranslation } from "react-i18next"
 
 const MarkdownTextImpl = () => {
   return (
@@ -29,6 +30,7 @@ const MarkdownTextImpl = () => {
 export const MarkdownText = memo(MarkdownTextImpl);
 
 const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
+  const { t: i18nT } = useTranslation()
   const { copied, copy } = useClipboard(3000);
 
   return (
@@ -36,7 +38,7 @@ const CodeHeader: FC<CodeHeaderProps> = ({ language, code }) => {
       <span className="aui-code-header-language font-medium text-muted-foreground lowercase">
         {language}
       </span>
-      <TooltipIconButton tooltip="Copy" onClick={() => copy(code)}>
+      <TooltipIconButton tooltip={i18nT("auto.components.assistant-ui.markdown-text.copy")} onClick={() => copy(code)}>
         {!copied && <CopyIcon />}
         {copied && <CheckIcon />}
       </TooltipIconButton>

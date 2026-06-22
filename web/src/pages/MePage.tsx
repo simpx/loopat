@@ -12,6 +12,7 @@ import { useTheme } from "../theme"
 import { getStoredLocale, setStoredLocale, type Locale, SUPPORTED_LOCALES } from "../i18n"
 
 export function MePage() {
+  const { t: i18nT } = useTranslation()
   const { t, i18n } = useTranslation()
   const ws = useWorkspace()
   const navigate = useNavigate()
@@ -43,9 +44,7 @@ export function MePage() {
 
   if (!user) {
     return (
-      <div className="h-full w-full flex items-center justify-center text-sm text-gray-400">
-        not logged in
-      </div>
+      <div className="h-full w-full flex items-center justify-center text-sm text-gray-400">{i18nT("auto.pages.MePage.not_logged_in")}</div>
     )
   }
 
@@ -71,9 +70,7 @@ export function MePage() {
 
       {/* Personal repo status */}
       <div className="px-5 py-3 border-b border-gray-100">
-        <div className="text-[11px] uppercase tracking-wide text-gray-400 font-medium mb-2">
-          Personal Repo
-        </div>
+        <div className="text-[11px] uppercase tracking-wide text-gray-400 font-medium mb-2">{i18nT("auto.pages.MePage.personal_repo")}</div>
         {personal ? (
           <div className="flex items-center gap-2">
             <span
@@ -82,14 +79,12 @@ export function MePage() {
               }`}
             />
             <span className="text-sm text-gray-700">
-              {personal.imported ? "connected" : "not configured"}
+              {personal.imported ? "connected" : i18nT("auto.pages.MePage.not_configured")}
             </span>
             <button
               onClick={() => navigate("/settings/personal-repo")}
               className="ml-auto text-xs text-blue-600 hover:text-blue-800"
-            >
-              configure →
-            </button>
+            >{i18nT("auto.pages.MePage.configure")}</button>
           </div>
         ) : (
           <div className="text-sm text-gray-400">loading…</div>
@@ -98,17 +93,15 @@ export function MePage() {
 
       {/* Quick links */}
       <div className="px-5 py-3 border-b border-gray-100">
-        <div className="text-[11px] uppercase tracking-wide text-gray-400 font-medium mb-1">
-          Quick Links
-        </div>
+        <div className="text-[11px] uppercase tracking-wide text-gray-400 font-medium mb-1">{i18nT("auto.pages.MePage.quick_links")}</div>
         <div className="flex flex-col">
-          <MeRow icon={<Settings size={16} />} label="Settings" onClick={() => navigate("/settings")} />
-          <MeRow icon={<Kanban size={16} />} label="Focus / Kanban" onClick={() => navigate("/kanban")} />
-          <MeRow icon={<BarChart3 size={16} />} label="Token Usage" onClick={() => navigate("/settings/token-usage")} />
-          <MeRow icon={<Key size={16} />} label="API Tokens" onClick={() => navigate("/settings/api-tokens")} />
+          <MeRow icon={<Settings size={16} />} label={i18nT("auto.pages.MePage.settings")} onClick={() => navigate("/settings")} />
+          <MeRow icon={<Kanban size={16} />} label={i18nT("auto.pages.MePage.focus_kanban")} onClick={() => navigate("/kanban")} />
+          <MeRow icon={<BarChart3 size={16} />} label={i18nT("auto.pages.MePage.token_usage")} onClick={() => navigate("/settings/token-usage")} />
+          <MeRow icon={<Key size={16} />} label={i18nT("auto.pages.MePage.api_tokens")} onClick={() => navigate("/settings/api-tokens")} />
           <MeRow
             icon={theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
-            label={`Theme: ${theme === "dark" ? "Dark" : "Light"}`}
+            label={`Theme: ${theme === "dark" ? i18nT("auto.pages.MePage.dark") : i18nT("auto.pages.MePage.light")}`}
             onClick={toggleTheme}
           />
           <MeRow
@@ -116,19 +109,17 @@ export function MePage() {
             label={`${t("language.label")}: ${localeLabel}`}
             onClick={toggleLocale}
           />
-          <MeRow icon={<Info size={16} />} label="About" onClick={() => window.dispatchEvent(new CustomEvent("loopat:open-about"))} />
+          <MeRow icon={<Info size={16} />} label={i18nT("auto.pages.MePage.about")} onClick={() => window.dispatchEvent(new CustomEvent("loopat:open-about"))} />
         </div>
       </div>
 
       {/* Admin section */}
       {isAdmin && (
         <div className="px-5 py-3 border-b border-gray-100">
-          <div className="text-[11px] uppercase tracking-wide text-gray-400 font-medium mb-1">
-            Admin
-          </div>
+          <div className="text-[11px] uppercase tracking-wide text-gray-400 font-medium mb-1">{i18nT("auto.pages.MePage.admin")}</div>
           <div className="flex flex-col">
-            <MeRow icon={<Server size={16} />} label="Platform" onClick={() => navigate("/admin/system")} />
-            <MeRow icon={<Shield size={16} />} label="Users" onClick={() => navigate("/settings/admin-users")} />
+            <MeRow icon={<Server size={16} />} label={i18nT("auto.pages.MePage.platform")} onClick={() => navigate("/admin/system")} />
+            <MeRow icon={<Shield size={16} />} label={i18nT("auto.pages.MePage.users")} onClick={() => navigate("/settings/admin-users")} />
           </div>
         </div>
       )}
@@ -140,7 +131,7 @@ export function MePage() {
           className="flex items-center gap-3 w-full px-2 py-2 rounded text-sm text-red-600 hover:bg-red-50"
         >
           <LogOut size={16} />
-          <span>Logout</span>
+          <span>{i18nT("auto.pages.MePage.logout")}</span>
         </button>
       </div>
     </div>

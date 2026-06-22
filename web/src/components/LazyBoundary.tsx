@@ -1,4 +1,5 @@
 import React, { Suspense } from "react"
+import i18n from "../i18n"
 
 interface State {
   error: Error | null
@@ -43,13 +44,13 @@ export class LazyBoundary extends React.Component<
     if (error) {
       return (
         <div className="flex-1 min-h-0 flex flex-col items-center justify-center gap-3 p-6 text-center text-sm text-gray-400">
-          <div>Failed to load this panel.</div>
+          <div>{i18n.t("lazyBoundary.failedToLoad")}</div>
           <button
             type="button"
             className="rounded border border-gray-600 bg-transparent px-3 py-1 text-xs font-medium text-gray-300 hover:bg-white/5"
             onClick={this.retry}
           >
-            Retry
+            {i18n.t("lazyBoundary.retry")}
           </button>
         </div>
       )

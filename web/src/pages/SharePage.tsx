@@ -13,6 +13,7 @@ import { AssistantRuntimeProvider } from "@assistant-ui/react"
 import ChatInterface from "@/components/chat/ChatInterface"
 import { useLoopRuntime, LoopRuntimeProvider } from "../useLoopRuntime"
 import { getLoopMeta, type LoopMeta } from "../api"
+import { useTranslation } from "react-i18next"
 
 export function SharePage() {
   const { id } = useParams<{ id: string }>()
@@ -47,15 +48,14 @@ export function SharePage() {
 }
 
 function SharedLoop({ meta }: { meta: LoopMeta }) {
+  const { t: i18nT } = useTranslation()
   const { runtime, connected, reconnecting, extra } = useLoopRuntime(meta.id, "")
   return (
     <div className="h-full w-full flex flex-col bg-white text-gray-900">
       <header className="h-12 shrink-0 border-b border-gray-200 bg-white flex items-center px-3 md:px-5 gap-2">
         <span className="text-lg leading-none">🧶</span>
         <span className="text-[14px] font-medium text-gray-900 truncate">{meta.title}</span>
-        <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">
-          view only
-        </span>
+        <span className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200">{i18nT("auto.pages.SharePage.view_only")}</span>
         <div className="flex-1" />
         <span
           className={
@@ -87,10 +87,11 @@ function Loading() {
 }
 
 function Unavailable({ reason }: { reason: string }) {
+  const { t: i18nT } = useTranslation()
   return (
     <div className="h-full w-full flex flex-col items-center justify-center text-gray-500 gap-2 px-4 text-center">
       <span className="text-lg">🧶</span>
-      <div className="text-sm">Loop unavailable</div>
+      <div className="text-sm">{i18nT("auto.pages.SharePage.loop_unavailable")}</div>
       <div className="text-xs text-gray-400">{reason}</div>
     </div>
   )

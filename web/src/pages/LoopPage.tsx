@@ -22,6 +22,7 @@ import { ShareArtifactDialog } from "../components/ShareArtifactDialog"
 import { useClipboard } from "../lib/useClipboard"
 import { LazyBoundary } from "../components/LazyBoundary"
 import { lazy } from "react"
+import { useTranslation } from "react-i18next"
 const Editor = lazy(() => import("../Editor").then(m => ({ default: m.Editor })))
 const Terminal = lazy(() => import("../Terminal").then(m => ({ default: m.Terminal })))
 
@@ -65,6 +66,7 @@ export function LoopPage() {
 // ============================================================================
 
 function LoopsList({ currentId }: { currentId: string }) {
+  const { t: i18nT } = useTranslation()
   const navigate = useNavigate()
   const [collapsed, setCollapsed] = useState(() => localStorage.getItem("loopat:loopsList:collapsed") === "1")
   const isMobile = useIsMobile()
@@ -82,7 +84,7 @@ function LoopsList({ currentId }: { currentId: string }) {
           type="button"
           onClick={() => setCollapsedPersist(true)}
           className="w-6 h-6 flex items-center justify-center text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded"
-          title="collapse sidebar"
+          title={i18nT("auto.pages.LoopPage.collapse_sidebar")}
         >
           <PanelLeftClose size={14} />
         </button>
@@ -107,7 +109,7 @@ function LoopsList({ currentId }: { currentId: string }) {
           type="button"
           onClick={() => setCollapsedPersist(false)}
           className="w-7 h-7 flex items-center justify-center text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded"
-          title="expand sidebar"
+          title={i18nT("auto.pages.LoopPage.expand_sidebar")}
         >
           <PanelLeftOpen size={16} />
         </button>
@@ -124,7 +126,7 @@ function LoopsList({ currentId }: { currentId: string }) {
             type="button"
             onClick={() => setCollapsedPersist(true)}
             className="w-7 h-7 flex items-center justify-center text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded"
-            title="collapse sidebar"
+            title={i18nT("auto.pages.LoopPage.collapse_sidebar")}
           >
             <PanelLeftClose size={16} />
           </button>
@@ -147,6 +149,7 @@ function LoopsList({ currentId }: { currentId: string }) {
 // ============================================================================
 
 function LoopMain({ meta }: { meta: LoopMeta }) {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const isMobile = useIsMobile()
   const { mobileChromeVisible } = useOutletContext<{ mobileChromeVisible: boolean }>()
@@ -296,7 +299,7 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
       )}
       {meta.contextWarnings && meta.contextWarnings.length > 0 && (
         <div className="shrink-0 border-b border-amber-200 bg-amber-50 px-4 py-2 text-[12px] text-amber-800 leading-relaxed">
-          <span className="font-semibold">⚠ Context not fully loaded.</span>{" "}
+          <span className="font-semibold">{i18nT("auto.pages.LoopPage.context_not_fully_loaded")}</span>{" "}
           This loop's knowledge/notes couldn't be cloned — it runs with an empty context until the access is fixed (check the key has access to the repo):
           <ul className="mt-1 ml-4 list-disc">
             {meta.contextWarnings.map((w, i) => (
@@ -498,6 +501,7 @@ function LoopHeader({
   onToggleOutline: () => void
   showShareButton?: boolean
 }) {
+  const { t: i18nT } = useTranslation()
   const isMobile = useIsMobile()
   const navigate = useNavigate()
   const ws = useWorkspace()
@@ -543,7 +547,7 @@ function LoopHeader({
           type="button"
           onClick={() => setCollapsed((v) => !v)}
           className="text-gray-400 hover:text-gray-700 -ml-1 p-0.5 rounded hover:bg-gray-100"
-          title={collapsed ? "expand header" : "collapse header"}
+          title={collapsed ? i18nT("auto.pages.LoopPage.expand_header") : i18nT("auto.pages.LoopPage.collapse_header")}
         >
           <ChevronDown size={14} className={"transition-transform " + (collapsed ? "-rotate-90" : "")} />
         </button>
@@ -572,7 +576,7 @@ function LoopHeader({
               (canEditTitle ? "cursor-pointer hover:bg-gray-100" : "")
             }
             onClick={() => { if (canEditTitle) { setTitleDraft(meta.title); setEditingTitle(true) } }}
-            title={canEditTitle ? (meta.titleAuto ? "auto-named · click to rename" : "click to rename") : undefined}
+            title={canEditTitle ? (meta.titleAuto ? i18nT("auto.pages.LoopPage.auto_named_click_to_rename") : i18nT("auto.pages.LoopPage.click_to_rename")) : undefined}
           >
             {meta.title}
           </span>
@@ -584,9 +588,7 @@ function LoopHeader({
           <span
             className="text-[10px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800 border border-amber-200 font-medium tracking-wide"
             title={`released for drive by ${meta.rfdRequestedBy ?? "?"} at ${meta.rfdRequestedAt}`}
-          >
-            RFD
-          </span>
+          >{i18nT("auto.pages.LoopPage.rfd")}</span>
         )}
         {/* Only surface WS state when something's wrong — green-when-fine is noise. */}
         {!connected && reconnecting && (
@@ -595,7 +597,7 @@ function LoopHeader({
         {running && <span className="text-[11px] text-blue-600">running</span>}
         {viewers > 1 && (
           <span
-            title="people watching"
+            title={i18nT("auto.pages.LoopPage.people_watching")}
             className="text-[11px] px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200"
           >
             👥 {viewers}
@@ -607,20 +609,18 @@ function LoopHeader({
           onClick={onDistill}
           disabled={distilling}
           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border bg-white text-violet-700 border-violet-300 hover:bg-violet-50 disabled:opacity-50"
-          title="Spawn a child loop seeded with this loop's conversation, for sedimenting reusable insights into knowledge/"
+          title={i18nT("auto.pages.LoopPage.spawn_a_child_loop_seeded_with_this_loop_s")}
         >
           <FlaskConical size={11} />
-          {distilling ? "Distilling…" : "Distill"}
+          {distilling ? "Distilling…" : i18nT("auto.pages.LoopPage.distill")}
         </button>
         {showShareButton !== false && (
         <button
           onClick={onShareWork}
           className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border ${meta.shareEnabled ? "bg-blue-50 text-blue-700 border-blue-200 hover:bg-blue-100" : "bg-white text-gray-700 border-gray-300 hover:bg-gray-100"}`}
-          title="Share workspace artifact (static files or port forward)"
+          title={i18nT("auto.pages.LoopPage.share_workspace_artifact_static_files_or")}
         >
-          <Globe size={11} />
-          Share Artifact
-        </button>
+          <Globe size={11} />{i18nT("auto.pages.LoopPage.share_artifact")}</button>
         )}
         <DriveToggle meta={meta} />
         <ShareToggle meta={meta} />
@@ -646,10 +646,10 @@ function LoopHeader({
         )}
         <div className="flex-1" />
         <div className="flex items-center gap-1 text-[11px]">
-          {modeBtn("ℹ info", "info")}
-          {modeBtn("▤ workdir", "workdir")}
-          {modeBtn("✎ editor", "editor")}
-          {modeBtn("▷ terminal", "terminal")}
+          {modeBtn(i18nT("auto.pages.LoopPage.info"), "info")}
+          {modeBtn(i18nT("auto.pages.LoopPage.workdir"), "workdir")}
+          {modeBtn(i18nT("auto.pages.LoopPage.editor"), "editor")}
+          {modeBtn(i18nT("auto.pages.LoopPage.terminal"), "terminal")}
           <button
             className={
               outlineOpen
@@ -657,10 +657,8 @@ function LoopHeader({
                 : "px-2 py-0.5 rounded text-gray-500 hover:text-gray-900 hover:bg-gray-50"
             }
             onClick={onToggleOutline}
-            title="Jump to one of your earlier messages"
-          >
-            ☰ outline
-          </button>
+            title={i18nT("auto.pages.LoopPage.jump_to_one_of_your_earlier_messages")}
+          >{i18nT("auto.pages.LoopPage.outline")}</button>
           <button
             className={
               openPanels.includes("git")
@@ -668,7 +666,7 @@ function LoopHeader({
                 : "px-2 py-0.5 rounded text-gray-500 hover:text-gray-900 hover:bg-gray-50"
             }
             onClick={() => toggleMode("git")}
-            title="git changes"
+            title={i18nT("auto.pages.LoopPage.git_changes")}
           >
             <GitBranch size={14} />
           </button>
@@ -692,6 +690,7 @@ function LoopHeader({
  * can't change it anyway.
  */
 function ShareToggle({ meta }: { meta: LoopMeta }) {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const [copied, setCopied] = useState(false)
   const [busy, setBusy] = useState(false)
@@ -723,7 +722,7 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
     // Non-owner: just show a static badge so collaborators can see the state.
     return (
       <span
-        title={isPublic ? "this loop is shared publicly" : "this loop is private"}
+        title={isPublic ? i18nT("auto.pages.LoopPage.this_loop_is_shared_publicly") : i18nT("auto.pages.LoopPage.this_loop_is_private")}
         className={
           "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] " +
           (isPublic
@@ -747,14 +746,14 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-gray-600 hover:bg-gray-100"
         >
           {copied ? <Check size={11} /> : <Copy size={11} />}
-          <span className="hidden md:inline">{copied ? "copied" : "copy link"}</span>
+          <span className="hidden md:inline">{copied ? "copied" : i18nT("auto.pages.LoopPage.copy_link")}</span>
         </button>
       )}
       <button
         type="button"
         onClick={onToggle}
         disabled={busy}
-        title={isPublic ? "stop sharing" : "share publicly (anyone with the link can view)"}
+        title={isPublic ? i18nT("auto.pages.LoopPage.stop_sharing") : i18nT("auto.pages.LoopPage.share_publicly_anyone_with_the_link_can_v")}
         className={
           "inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border disabled:opacity-50 " +
           (isPublic
@@ -774,6 +773,7 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
 // user can then claim it. The new driver's personal config (apiKey, vault)
 // takes over on the next user message.
 function DriveToggle({ meta }: { meta: LoopMeta }) {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const [busy, setBusy] = useState(false)
   if (!ws.currentUser) return null
@@ -793,9 +793,7 @@ function DriveToggle({ meta }: { meta: LoopMeta }) {
         title={`released for drive by ${meta.rfdRequestedBy ?? "?"} — click to take over`}
         className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border bg-amber-500 text-white border-amber-600 hover:bg-amber-600 disabled:opacity-50"
       >
-        <Hand size={11} />
-        Drive
-      </button>
+        <Hand size={11} />{i18nT("auto.pages.LoopPage.drive")}</button>
     )
   }
 
@@ -806,16 +804,14 @@ function DriveToggle({ meta }: { meta: LoopMeta }) {
       type="button"
       disabled={busy}
       onClick={async () => {
-        if (!window.confirm("Request For Drive: this will tear down the sandbox and release the loop so anyone else can take over. Continue?")) return
+        if (!window.confirm(i18nT("auto.pages.LoopPage.request_for_drive_this_will_tear_down_the"))) return
         setBusy(true)
         try { await ws.requestDrive(meta.id) } finally { setBusy(false) }
       }}
-      title="Release this loop so someone else can drive it"
+      title={i18nT("auto.pages.LoopPage.release_this_loop_so_someone_else_can_driv")}
       className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border bg-white text-amber-700 border-amber-300 hover:bg-amber-50 disabled:opacity-50"
     >
-      <Hand size={11} />
-      Request For Drive
-    </button>
+      <Hand size={11} />{i18nT("auto.pages.LoopPage.request_for_drive")}</button>
   )
 }
 
@@ -827,18 +823,16 @@ function DriveToggle({ meta }: { meta: LoopMeta }) {
  * the loop's status `phase` back to "ready".
  */
 function PreparingOverlay({ detail }: { detail?: string }) {
+  const { t: i18nT } = useTranslation()
   return (
     <div className="absolute inset-0 z-30 flex items-center justify-center bg-white/70 backdrop-blur-sm">
       <div className="max-w-md mx-6 px-6 py-5 rounded-xl border border-blue-200 bg-white shadow-lg text-center">
         <div className="flex items-center justify-center gap-2 mb-2">
           <span className="inline-block w-4 h-4 rounded-full border-2 border-blue-500 border-t-transparent animate-spin" />
-          <span className="text-sm font-medium text-gray-900">Preparing this loop’s sandbox…</span>
+          <span className="text-sm font-medium text-gray-900">{i18nT("auto.pages.LoopPage.preparing_this_loop_s_sandbox")}</span>
         </div>
-        <p className="text-[12px] text-gray-600 leading-relaxed">
-          Installing the toolchain from <code className="font-mono text-[11px] bg-gray-100 px-1 rounded">mise.toml</code>.
-          Terminal and chat are paused until tools are ready — this only happens the first time.
-        </p>
-        {detail && detail !== "Ready" && (
+        <p className="text-[12px] text-gray-600 leading-relaxed">{i18nT("auto.pages.LoopPage.installing_the_toolchain_from")}<code className="font-mono text-[11px] bg-gray-100 px-1 rounded">mise.toml</code>{i18nT("auto.pages.LoopPage.terminal_and_chat_are_paused_until_tools")}</p>
+        {detail && detail !== "ready" && (
           <p className="mt-2 text-[11px] font-mono text-blue-700 break-words">{detail}</p>
         )}
       </div>
@@ -911,6 +905,7 @@ function RightPanel({
   onToggleFullscreen?: () => void
   onEditorSelection?: (sel: { from: number; to: number } | null) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const isMobile = useIsMobile()
   const [mobilePct, setMobilePct] = useState(() => {
     const saved = localStorage.getItem("loopat:mobilePanelPct")
@@ -982,7 +977,7 @@ function RightPanel({
     <header className="px-3 h-8 shrink-0 border-b border-gray-200 flex items-center gap-1 text-[11px] text-gray-500">
       <span className="capitalize">{mode}</span>
       {mode === "editor" && (
-        <span className="ml-2 truncate text-gray-700">{pickedFile || "(no file)"}</span>
+        <span className="ml-2 truncate text-gray-700">{pickedFile || i18nT("auto.pages.LoopPage.no_file")}</span>
       )}
       <div className="flex-1" />
       {(mode === "editor" || mode === "terminal") && (
@@ -997,7 +992,7 @@ function RightPanel({
       <button
         className="text-gray-500 hover:text-gray-900 px-1 rounded hover:bg-gray-100"
         onClick={onClose}
-        title="close panel"
+        title={i18nT("auto.pages.LoopPage.close_panel")}
       >
         ✕
       </button>
@@ -1030,9 +1025,7 @@ function RightPanel({
           return (
             <div className="flex-1 min-h-0 flex flex-col bg-[#1a1c20]">
               {!canWrite && (
-                <div className="px-3 py-1.5 text-[11px] text-amber-300/90 bg-amber-950/40 border-b border-amber-800/40 shrink-0">
-                  view-only — driver is <span className="font-medium">{driver}</span>. Click "Drive" to take over.
-                </div>
+                <div className="px-3 py-1.5 text-[11px] text-amber-300/90 bg-amber-950/40 border-b border-amber-800/40 shrink-0">{i18nT("auto.pages.LoopPage.view_only_driver_is")}<span className="font-medium">{driver}</span>{i18nT("auto.pages.LoopPage.click_drive_to_take_over")}</div>
               )}
               <div className="flex-1 min-h-0 overflow-hidden">
                 <Terminal loopId={loopId} currentUserId={currentUserId} canWrite={canWrite} />

@@ -2,8 +2,10 @@ import { useEffect, useState } from "react"
 import { useNavigate, useParams } from "react-router-dom"
 import { listTopics, type TopicAggregate } from "../api"
 import { TopicChip } from "../components/TopicChip"
+import { useTranslation } from "react-i18next"
 
 export function TopicView() {
+  const { t: i18nT } = useTranslation()
   const { name } = useParams<{ name: string }>()
   const decoded = decodeURIComponent(name ?? "")
   const navigate = useNavigate()
@@ -28,9 +30,7 @@ export function TopicView() {
           type="button"
           onClick={() => navigate(-1)}
           className="text-[11px] text-gray-500 hover:text-gray-900"
-        >
-          ← back
-        </button>
+        >{i18nT("auto.pages.TopicView.back")}</button>
         <TopicChip name={decoded} size="md" />
         <div className="flex-1" />
       </header>
@@ -40,13 +40,11 @@ export function TopicView() {
           {loading ? (
             <div className="text-[12px] text-gray-400 italic">loading…</div>
           ) : !topic || topic.loops.length === 0 ? (
-            <div className="text-[12px] text-gray-400 italic">
-              no entities tagged with <code>#{decoded}</code>
+            <div className="text-[12px] text-gray-400 italic">{i18nT("auto.pages.TopicView.no_entities_tagged_with")}<code>#{decoded}</code>
             </div>
           ) : (
             <section>
-              <div className="text-[12px] uppercase tracking-wider text-gray-500 mb-2 px-1">
-                Loops ({topic.loops.length})
+              <div className="text-[12px] uppercase tracking-wider text-gray-500 mb-2 px-1">{i18nT("auto.pages.TopicView.loops")}{topic.loops.length})
               </div>
               <div className="flex flex-col gap-1">
                 {topic.loops.map((l) => (

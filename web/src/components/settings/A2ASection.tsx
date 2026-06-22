@@ -24,6 +24,7 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 }
 
 export function A2ASection() {
+  const { t: i18nT } = useTranslation()
   const { t } = useTranslation()
   const [a2a, setA2A] = useState<A2ASettings | null>(null)
   const [name, setName] = useState("")
@@ -70,10 +71,10 @@ export function A2ASection() {
       } else {
         // saveA2A returned false on non-OK HTTP — surface a minimal hint
         // without a global toast (this section is its own self-contained card).
-        console.warn("[A2ASection] saveA2A returned not-ok")
+        console.warn(i18nT("auto.components.settings.A2ASection.a2asection_savea2a_returned_not_ok"))
       }
     } catch (e) {
-      console.error("[A2ASection] save failed:", e)
+      console.error(i18nT("auto.components.settings.A2ASection.a2asection_save_failed"), e)
     } finally {
       setSaving(false)
     }
@@ -93,39 +94,36 @@ export function A2ASection() {
 
   return (
     <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 space-y-3">
-      <div className="text-[13px] font-medium text-gray-800">A2A (Agent-to-Agent)</div>
-      <p className="text-[11px] text-gray-500 leading-relaxed">
-        This account is exposed as a standard A2A agent. Register its Agent Card URL with any A2A orchestrator.
-      </p>
+      <div className="text-[13px] font-medium text-gray-800">{i18nT("auto.components.settings.A2ASection.a2a_agent_to_agent")}</div>
+      <p className="text-[11px] text-gray-500 leading-relaxed">{i18nT("auto.components.settings.A2ASection.this_account_is_exposed_as_a_standard_a2a")}</p>
 
       <div className="space-y-1.5">
-        <CopyRow label="Agent Card" value={a2a.cardUrl} />
-        <CopyRow label="Endpoint" value={a2a.endpoint} />
+        <CopyRow label={i18nT("auto.components.settings.A2ASection.agent_card")} value={a2a.cardUrl} />
+        <CopyRow label={i18nT("auto.components.settings.A2ASection.endpoint")} value={a2a.endpoint} />
       </div>
 
       {/* Card editor */}
       <div className="border-t border-gray-100 pt-3 space-y-2">
-        <div className="text-[11px] font-medium text-gray-600">Agent card</div>
+        <div className="text-[11px] font-medium text-gray-600">{i18nT("auto.components.settings.A2ASection.agent_card_2")}</div>
         <input
           value={name}
           onChange={(e) => setName(e.target.value)}
-          placeholder="Agent name (default: Loopat Agent)"
+          placeholder={i18nT("auto.components.settings.A2ASection.agent_name_default_loopat_agent")}
           className="w-full h-8 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500"
         />
         <textarea
           value={description}
           onChange={(e) => setDescription(e.target.value)}
-          placeholder="Description shown to orchestrators (what this agent does)"
+          placeholder={i18nT("auto.components.settings.A2ASection.description_shown_to_orchestrators_what_t")}
           rows={2}
           className="w-full px-2 py-1 rounded border border-gray-300 text-[12px] resize-none focus:outline-none focus:border-gray-500"
         />
 
         {/* Skills editor */}
         <div className="flex items-center justify-between pt-1">
-          <span className="text-[11px] text-gray-500">
-            Skills <span className="text-gray-400">{t("a2a.skillsHint")}</span>
+          <span className="text-[11px] text-gray-500">{i18nT("auto.components.settings.A2ASection.skills")}<span className="text-gray-400">{t("a2a.skillsHint")}</span>
           </span>
-          <button onClick={addSkill} className="text-[11px] px-2 h-6 rounded border border-gray-300 text-gray-700 hover:bg-gray-50">+ skill</button>
+          <button onClick={addSkill} className="text-[11px] px-2 h-6 rounded border border-gray-300 text-gray-700 hover:bg-gray-50">{i18nT("auto.components.settings.A2ASection.skill")}</button>
         </div>
         {skills.length === 0 ? (
           <div className="text-[11px] text-gray-400 italic">{t("a2a.noCustomSkills")}</div>
@@ -134,17 +132,17 @@ export function A2ASection() {
             {skills.map((sk, i) => (
               <div key={i} className="rounded border border-gray-200 p-2 space-y-1.5">
                 <div className="flex gap-1.5">
-                  <input value={sk.id} onChange={(e) => updateSkill(i, { id: e.target.value })} placeholder="id (e.g. cs_qa)"
+                  <input value={sk.id} onChange={(e) => updateSkill(i, { id: e.target.value })} placeholder={i18nT("auto.components.settings.A2ASection.id_e_g_cs_qa")}
                     className="w-32 h-7 px-1.5 rounded border border-gray-200 text-[11px] font-mono focus:outline-none focus:border-gray-400" />
                   <input value={sk.name} onChange={(e) => updateSkill(i, { name: e.target.value })} placeholder="name"
                     className="flex-1 h-7 px-1.5 rounded border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
                   <button onClick={() => removeSkill(i)} className="text-[11px] text-red-600 hover:text-red-700 px-1">remove</button>
                 </div>
-                <textarea value={sk.description} onChange={(e) => updateSkill(i, { description: e.target.value })} placeholder="what this skill does"
+                <textarea value={sk.description} onChange={(e) => updateSkill(i, { description: e.target.value })} placeholder={i18nT("auto.components.settings.A2ASection.what_this_skill_does")}
                   rows={2} className="w-full px-1.5 py-1 rounded border border-gray-200 text-[11px] resize-none focus:outline-none focus:border-gray-400" />
                 <div className="flex items-center gap-3">
                   <input value={(sk.tags ?? []).join(", ")} onChange={(e) => updateSkill(i, { tags: e.target.value.split(",").map((t) => t.trim()).filter(Boolean) })}
-                    placeholder="tags (comma-separated)" className="flex-1 h-6 px-1.5 rounded border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
+                    placeholder={i18nT("auto.components.settings.A2ASection.tags_comma_separated")} className="flex-1 h-6 px-1.5 rounded border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
                   <label className="flex items-center gap-1 text-[11px] text-gray-600 shrink-0">
                     <input type="checkbox" checked={sk.streaming !== false} onChange={(e) => updateSkill(i, { streaming: e.target.checked })} />
                     streaming
@@ -158,11 +156,11 @@ export function A2ASection() {
 
       {/* Default profiles + vault */}
       <div className="border-t border-gray-100 pt-3 space-y-2">
-        <div className="text-[11px] font-medium text-gray-600">Loops created via A2A use</div>
+        <div className="text-[11px] font-medium text-gray-600">{i18nT("auto.components.settings.A2ASection.loops_created_via_a2a_use")}</div>
         <div>
-          <div className="text-[11px] text-gray-500 mb-1">Profiles</div>
+          <div className="text-[11px] text-gray-500 mb-1">{i18nT("auto.components.settings.A2ASection.profiles")}</div>
           {a2a.availableProfiles.length === 0 ? (
-            <div className="text-[11px] text-gray-400 italic">no profiles in your knowledge repo</div>
+            <div className="text-[11px] text-gray-400 italic">{i18nT("auto.components.settings.A2ASection.no_profiles_in_your_knowledge_repo")}</div>
           ) : (
             <div className="flex flex-wrap gap-1.5">
               {a2a.availableProfiles.map((p) => (
@@ -182,7 +180,7 @@ export function A2ASection() {
           )}
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-[11px] text-gray-500">Vault</span>
+          <span className="text-[11px] text-gray-500">{i18nT("auto.components.settings.A2ASection.vault")}</span>
           <select
             value={vault}
             onChange={(e) => setVault(e.target.value)}
@@ -195,7 +193,7 @@ export function A2ASection() {
           </select>
         </div>
         <div className="flex items-center gap-2">
-          <span className="text-[11px] text-gray-500">Repo</span>
+          <span className="text-[11px] text-gray-500">{i18nT("auto.components.settings.A2ASection.repo")}</span>
           <select
             value={repo}
             onChange={(e) => setRepo(e.target.value)}
@@ -215,7 +213,7 @@ export function A2ASection() {
           disabled={saving}
           className="text-[12px] px-3 h-8 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
         >
-          {saving ? "Saving…" : "Save"}
+          {saving ? "Saving…" : i18nT("auto.components.settings.A2ASection.save")}
         </button>
         {savedFlash && <span className="text-[11px] text-green-700">saved</span>}
       </div>
@@ -223,8 +221,7 @@ export function A2ASection() {
       {/* Key */}
       <div className="border-t border-gray-100 pt-3 space-y-2">
         <div className="flex items-center justify-between">
-          <div className="text-[11px] font-medium text-gray-600">
-            Service key {a2a.hasKey ? <span className="text-green-700">· set</span> : <span className="text-amber-700">· none</span>}
+          <div className="text-[11px] font-medium text-gray-600">{i18nT("auto.components.settings.A2ASection.service_key")}{a2a.hasKey ? <span className="text-green-700">{i18nT("auto.components.settings.A2ASection.set")}</span> : <span className="text-amber-700">{i18nT("auto.components.settings.A2ASection.none")}</span>}
           </div>
           <button
             onClick={regenKey}
@@ -234,13 +231,11 @@ export function A2ASection() {
             {keyBusy ? "…" : a2a.hasKey ? "regenerate" : "generate"}
           </button>
         </div>
-        <p className="text-[11px] text-gray-500 leading-relaxed">
-          The orchestrator presents this token (<code className="bg-gray-100 px-1 rounded text-[10px]">Authorization: Bearer …</code>) to call your agent. Calls run as you, with your providers/keys.
-        </p>
+        <p className="text-[11px] text-gray-500 leading-relaxed">{i18nT("auto.components.settings.A2ASection.the_orchestrator_presents_this_token")}<code className="bg-gray-100 px-1 rounded text-[10px]">{i18nT("auto.components.settings.A2ASection.authorization_bearer")}</code>{i18nT("auto.components.settings.A2ASection.to_call_your_agent_calls_run_as_you_wi")}</p>
         {newKey && (
           <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 space-y-1">
-            <div className="text-[11px] text-amber-800">Copy now — shown once:</div>
-            <CopyRow label="Key" value={newKey} />
+            <div className="text-[11px] text-amber-800">{i18nT("auto.components.settings.A2ASection.copy_now_shown_once")}</div>
+            <CopyRow label={i18nT("auto.components.settings.A2ASection.key")} value={newKey} />
           </div>
         )}
       </div>
@@ -269,6 +264,7 @@ function TokenManager({
   availableVaults: string[]
   onChanged: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   const { t } = useTranslation()
   const [newLabel, setNewLabel] = useState("")
   const [busy, setBusy] = useState(false)
@@ -284,33 +280,31 @@ function TokenManager({
 
   return (
     <div className="border-t border-gray-100 pt-3 space-y-2">
-      <div className="text-[11px] font-medium text-gray-600">
-        Per-token profiles
-        <span className="ml-1 font-normal text-gray-400">{t("a2a.tokenProfilesHint")}</span>
+      <div className="text-[11px] font-medium text-gray-600">{i18nT("auto.components.settings.A2ASection.per_token_profiles")}<span className="ml-1 font-normal text-gray-400">{t("a2a.tokenProfilesHint")}</span>
       </div>
 
       <div className="flex gap-2">
         <input
           value={newLabel}
           onChange={(e) => setNewLabel(e.target.value)}
-          placeholder="new token label (e.g. customer-service)"
+          placeholder={i18nT("auto.components.settings.A2ASection.new_token_label_e_g_customer_service")}
           className="flex-1 text-[12px] px-2 h-7 rounded border border-gray-200 focus:outline-none focus:border-gray-400"
         />
         <button onClick={create} disabled={busy}
           className="text-[11px] px-2.5 h-7 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">
-          {busy ? "..." : "+ token"}
+          {busy ? "..." : i18nT("auto.components.settings.A2ASection.token")}
         </button>
       </div>
 
       {revealed && (
         <div className="rounded border border-amber-200 bg-amber-50 px-2 py-1.5 space-y-1">
-          <div className="text-[11px] text-amber-800">token「{revealed.label}」— copy now, shown once:</div>
-          <CopyRow label="Token" value={revealed.token} />
+          <div className="text-[11px] text-amber-800">token「{revealed.label}{i18nT("auto.components.settings.A2ASection.copy_now_shown_once_2")}</div>
+          <CopyRow label={i18nT("auto.components.settings.A2ASection.token_2")} value={revealed.token} />
         </div>
       )}
 
       {tokens.length === 0 ? (
-        <div className="text-[11px] text-gray-400 italic">no tokens yet</div>
+        <div className="text-[11px] text-gray-400 italic">{i18nT("auto.components.settings.A2ASection.no_tokens_yet")}</div>
       ) : (
         <div className="space-y-2">
           {tokens.map((t) => (
@@ -333,6 +327,7 @@ function TokenRow({
   availableVaults: string[]
   onChanged: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [profiles, setProfiles] = useState<string[]>(token.profiles ?? [])
@@ -346,7 +341,7 @@ function TokenRow({
 
   // Collapsed summary of the saved (not in-progress) config.
   const summary =
-    (token.profiles && token.profiles.length ? token.profiles.join(", ") : "default profile") +
+    (token.profiles && token.profiles.length ? token.profiles.join(", ") : i18nT("auto.components.settings.A2ASection.default_profile")) +
     (token.vault ? ` · vault ${token.vault}` : "")
 
   return (
@@ -372,7 +367,7 @@ function TokenRow({
         <div className="px-2.5 pb-2 pt-1 space-y-1.5 border-t border-gray-100">
           <div className="flex flex-wrap gap-1">
             {availableProfiles.length === 0 ? (
-              <span className="text-[11px] text-gray-400 italic">no profiles in knowledge repo</span>
+              <span className="text-[11px] text-gray-400 italic">{i18nT("auto.components.settings.A2ASection.no_profiles_in_knowledge_repo")}</span>
             ) : availableProfiles.map((p) => (
               <button key={p} onClick={() => toggle(p)}
                 className={profiles.includes(p)

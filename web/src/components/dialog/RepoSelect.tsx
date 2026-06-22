@@ -3,9 +3,10 @@ import { Check, ChevronsUpDown, Search } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 import { fuzzyMatch } from "@/lib/fuzzy"
+import { useTranslation } from "react-i18next"
 type RepoEntry = { name: string; remote?: string; path?: string }
 
-const NONE_LABEL = "(none — empty workdir)"
+const NONE_LABEL_KEY = "repoSelect.none"
 
 export function RepoSelect({
   value,
@@ -18,6 +19,7 @@ export function RepoSelect({
   repos: RepoEntry[]
   className?: string
 }) {
+  const { t: i18nT } = useTranslation()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
   const [activeIdx, setActiveIdx] = useState(0)
@@ -113,7 +115,7 @@ export function RepoSelect({
               )}
             </span>
           ) : (
-            <span className="min-w-0 flex-1 truncate text-gray-500">{NONE_LABEL}</span>
+            <span className="min-w-0 flex-1 truncate text-gray-500">{i18nT(NONE_LABEL_KEY)}</span>
           )}
           <ChevronsUpDown className="h-3.5 w-3.5 text-gray-400 shrink-0" />
         </button>
@@ -140,7 +142,7 @@ export function RepoSelect({
               setActiveIdx(0)
             }}
             onKeyDown={onKeyDown}
-            placeholder="Search repos…"
+            placeholder={i18nT("auto.components.dialog.RepoSelect.search_repos")}
             className="w-full bg-transparent text-sm outline-none placeholder:text-gray-400"
           />
         </div>
@@ -158,7 +160,7 @@ export function RepoSelect({
               onMouseEnter={() => setActiveIdx(0)}
               onClick={() => pickByIndex(0)}
             >
-              <div className="text-sm text-gray-500 italic">{NONE_LABEL}</div>
+              <div className="text-sm text-gray-500 italic">{i18nT(NONE_LABEL_KEY)}</div>
             </Row>
           )}
           {filtered.map((r, i) => {
@@ -182,7 +184,7 @@ export function RepoSelect({
             )
           })}
           {filtered.length === 0 && !showNone && (
-            <div className="px-3 py-4 text-center text-xs text-gray-400">No repos match.</div>
+            <div className="px-3 py-4 text-center text-xs text-gray-400">{i18nT("auto.components.dialog.RepoSelect.no_repos_match")}</div>
           )}
         </div>
       </PopoverContent>

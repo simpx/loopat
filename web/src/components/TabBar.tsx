@@ -5,12 +5,13 @@
 import { useNavigate, useLocation } from "react-router-dom"
 import { MessageCircle, SlidersHorizontal, User } from "lucide-react"
 import { useIsMobile } from "../lib/useIsMobile"
+import { useTranslation } from "react-i18next"
 
 const TABS = [
-  { id: "loop", label: "Loop", icon: "⑂", path: "/loop" },
-  { id: "chat", label: "Chat", icon: null, path: "/chat" },
-  { id: "context", label: "Context", icon: "⌘", path: "/context" },
-  { id: "me", label: "Me", icon: null, path: "/me" },
+  { id: "loop", labelKey: "nav.loop", icon: "⑂", path: "/loop" },
+  { id: "chat", labelKey: "nav.chat", icon: null, path: "/chat" },
+  { id: "context", labelKey: "nav.context", icon: "⌘", path: "/context" },
+  { id: "me", labelKey: "nav.me", icon: null, path: "/me" },
 ] as const
 
 /** Returns true if the current path matches the given tab. */
@@ -42,6 +43,7 @@ export function TabBar() {
   const isMobile = useIsMobile()
   const navigate = useNavigate()
   const { pathname } = useLocation()
+  const { t } = useTranslation()
 
   if (!isMobile) return null
 
@@ -65,7 +67,7 @@ export function TabBar() {
             }
           >
             <TabIcon tabId={tab.id} />
-            <span className="text-[10px] leading-none font-medium">{tab.label}</span>
+            <span className="text-[10px] leading-none font-medium">{t(tab.labelKey)}</span>
           </button>
         )
       })}

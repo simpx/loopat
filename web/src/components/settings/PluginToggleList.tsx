@@ -11,6 +11,7 @@ import {
 import { Switch } from "@/components/ui/switch"
 import { fuzzyMatch } from "@/lib/fuzzy"
 import { Plus, Trash2, Package, Search, RefreshCw, Store, ExternalLink, X, ChevronDown, AlertCircle } from "lucide-react"
+import { useTranslation } from "react-i18next"
 
 export function PluginToggleList({
   enabledPlugins,
@@ -23,6 +24,7 @@ export function PluginToggleList({
   readonly?: boolean
   focusMarketplaceRef?: React.MutableRefObject<(() => void) | null>
 }) {
+  const { t: i18nT } = useTranslation()
   const [installed, setInstalled] = useState<PluginEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [adding, setAdding] = useState(false)
@@ -78,10 +80,8 @@ export function PluginToggleList({
             <div className="py-3">
               <div className="flex flex-col items-center gap-1.5 text-center py-4">
                 <Package size={18} className="text-gray-300" />
-                <div className="text-[12px] text-gray-400">No plugins</div>
-                <div className="text-[11px] text-gray-400/70">
-                  Browse marketplaces below or type a plugin spec to add one.
-                </div>
+                <div className="text-[12px] text-gray-400">{i18nT("auto.components.settings.PluginToggleList.no_plugins")}</div>
+                <div className="text-[11px] text-gray-400/70">{i18nT("auto.components.settings.PluginToggleList.browse_marketplaces_below_or_type_a_plugin")}</div>
               </div>
             </div>
           ) : (
@@ -165,6 +165,7 @@ function MarketplaceBrowser({
   onToggle: (key: string) => void
   focusMarketplaceRef?: React.MutableRefObject<(() => void) | null>
 }) {
+  const { t: i18nT } = useTranslation()
   const [open, setOpen] = useState(false)
   const [plugins, setPlugins] = useState<PluginWithStatus[]>([])
   const [marketplaces, setMarketplaces] = useState<MarketplaceSource[]>([])
@@ -195,7 +196,7 @@ function MarketplaceBrowser({
       }
       await load()
     } else {
-      setError(r.error ?? "refresh failed")
+      setError(r.error ?? i18nT("auto.components.settings.PluginToggleList.refresh_failed"))
     }
     setRefreshing(false)
   }
@@ -255,15 +256,13 @@ function MarketplaceBrowser({
           onClick={() => setOpen(true)}
           className="flex items-center gap-1.5 px-3 py-2 text-[12px] text-gray-400 hover:text-gray-700 hover:bg-gray-50 rounded-lg w-full transition-colors"
         >
-          <Store size={13} />
-          Browse marketplace plugins
-        </button>
+          <Store size={13} />{i18nT("auto.components.settings.PluginToggleList.browse_marketplace_plugins")}</button>
       ) : (
         <div className="rounded-lg border border-gray-200 overflow-hidden">
           {/* Browser header */}
           <div className="flex items-center gap-2 px-3 py-2 bg-gray-50 border-b border-gray-100">
             <Store size={13} className="text-gray-500 shrink-0" />
-            <span className="text-[12px] font-medium text-gray-700">Marketplace Plugins</span>
+            <span className="text-[12px] font-medium text-gray-700">{i18nT("auto.components.settings.PluginToggleList.marketplace_plugins")}</span>
             <span className="text-[10px] text-gray-400">
               {marketplaces.length} source{marketplaces.length !== 1 ? "s" : ""}
             </span>
@@ -272,16 +271,14 @@ function MarketplaceBrowser({
               <button
                 onClick={() => focusMarketplaceRef.current?.()}
                 className="text-[11px] text-gray-400 hover:text-gray-700 px-1.5 py-0.5 rounded transition-colors"
-                title="Add a marketplace source"
-              >
-                + Add source
-              </button>
+                title={i18nT("auto.components.settings.PluginToggleList.add_a_marketplace_source")}
+              >{i18nT("auto.components.settings.PluginToggleList.add_source")}</button>
             )}
             <button
               onClick={refresh}
               disabled={refreshing}
               className="p-1 rounded text-gray-400 hover:text-gray-700 disabled:opacity-50"
-              title="Refresh marketplace registrations"
+              title={i18nT("auto.components.settings.PluginToggleList.refresh_marketplace_registrations")}
             >
               <RefreshCw size={11} className={refreshing ? "animate-spin" : ""} />
             </button>
@@ -300,7 +297,7 @@ function MarketplaceBrowser({
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="search plugins…"
+                placeholder={i18nT("auto.components.settings.PluginToggleList.search_plugins")}
                 className="w-full pl-7 pr-2 py-1.5 text-[12px] border border-gray-200 rounded-lg outline-none focus:border-gray-400 bg-white"
               />
             </div>
@@ -310,7 +307,7 @@ function MarketplaceBrowser({
                 onChange={(e) => setFilterMp(e.target.value)}
                 className="w-28 shrink-0 border border-gray-200 rounded-lg px-2 py-1.5 text-[11px] outline-none focus:border-gray-400 bg-white"
               >
-                <option value="all">All sources</option>
+                <option value="all">{i18nT("auto.components.settings.PluginToggleList.all_sources")}</option>
                 {mpNames.map((mp) => (
                   <option key={mp} value={mp}>{mp}</option>
                 ))}
@@ -329,8 +326,7 @@ function MarketplaceBrowser({
           <div className="max-h-[300px] overflow-y-auto">
             {loading ? (
               <div className="flex items-center gap-2 px-3 py-6 justify-center text-[12px] text-gray-400">
-                <RefreshCw size={11} className="animate-spin" /> loading marketplace catalogs…
-              </div>
+                <RefreshCw size={11} className="animate-spin" />{i18nT("auto.components.settings.PluginToggleList.loading_marketplace_catalogs")}</div>
             ) : error ? (
               <div className="flex items-center gap-2 px-3 py-4 text-[12px] text-red-600">
                 <AlertCircle size={12} /> {error}
@@ -339,26 +335,21 @@ function MarketplaceBrowser({
               <div className="flex flex-col items-center gap-1.5 py-6 text-center">
                 <Package size={18} className="text-gray-300" />
                 <div className="text-[12px] text-gray-400">
-                  {search ? "No matching plugins" :
-                   marketplaces.length === 0 ? "No marketplaces configured" :
-                   "No plugins found in marketplaces"}
+                  {search ? i18nT("auto.components.settings.PluginToggleList.no_matching_plugins") :
+                   marketplaces.length === 0 ? i18nT("auto.components.settings.PluginToggleList.no_marketplaces_configured") :
+                   i18nT("auto.components.settings.PluginToggleList.no_plugins_found_in_marketplaces")}
                 </div>
                 {marketplaces.length === 0 && (
                   <div className="text-[11px] text-gray-400/70 px-4 space-y-2">
-                    <div>
-                      No marketplace sources registered. Add one below or{" "}
+                    <div>{i18nT("auto.components.settings.PluginToggleList.no_marketplace_sources_registered_add_one")}{" "}
                       {focusMarketplaceRef ? (
                         <button
                           onClick={() => focusMarketplaceRef.current?.()}
                           className="text-gray-700 underline hover:text-gray-900"
-                        >
-                          add a marketplace source
-                        </button>
+                        >{i18nT("auto.components.settings.PluginToggleList.add_a_marketplace_source_2")}</button>
                       ) : (
-                        "add a marketplace source"
-                      )}{" "}
-                      in the Marketplaces section, then refresh.
-                    </div>
+                        i18nT("auto.components.settings.PluginToggleList.add_a_marketplace_source_2")
+                      )}{" "}{i18nT("auto.components.settings.PluginToggleList.in_the_marketplaces_section_then_refresh")}</div>
                   </div>
                 )}
               </div>
@@ -477,15 +468,14 @@ function AddPluginRow({
   onChange: (v: string) => void
   onAdd: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   if (!open) {
     return (
       <button
         onClick={onOpen}
         className="flex items-center gap-1.5 px-3 py-2 text-[12px] text-gray-400 hover:text-gray-700 hover:bg-gray-50 rounded-lg w-full transition-colors"
       >
-        <Plus size={13} />
-        Add plugin by spec
-      </button>
+        <Plus size={13} />{i18nT("auto.components.settings.PluginToggleList.add_plugin_by_spec")}</button>
     )
   }
 

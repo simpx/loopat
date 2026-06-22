@@ -2,6 +2,7 @@ import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Cpu, ChevronDown, Search, User, Globe, CornerDownLeft, ArrowUp, ArrowDown } from "lucide-react";
 import { getProviders, stripThinkingBlocks, type ProvidersResponse } from "@/api";
 import { useLoopRuntimeExtra } from "@/useLoopRuntime";
+import { useTranslation } from "react-i18next"
 
 interface FlatModel {
   provName: string
@@ -10,6 +11,7 @@ interface FlatModel {
 }
 
 export default function ModelSelector() {
+  const { t: i18nT } = useTranslation()
   const { provider, selectProvider, thinkingBlockCount, loopId } = useLoopRuntimeExtra();
   const [providers, setProviders] = useState<ProvidersResponse | null>(null);
   const [open, setOpen] = useState(false);
@@ -120,9 +122,9 @@ export default function ModelSelector() {
       const msg =
         `Switching between Claude and non-Claude models makes the ${thinkingBlockCount} ` +
         `existing thinking block${thinkingBlockCount === 1 ? "" : "s"} in this conversation ` +
-        `fail signature validation.\n\n` +
-        `Click OK to remove them from the AI's context (chat history stays). ` +
-        `Cancel to keep the current provider.`;
+        i18nT("auto.components.chat.ModelSelector.fail_signature_validation") +
+        i18nT("auto.components.chat.ModelSelector.click_ok_to_remove_them_from_the_ai_s_cont") +
+        i18nT("auto.components.chat.ModelSelector.cancel_to_keep_the_current_provider");
       if (!window.confirm(msg)) return;
       await stripThinkingBlocks(loopId);
     }
@@ -150,8 +152,8 @@ export default function ModelSelector() {
         type="button"
         onClick={() => setOpen(true)}
         className="flex items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[10px] text-gray-500 hover:bg-gray-100 transition-colors"
-        title="Select model (Ctrl+K)"
-        aria-label="Select model"
+        title={i18nT("auto.components.chat.ModelSelector.select_model_ctrl_k")}
+        aria-label={i18nT("auto.components.chat.ModelSelector.select_model")}
       >
         <Cpu className="h-3 w-3" />
         <span className="font-medium text-gray-700 truncate max-w-16 md:max-w-24">{currentName}</span>
@@ -188,7 +190,7 @@ export default function ModelSelector() {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search models..."
+              placeholder={i18nT("auto.components.chat.ModelSelector.search_models")}
               className="flex-1 text-sm outline-none text-gray-900 placeholder:text-gray-400"
             />
             <kbd className="hidden sm:inline-flex items-center gap-0.5 px-1.5 py-0.5 rounded text-[10px] bg-gray-100 text-gray-400 font-mono">
@@ -252,7 +254,7 @@ export default function ModelSelector() {
 
             {flatModels.length === 0 && (
               <div className="px-4 py-8 text-center text-sm text-gray-400">
-                {search ? "No models match your search" : "No models available"}
+                {search ? i18nT("auto.components.chat.ModelSelector.no_models_match_your_search") : i18nT("auto.components.chat.ModelSelector.no_models_available")}
               </div>
             )}
           </div>
@@ -273,8 +275,7 @@ export default function ModelSelector() {
                 {needsKey.map(([name, p]) => (
                   <div key={name}>
                     ⚠ <span className="font-medium">{name}</span> hidden — set env var{" "}
-                    <code className="font-mono">{(p as { missingVar?: string }).missingVar}</code> in Settings → AI Providers
-                  </div>
+                    <code className="font-mono">{(p as { missingVar?: string }).missingVar}</code>{i18nT("auto.components.chat.ModelSelector.in_settings_ai_providers")}</div>
                 ))}
               </div>
             );

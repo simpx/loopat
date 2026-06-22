@@ -1,5 +1,6 @@
 import { Component } from "react"
 import type { ReactNode } from "react"
+import i18n from "../../i18n"
 
 interface Props {
   name: string
@@ -38,7 +39,7 @@ export default class ErrorBoundary extends Component<Props, State> {
       if (this.props.silent) return null
       return (
         <div className="rounded border border-red-200 bg-red-50 p-3 text-xs text-red-700">
-          <b>Error in {this.props.name}:</b> {this.state.error.message}
+          <b>{i18n.t("chatErrorBoundary.errorIn", { name: this.props.name })}:</b> {this.state.error.message}
         </div>
       )
     }

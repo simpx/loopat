@@ -4,6 +4,7 @@ import { ExternalLinkIcon, LinkIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { sanitizeSvg } from "@/lib/sanitizeSvg";
+import { useTranslation } from "react-i18next"
 
 type SvgRendererProps = React.SVGProps<SVGSVGElement> & { node?: unknown };
 
@@ -25,6 +26,7 @@ function normalize(key: string): string {
  * A right-click offers opening the graphic in a new tab or copying a blob URL.
  */
 export const SvgRenderer = ({ node, children, ...rest }: SvgRendererProps) => {
+  const { t: i18nT } = useTranslation()
   void node;
   const svgRef = useRef<SVGSVGElement>(null);
   const measuredRef = useRef(false);
@@ -126,9 +128,7 @@ export const SvgRenderer = ({ node, children, ...rest }: SvgRendererProps) => {
               }}
               className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-gray-700 hover:bg-gray-100"
             >
-              <ExternalLinkIcon className="h-3.5 w-3.5" />
-              Open in new tab
-            </button>
+              <ExternalLinkIcon className="h-3.5 w-3.5" />{i18nT("auto.components.chat.SvgRenderer.open_in_new_tab")}</button>
             <button
               type="button"
               onClick={() => {
@@ -137,9 +137,7 @@ export const SvgRenderer = ({ node, children, ...rest }: SvgRendererProps) => {
               }}
               className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-gray-700 hover:bg-gray-100"
             >
-              <LinkIcon className="h-3.5 w-3.5" />
-              Copy URL
-            </button>
+              <LinkIcon className="h-3.5 w-3.5" />{i18nT("auto.components.chat.SvgRenderer.copy_url")}</button>
           </div>,
           document.body,
         )}

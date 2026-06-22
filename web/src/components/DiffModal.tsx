@@ -1,5 +1,6 @@
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
 import { LoaderIcon } from "lucide-react"
+import { useTranslation } from "react-i18next"
 
 type DiffHunk = {
   header: string
@@ -67,6 +68,7 @@ export function DiffModal({
   loading: boolean
   onClose: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   let parsed: ReturnType<typeof parseDiff> | null = null
   if (diff) {
     try { parsed = parseDiff(diff) } catch {}
@@ -85,10 +87,10 @@ export function DiffModal({
           {loading ? (
             <div className="flex items-center justify-center py-16 text-gray-400 gap-2">
               <LoaderIcon className="animate-spin" size={16} />
-              <span className="text-sm">loading diff...</span>
+              <span className="text-sm">{i18nT("auto.components.DiffModal.loading_diff")}</span>
             </div>
           ) : !parsed ? (
-            <div className="py-16 text-center text-sm text-gray-400">empty diff</div>
+            <div className="py-16 text-center text-sm text-gray-400">{i18nT("auto.components.DiffModal.empty_diff")}</div>
           ) : (
             <div className="text-xs font-mono leading-5">
               {parsed.hunks.map((hunk, hi) => (

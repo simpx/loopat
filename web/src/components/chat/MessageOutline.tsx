@@ -1,6 +1,7 @@
 import { useEffect, useRef, type FC } from "react"
 import { XIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useTranslation } from "react-i18next"
 
 type UserMessageEntry = {
   id: string
@@ -17,6 +18,7 @@ type Props = {
 }
 
 const MessageOutline: FC<Props> = ({ messages, currentVisibleId, onSelect, onClose }) => {
+  const { t: i18nT } = useTranslation()
   const listRef = useRef<HTMLDivElement>(null)
 
   // ESC to close
@@ -39,25 +41,23 @@ const MessageOutline: FC<Props> = ({ messages, currentVisibleId, onSelect, onClo
     <div
       className="absolute top-2 right-2 z-30 w-72 max-h-[60vh] flex flex-col rounded-lg border border-gray-200 bg-white shadow-lg"
       role="dialog"
-      aria-label="Message outline"
+      aria-label={i18nT("auto.components.chat.MessageOutline.message_outline")}
     >
       <div className="flex items-center justify-between px-3 py-1.5 border-b border-gray-100">
-        <span className="text-xs font-medium text-gray-700">
-          Your messages
-          <span className="ml-1.5 text-gray-400 font-normal">({messages.length})</span>
+        <span className="text-xs font-medium text-gray-700">{i18nT("auto.components.chat.MessageOutline.your_messages")}<span className="ml-1.5 text-gray-400 font-normal">({messages.length})</span>
         </span>
         <button
           type="button"
           onClick={onClose}
           className="p-0.5 -m-0.5 text-gray-400 hover:text-gray-600 rounded hover:bg-gray-100"
-          aria-label="Close outline"
+          aria-label={i18nT("auto.components.chat.MessageOutline.close_outline")}
         >
           <XIcon className="h-3.5 w-3.5" />
         </button>
       </div>
       <div ref={listRef} className="flex-1 overflow-y-auto py-1">
         {messages.length === 0 ? (
-          <div className="px-3 py-4 text-xs text-gray-400 text-center">No messages yet</div>
+          <div className="px-3 py-4 text-xs text-gray-400 text-center">{i18nT("auto.components.chat.MessageOutline.no_messages_yet")}</div>
         ) : (
           messages.map((m) => {
             const active = m.id === currentVisibleId

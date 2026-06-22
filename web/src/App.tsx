@@ -55,6 +55,7 @@ function Layout() {
 }
 
 function Shell({ ws }: { ws: WorkspaceState }) {
+  const { t: i18nT } = useTranslation()
   const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
@@ -88,8 +89,8 @@ function Shell({ ws }: { ws: WorkspaceState }) {
 
   // Centered title for loop/chat detail pages on mobile.
   const mobileDetailTitle = onLoopRoute
-    ? (ws.loops.find(l => l.id === loopMatch?.params.id)?.title ?? "Loop")
-    : onChatDetailRoute ? "Chat"
+    ? (ws.loops.find(l => l.id === loopMatch?.params.id)?.title ?? i18nT("auto.App.loop"))
+    : onChatDetailRoute ? i18nT("auto.App.chat")
     : null
 
   useEffect(() => {
@@ -231,7 +232,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
         {isMobile && !shareMode && loggedIn && (
           <div className="absolute left-1/2 -translate-x-1/2 pointer-events-none truncate max-w-[55vw]">
             {onSettingsRoute ? (
-              <span className="text-sm font-medium text-gray-700">Settings</span>
+              <span className="text-sm font-medium text-gray-700">{i18nT("auto.App.settings")}</span>
             ) : mobileDetailTitle ? (
               <span className="text-sm font-medium text-gray-700">{mobileDetailTitle}</span>
             ) : (
@@ -260,16 +261,16 @@ function Shell({ ws }: { ws: WorkspaceState }) {
           type="button"
           onClick={() => ws.setNewLoopDialogOpen(true)}
           className="flex items-center gap-1 md:gap-1.5 px-2 md:px-3 h-8 rounded text-sm bg-gray-900 text-white hover:bg-gray-700"
-          title="create new loop (⇧⌘L / Ctrl+Shift+L)"
+          title={i18nT("auto.App.create_new_loop_l_ctrl_shift_l")}
         >
           <span className="text-base leading-none">+</span>
-          <span className="hidden md:inline">New Loop</span>
+          <span className="hidden md:inline">{i18nT("auto.App.new_loop")}</span>
         </button>
         <button
           type="button"
           onClick={toggleTheme}
           className="hidden md:flex items-center justify-center w-8 h-8 rounded text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
-          title={theme === "dark" ? "Switch to light mode" : "Switch to dark mode"}
+          title={theme === "dark" ? i18nT("auto.App.switch_to_light_mode") : i18nT("auto.App.switch_to_dark_mode")}
         >
           {theme === "dark" ? <Sun size={16} /> : <Moon size={16} />}
         </button>
@@ -279,7 +280,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
             type="button"
             onClick={() => setMobileChromeVisible((v) => !v)}
             className="flex items-center justify-center w-8 h-8 rounded text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
-            title={mobileChromeVisible ? "hide sidebar & toolbar" : "show sidebar & toolbar"}
+            title={mobileChromeVisible ? i18nT("auto.App.hide_sidebar_toolbar") : i18nT("auto.App.show_sidebar_toolbar")}
           >
             {mobileChromeVisible ? <EyeOff size={16} /> : <Eye size={16} />}
           </button>
@@ -308,9 +309,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                     navigate("/settings")
                   }}
                   className="w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100"
-                >
-                  Settings
-                </button>
+                >{i18nT("auto.App.settings")}</button>
                 {isAdmin && (
                   <button
                     type="button"
@@ -319,10 +318,8 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                       navigate("/admin/system")
                     }}
                     className="w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100"
-                    title="server version + activity + pull latest code"
-                  >
-                    Platform
-                  </button>
+                    title={i18nT("auto.App.server_version_activity_pull_latest_co")}
+                  >{i18nT("auto.App.platform")}</button>
                 )}
                 {isAdmin && (
                   <button
@@ -331,7 +328,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                       setMenuOpen(false)
                       try {
                         const m = await ws.createLoop({
-                          title: "cross-loop distill",
+                          title: i18nT("auto.App.cross_loop_distill"),
                           profiles: ["default"],
                           mountAllLoops: true,
                         })
@@ -341,10 +338,8 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                       }
                     }}
                     className="w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100"
-                    title="New loop with /loopat/loops/ mounted read-only — read every loop's chat/workdir for distill"
-                  >
-                    Cross-loop distill
-                  </button>
+                    title={i18nT("auto.App.new_loop_with_loopat_loops_mounted_read")}
+                  >{i18nT("auto.App.cross_loop_distill_2")}</button>
                 )}
                 <button
                   type="button"
@@ -353,9 +348,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                     setChangePwdOpen(true)
                   }}
                   className="w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100"
-                >
-                  Change Password
-                </button>
+                >{i18nT("auto.App.change_password")}</button>
                 <button
                   type="button"
                   onClick={() => {
@@ -363,9 +356,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                     setAboutOpen(true)
                   }}
                   className="w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100"
-                >
-                  About
-                </button>
+                >{i18nT("auto.App.about")}</button>
                 <button
                   type="button"
                   onClick={async () => {
@@ -374,9 +365,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                     navigate("/loop")
                   }}
                   className="w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100"
-                >
-                  Logout
-                </button>
+                >{i18nT("auto.App.logout")}</button>
               </div>
             </>
           )}
@@ -385,9 +374,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
       {showUpdateBanner && (
         <div className="shrink-0 bg-gradient-to-r from-blue-50 to-indigo-50 border-b border-blue-200 flex items-center px-4 py-2.5 gap-2.5">
           <RefreshCw className="w-4 h-4 text-blue-500 shrink-0" />
-          <span className="text-sm text-blue-700">
-            New version available
-            <span className="text-blue-400 ml-1 text-xs">
+          <span className="text-sm text-blue-700">{i18nT("auto.App.new_version_available")}<span className="text-blue-400 ml-1 text-xs">
               ({newVersionCommit.slice(0, 7)} {newVersionTime})
             </span>
           </span>
@@ -402,9 +389,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
               } catch {}
               window.location.reload()
             }}
-          >
-            Update
-          </button>
+          >{i18nT("auto.App.update")}</button>
           <button
             type="button"
             className="ml-auto p-0.5 rounded hover:bg-blue-100 text-blue-400 hover:text-blue-600 cursor-pointer shrink-0"
@@ -546,18 +531,17 @@ function LoopRedirect() {
 }
 
 function LoopEmpty({ loggedIn, onNew }: { loggedIn: boolean; onNew: () => void }) {
+  const { t: i18nT } = useTranslation()
   return (
     <div className="h-full w-full flex flex-col items-center justify-center text-gray-500 gap-3">
-      <div>no loops yet</div>
+      <div>{i18nT("auto.App.no_loops_yet")}</div>
       {loggedIn ? (
         <button
           onClick={onNew}
           className="px-3 h-8 rounded text-sm bg-gray-900 text-white hover:bg-gray-700"
-        >
-          + New Loop
-        </button>
+        >{i18nT("auto.App.new_loop_2")}</button>
       ) : (
-        <div className="text-xs text-gray-400">log in to create one</div>
+        <div className="text-xs text-gray-400">{i18nT("auto.App.log_in_to_create_one")}</div>
       )}
     </div>
   )

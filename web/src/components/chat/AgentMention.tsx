@@ -2,6 +2,7 @@ import { useState, useRef, useEffect, useCallback, useMemo } from "react";
 import { useAuiState, useComposerRuntime } from "@assistant-ui/react";
 import { Bot } from "lucide-react";
 import { useLoopRuntimeExtra, type AgentMeta } from "@/useLoopRuntime";
+import { useTranslation } from "react-i18next"
 
 /**
  * `@`-mention dropdown. Sister component to SlashCommand — same trigger
@@ -17,6 +18,7 @@ import { useLoopRuntimeExtra, type AgentMeta } from "@/useLoopRuntime";
  * with both `@` and `/`), so no coordination needed.
  */
 export default function AgentMention() {
+  const { t: i18nT } = useTranslation()
   const text = useAuiState((s) => s.composer.text);
   const composerRuntime = useComposerRuntime();
   const { availableAgents } = useLoopRuntimeExtra();
@@ -104,24 +106,17 @@ export default function AgentMention() {
     <div className="relative">
       <div className="absolute bottom-0 left-0 mb-1 w-80 rounded-lg border border-gray-200 bg-white shadow-lg z-20">
         <div className="px-3 pt-2 pb-1">
-          <p className="text-[10px] font-medium text-gray-400 uppercase tracking-wider">
-            Sub-agents
-          </p>
+          <p className="text-[10px] font-medium text-gray-400 uppercase tracking-wider">{i18nT("auto.components.chat.AgentMention.sub_agents")}</p>
         </div>
         {showEmpty ? (
           <div className="flex items-start gap-2.5 px-3 pb-2.5 pt-0.5">
             <Bot className="h-4 w-4 flex-shrink-0 mt-0.5 text-gray-300" />
             <div className="min-w-0 flex-1">
-              <div className="text-sm font-medium text-gray-500">
-                No sub-agents in this loop
-              </div>
-              <p className="text-xs text-gray-400">
-                Add agent files under knowledge or personal{" "}
+              <div className="text-sm font-medium text-gray-500">{i18nT("auto.components.chat.AgentMention.no_sub_agents_in_this_loop")}</div>
+              <p className="text-xs text-gray-400">{i18nT("auto.components.chat.AgentMention.add_agent_files_under_knowledge_or_persona")}{" "}
                 <code className="rounded bg-gray-100 px-1 py-0.5 text-[11px]">
                   .loopat/claude/agents/
-                </code>
-                , then restart the loop to load them.
-              </p>
+                </code>{i18nT("auto.components.chat.AgentMention.then_restart_the_loop_to_load_them")}</p>
             </div>
           </div>
         ) : (

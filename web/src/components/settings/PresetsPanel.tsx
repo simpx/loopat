@@ -8,6 +8,7 @@ import {
   type PresetsData,
 } from "@/api"
 import { Plus, Trash2, RefreshCw, Check, Cpu, Wrench } from "lucide-react"
+import { useTranslation } from "react-i18next"
 
 const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[12px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors font-mono"
 const inputClassSm = "w-full px-2 py-1 border border-gray-300 rounded text-[11px] outline-none bg-white focus:border-gray-900 font-mono"
@@ -15,6 +16,7 @@ const inputClassSm = "w-full px-2 py-1 border border-gray-300 rounded text-[11px
 type SubTab = "providers" | "mise-tools"
 
 export function PresetsPanel() {
+  const { t: i18nT } = useTranslation()
   const [data, setData] = useState<PresetsData | null>(null)
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -40,17 +42,17 @@ export function PresetsPanel() {
     setErr(null)
     const ok = await updateAdminPresets(next)
     setSaving(false)
-    if (!ok) { setErr("save failed"); return }
+    if (!ok) { setErr(i18nT("auto.components.settings.PresetsPanel.save_failed")); return }
     setSaved(true)
     setTimeout(() => setSaved(false), 2500)
   }
 
   if (loading && !data) {
-    return <div className="text-[12px] text-gray-400 italic py-12 text-center">loading presets…</div>
+    return <div className="text-[12px] text-gray-400 italic py-12 text-center">{i18nT("auto.components.settings.PresetsPanel.loading_presets")}</div>
   }
 
   if (!data) {
-    return <div className="text-[12px] text-red-600 py-12 text-center">failed to load presets</div>
+    return <div className="text-[12px] text-red-600 py-12 text-center">{i18nT("auto.components.settings.PresetsPanel.failed_to_load_presets")}</div>
   }
 
   return (
@@ -61,14 +63,12 @@ export function PresetsPanel() {
           onClick={() => setSubTab("providers")}
           className={`px-3 py-1 rounded text-[11px] font-medium transition-colors flex items-center gap-1.5 ${subTab === "providers" ? "bg-white text-gray-900 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}
         >
-          <Cpu size={12} /> AI Providers
-        </button>
+          <Cpu size={12} />{i18nT("auto.components.settings.PresetsPanel.ai_providers")}</button>
         <button
           onClick={() => setSubTab("mise-tools")}
           className={`px-3 py-1 rounded text-[11px] font-medium transition-colors flex items-center gap-1.5 ${subTab === "mise-tools" ? "bg-white text-gray-900 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}
         >
-          <Wrench size={12} /> Mise Tools
-        </button>
+          <Wrench size={12} />{i18nT("auto.components.settings.PresetsPanel.mise_tools")}</button>
       </div>
 
       {/* Sub-tab content */}
@@ -109,6 +109,7 @@ function ProviderPresetsEditor({
   onChange: (presets: ProviderPreset[]) => void
   saving: boolean
 }) {
+  const { t: i18nT } = useTranslation()
   const [adding, setAdding] = useState(false)
   const [newName, setNewName] = useState("")
   const [newBaseUrl, setNewBaseUrl] = useState("")
@@ -135,7 +136,7 @@ function ProviderPresetsEditor({
   return (
     <div className="space-y-3">
       {presets.length === 0 && !adding && (
-        <div className="text-[12px] text-gray-400 italic py-3">No provider presets. Add one to get started.</div>
+        <div className="text-[12px] text-gray-400 italic py-3">{i18nT("auto.components.settings.PresetsPanel.no_provider_presets_add_one_to_get_starte")}</div>
       )}
 
       {presets.length > 0 && (
@@ -143,9 +144,9 @@ function ProviderPresetsEditor({
           <table className="w-full text-[13px]">
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50/50 text-left text-[10px] text-gray-500 uppercase tracking-wider">
-                <th className="px-3 py-2 font-medium w-1/5">Name</th>
-                <th className="px-3 py-2 font-medium">Base URL</th>
-                <th className="px-3 py-2 font-medium hidden sm:table-cell">Models</th>
+                <th className="px-3 py-2 font-medium w-1/5">{i18nT("auto.components.settings.PresetsPanel.name")}</th>
+                <th className="px-3 py-2 font-medium">{i18nT("auto.components.settings.PresetsPanel.base_url")}</th>
+                <th className="px-3 py-2 font-medium hidden sm:table-cell">{i18nT("auto.components.settings.PresetsPanel.models")}</th>
                 <th className="px-3 py-2 font-medium w-10"></th>
               </tr>
             </thead>
@@ -204,27 +205,27 @@ function ProviderPresetsEditor({
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }}
-              placeholder="Provider name"
+              placeholder={i18nT("auto.components.settings.PresetsPanel.provider_name")}
               className={inputClassSm}
             />
             <input
               value={newBaseUrl}
               onChange={(e) => setNewBaseUrl(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }}
-              placeholder="Base URL"
+              placeholder={i18nT("auto.components.settings.PresetsPanel.base_url")}
               className={inputClassSm}
             />
           </div>
           <textarea
             value={newModels}
             onChange={(e) => setNewModels(e.target.value)}
-            placeholder="Models (one per line)"
+            placeholder={i18nT("auto.components.settings.PresetsPanel.models_one_per_line")}
             rows={3}
             className={inputClassSm + " resize-none"}
           />
           <div className="flex items-center gap-2">
-            <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-            <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+            <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.PresetsPanel.add")}</button>
+            <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.PresetsPanel.cancel")}</button>
           </div>
         </div>
       ) : (
@@ -233,8 +234,7 @@ function ProviderPresetsEditor({
           disabled={saving}
           className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors disabled:opacity-50"
         >
-          <Plus size={11} /> add provider preset
-        </button>
+          <Plus size={11} />{i18nT("auto.components.settings.PresetsPanel.add_provider_preset")}</button>
       )}
     </div>
   )
@@ -251,6 +251,7 @@ function MiseToolPresetsEditor({
   onChange: (presets: MiseToolPreset[]) => void
   saving: boolean
 }) {
+  const { t: i18nT } = useTranslation()
   const [adding, setAdding] = useState(false)
   const [newName, setNewName] = useState("")
   const [newVersion, setNewVersion] = useState("")
@@ -280,7 +281,7 @@ function MiseToolPresetsEditor({
   return (
     <div className="space-y-3">
       {presets.length === 0 && !adding && (
-        <div className="text-[12px] text-gray-400 italic py-3">No mise tool presets. Add one to get started.</div>
+        <div className="text-[12px] text-gray-400 italic py-3">{i18nT("auto.components.settings.PresetsPanel.no_mise_tool_presets_add_one_to_get_start")}</div>
       )}
 
       {presets.length > 0 && (
@@ -288,10 +289,10 @@ function MiseToolPresetsEditor({
           <table className="w-full text-[13px]">
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50/50 text-left text-[10px] text-gray-500 uppercase tracking-wider">
-                <th className="px-3 py-2 font-medium">Tool</th>
-                <th className="px-3 py-2 font-medium">Version</th>
-                <th className="px-3 py-2 font-medium hidden sm:table-cell">Description</th>
-                <th className="px-3 py-2 font-medium hidden sm:table-cell">Backend</th>
+                <th className="px-3 py-2 font-medium">{i18nT("auto.components.settings.PresetsPanel.tool")}</th>
+                <th className="px-3 py-2 font-medium">{i18nT("auto.components.settings.PresetsPanel.version")}</th>
+                <th className="px-3 py-2 font-medium hidden sm:table-cell">{i18nT("auto.components.settings.PresetsPanel.description")}</th>
+                <th className="px-3 py-2 font-medium hidden sm:table-cell">{i18nT("auto.components.settings.PresetsPanel.backend")}</th>
                 <th className="px-3 py-2 font-medium w-10"></th>
               </tr>
             </thead>
@@ -356,14 +357,14 @@ function MiseToolPresetsEditor({
               value={newName}
               onChange={(e) => setNewName(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }}
-              placeholder="Tool name (e.g. python)"
+              placeholder={i18nT("auto.components.settings.PresetsPanel.tool_name_e_g_python")}
               className={inputClassSm}
             />
             <input
               value={newVersion}
               onChange={(e) => setNewVersion(e.target.value)}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }}
-              placeholder="Suggested version (e.g. 3.12)"
+              placeholder={i18nT("auto.components.settings.PresetsPanel.suggested_version_e_g_3_12")}
               className={inputClassSm}
             />
           </div>
@@ -371,19 +372,19 @@ function MiseToolPresetsEditor({
             <input
               value={newDesc}
               onChange={(e) => setNewDesc(e.target.value)}
-              placeholder="Description (optional)"
+              placeholder={i18nT("auto.components.settings.PresetsPanel.description_optional")}
               className={inputClassSm}
             />
             <input
               value={newBackend}
               onChange={(e) => setNewBackend(e.target.value)}
-              placeholder="Backend (optional, e.g. aqua:sharkdp/fd)"
+              placeholder={i18nT("auto.components.settings.PresetsPanel.backend_optional_e_g_aqua_sharkdp_fd")}
               className={inputClassSm}
             />
           </div>
           <div className="flex items-center gap-2">
-            <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-            <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+            <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.PresetsPanel.add")}</button>
+            <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.PresetsPanel.cancel")}</button>
           </div>
         </div>
       ) : (
@@ -392,8 +393,7 @@ function MiseToolPresetsEditor({
           disabled={saving}
           className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors disabled:opacity-50"
         >
-          <Plus size={11} /> add mise tool preset
-        </button>
+          <Plus size={11} />{i18nT("auto.components.settings.PresetsPanel.add_mise_tool_preset")}</button>
       )}
     </div>
   )

@@ -31,6 +31,7 @@ export function McpStatusPanel({
    *  list and any OAuth flow originate here. */
   loopId: string
 }) {
+  const { t: i18nT } = useTranslation()
   const [servers, setServers] = useState<McpServerEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [busyFor, setBusyFor] = useState<string | null>(null)
@@ -53,7 +54,7 @@ export function McpStatusPanel({
     const r = await startMcpAuth(serverName, loopId)
     setBusyFor(null)
     if (r.error || !r.authorizationUrl) {
-      setError(r.error ?? "start failed")
+      setError(r.error ?? i18nT("auto.components.McpStatusPanel.start_failed"))
       return
     }
     window.location.href = r.authorizationUrl
@@ -93,7 +94,7 @@ export function McpStatusPanel({
   return (
     <div className="text-sm">
       <div className="flex items-center justify-between px-3 py-2 border-b border-gray-200">
-        <div className="text-[13px] font-medium text-gray-700">MCP servers</div>
+        <div className="text-[13px] font-medium text-gray-700">{i18nT("auto.components.McpStatusPanel.mcp_servers")}</div>
         <div className="flex items-center gap-1">
           <button onClick={refresh} className="p-1 text-gray-400 hover:text-gray-700 rounded" title="reload">
             <RefreshCw size={12} className={loading ? "animate-spin" : ""} />
@@ -120,9 +121,7 @@ export function McpStatusPanel({
         {loading && servers.length === 0 ? (
           <div className="px-3 py-4 text-[12px] text-gray-400">loading…</div>
         ) : servers.length === 0 ? (
-          <div className="px-3 py-4 text-[12px] text-gray-400 italic">
-            No MCP servers in this loop's merged settings.json. Add servers to
-            team/personal/profile <code className="bg-gray-100 px-1 rounded font-mono text-[11px]">settings.json</code>'s
+          <div className="px-3 py-4 text-[12px] text-gray-400 italic">{i18nT("auto.components.McpStatusPanel.no_mcp_servers_in_this_loop_s_merged_setti")}<code className="bg-gray-100 px-1 rounded font-mono text-[11px]">settings.json</code>'s
             <code className="bg-gray-100 px-1 rounded font-mono text-[11px]">mcpServers</code>.
           </div>
         ) : (
@@ -143,10 +142,9 @@ export function McpStatusPanel({
         <button
           onClick={reloadSession}
           className="text-gray-600 hover:text-gray-900 flex items-center gap-1"
-          title="Restart the SDK session so newly-connected MCPs take effect. Conversation history is preserved."
+          title={i18nT("auto.components.McpStatusPanel.restart_the_sdk_session_so_newly_connected")}
         >
-          <RotateCw size={10} /> Reload session
-        </button>
+          <RotateCw size={10} />{i18nT("auto.components.McpStatusPanel.reload_session")}</button>
       </div>
     </div>
   )
@@ -165,6 +163,7 @@ function ServerRow({
   onForget?: () => void
   onParseSetup: (pastedUrl: string) => Promise<string | null>
 }) {
+  const { t: i18nT } = useTranslation()
   const { t } = useTranslation()
   const isHttp = server.type === "http" || server.type === "sse"
   // Connect is offered only when OAuth via DCR is feasible AND we know which
@@ -216,7 +215,7 @@ function ServerRow({
                 ? "text-gray-600 hover:bg-gray-100 border border-gray-200"
                 : "text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200"
             } disabled:opacity-50`}
-            title={server.authed ? "Re-run OAuth and overwrite the existing token" : "Run OAuth to obtain a token"}
+            title={server.authed ? i18nT("auto.components.McpStatusPanel.re_run_oauth_and_overwrite_the_existing_to") : i18nT("auto.components.McpStatusPanel.run_oauth_to_obtain_a_token")}
           >
             {server.authed ? <Link2 size={10} /> : <AlertTriangle size={10} />}
             {busy ? "…" : server.authed ? "re-auth" : "auth"}
@@ -227,7 +226,7 @@ function ServerRow({
             onClick={onForget}
             disabled={busy}
             className="inline-flex items-center gap-1 text-[11px] px-1.5 h-6 rounded text-gray-500 hover:text-gray-900 hover:bg-gray-100 disabled:opacity-50"
-            title="Delete the env file backing this server's token"
+            title={i18nT("auto.components.McpStatusPanel.delete_the_env_file_backing_this_server_s")}
           >
             <Unlink size={10} /> forget
           </button>
@@ -240,7 +239,7 @@ function ServerRow({
                 ? "text-gray-600 hover:bg-gray-100 border border-gray-200"
                 : "text-amber-700 bg-amber-50 hover:bg-amber-100 border border-amber-200"
             }`}
-            title="Paste your MCP URL from the provider's page to set this server's secrets"
+            title={i18nT("auto.components.McpStatusPanel.paste_your_mcp_url_from_the_provider_s_pag")}
           >
             <KeyRound size={10} />
             {server.authed ? "re-setup" : "setup"}
@@ -250,25 +249,19 @@ function ServerRow({
           server.oauthSupport === "manual" ? (
             <span
               className="text-[11px] text-gray-500 italic"
-              title="This provider requires admin to register an OAuth app (no DCR). Loopat doesn't support manual client_id setup."
-            >
-              manual setup
-            </span>
+              title={i18nT("auto.components.McpStatusPanel.this_provider_requires_admin_to_register_a")}
+            >{i18nT("auto.components.McpStatusPanel.manual_setup")}</span>
           ) : server.oauthSupport === "none" ? (
-            <span className="text-[11px] text-gray-400" title="No OAuth metadata — server is public or uses non-OAuth auth (e.g. API key).">
-              no oauth
-            </span>
+            <span className="text-[11px] text-gray-400" title={i18nT("auto.components.McpStatusPanel.no_oauth_metadata_server_is_public_or_us")}>{i18nT("auto.components.McpStatusPanel.no_oauth")}</span>
           ) : server.oauthSupport === "unreachable" ? (
-            <span className="text-[11px] text-red-500" title="Probe failed — server unreachable or returned malformed metadata.">
+            <span className="text-[11px] text-red-500" title={i18nT("auto.components.McpStatusPanel.probe_failed_server_unreachable_or_retur")}>
               unreachable
             </span>
           ) : server.authTokenEnv === null ? (
             <span
               className="text-[11px] text-gray-400 italic"
-              title="No Bearer ${VAR} template in Authorization header — loopat can't determine which env to write."
-            >
-              no bearer template
-            </span>
+              title={i18nT("auto.components.McpStatusPanel.no_bearer_var_template_in_authorization")}
+            >{i18nT("auto.components.McpStatusPanel.no_bearer_template")}</span>
           ) : null
         )}
         {!isHttp && <span className="text-[11px] text-gray-400">stdio</span>}

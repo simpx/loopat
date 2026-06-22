@@ -13,6 +13,7 @@
 import { useMemo, useState, useEffect } from "react"
 import { Search, CornerDownLeft, ArrowUp, ArrowDown } from "lucide-react"
 import { useLoopRuntimeExtra } from "@/useLoopRuntime"
+import { useTranslation } from "react-i18next"
 
 type PluginGroup = {
   plugin: string
@@ -20,6 +21,7 @@ type PluginGroup = {
 }
 
 export default function PluginsButton({ onPick }: { onPick: (slashCommand: string) => void }) {
+  const { t: i18nT } = useTranslation()
   const { availableSlashCommands } = useLoopRuntimeExtra()
   const [open, setOpen] = useState(false)
   const [search, setSearch] = useState("")
@@ -98,7 +100,7 @@ export default function PluginsButton({ onPick }: { onPick: (slashCommand: strin
         onClick={() => setOpen(true)}
         className="flex items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[10px] text-gray-500 hover:bg-gray-100 transition-colors"
         title={`${total} plugin skill${total === 1 ? "" : "s"} available`}
-        aria-label="Show plugins"
+        aria-label={i18nT("auto.components.chat.PluginsButton.show_plugins")}
       >
         <span className="text-sm leading-none" aria-hidden="true">🧩</span>
         <span className="font-medium text-gray-700">{total}</span>
@@ -121,7 +123,7 @@ export default function PluginsButton({ onPick }: { onPick: (slashCommand: strin
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search plugins..."
+              placeholder={i18nT("auto.components.chat.PluginsButton.search_plugins")}
               className="flex-1 text-sm outline-none text-gray-900 placeholder:text-gray-400"
             />
             <span className="text-[10px] text-gray-400">
@@ -178,7 +180,7 @@ export default function PluginsButton({ onPick }: { onPick: (slashCommand: strin
 
             {filtered.length === 0 && (
               <div className="px-4 py-8 text-center text-sm text-gray-400">
-                {search ? "No skills match your search" : "No plugins available"}
+                {search ? i18nT("auto.components.chat.PluginsButton.no_skills_match_your_search") : i18nT("auto.components.chat.PluginsButton.no_plugins_available")}
               </div>
             )}
           </div>

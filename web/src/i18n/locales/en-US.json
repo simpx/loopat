@@ -24,7 +24,8 @@
     "loop": "Loop",
     "focus": "Focus",
     "context": "Context",
-    "chat": "Chat"
+    "chat": "Chat",
+    "me": "Me"
   },
   "language": {
     "label": "Language",
@@ -103,5 +104,1628 @@
   },
   "composer": {
     "sendNowBackground": "Send now (pause background agents)"
+  },
+  "auto": {
+    "App": {
+      "loop": "Loop",
+      "chat": "Chat",
+      "settings": "Settings",
+      "create_new_loop_l_ctrl_shift_l": "create new loop (⇧⌘L / Ctrl+Shift+L)",
+      "new_loop": "New Loop",
+      "switch_to_light_mode": "Switch to light mode",
+      "switch_to_dark_mode": "Switch to dark mode",
+      "hide_sidebar_toolbar": "hide sidebar & toolbar",
+      "show_sidebar_toolbar": "show sidebar & toolbar",
+      "server_version_activity_pull_latest_co": "server version + activity + pull latest code",
+      "platform": "Platform",
+      "cross_loop_distill": "cross-loop distill",
+      "new_loop_with_loopat_loops_mounted_read": "New loop with /loopat/loops/ mounted read-only — read every loop's chat/workdir for distill",
+      "cross_loop_distill_2": "Cross-loop distill",
+      "change_password": "Change Password",
+      "about": "About",
+      "logout": "Logout",
+      "new_version_available": "New version available",
+      "update": "Update",
+      "no_loops_yet": "no loops yet",
+      "new_loop_2": "+ New Loop",
+      "log_in_to_create_one": "log in to create one"
+    },
+    "Editor": {
+      "unsaved_save": "unsaved · save",
+      "load_next_256_kib": "load next 256 KiB",
+      "load_more": "load more",
+      "word_wrap_on": "word wrap: on",
+      "word_wrap_off": "word wrap: off",
+      "utf_8_lf": "utf-8 · LF"
+    },
+    "ErrorBoundary": {
+      "ui_crashed_caught_by_error_boundary": "UI crashed — caught by error boundary",
+      "try_again": "Try again",
+      "reload_page": "Reload page"
+    },
+    "FileTree": {
+      "create_failed": "create failed",
+      "delete_failed": "delete failed",
+      "upload_here": "Upload here",
+      "new_file": "New file",
+      "new_folder": "New folder",
+      "delete": "Delete",
+      "view": "View",
+      "upload_file": "upload file"
+    },
+    "Terminal": {
+      "terminal_search": "Terminal search:",
+      "connected": "Connected",
+      "disconnected": "Disconnected"
+    },
+    "api": {
+      "poll_failed": "poll failed",
+      "missing_cryptkey_in_response": "missing cryptKey in response",
+      "request_failed": "request failed"
+    },
+    "components": {
+      "ChatListContent": {
+        "channels": "Channels",
+        "new_channel": "new channel",
+        "no_channels_yet": "no channels yet",
+        "direct_messages": "Direct messages",
+        "new_dm": "new DM",
+        "no_dms_yet": "no DMs yet",
+        "delete_channel_admin": "delete channel (admin)"
+      },
+      "DiffModal": {
+        "loading_diff": "loading diff...",
+        "empty_diff": "empty diff"
+      },
+      "FloatingDm": {
+        "direct_messages": "direct messages",
+        "back_to_dms": "back to DMs",
+        "direct_messages_2": "Direct messages",
+        "new_dm": "new DM",
+        "open_in_chat_tab": "open in chat tab",
+        "no_messages_yet_say_hi": "no messages yet — say hi",
+        "no_dms_yet": "no DMs yet",
+        "new_dm_2": "New DM",
+        "search_users": "search users…",
+        "no_users_match": "no users match"
+      },
+      "GitDiffSidebar": {
+        "failed_to_load_git_status": "Failed to load git status",
+        "git_changes": "Git Changes",
+        "commit_message": "Commit message...",
+        "commit": "Commit",
+        "filter_files": "Filter files...",
+        "loading_git_status": "loading git status...",
+        "no_changes": "no changes",
+        "unstaged_changes": "Unstaged Changes",
+        "stage_all": "Stage all",
+        "staged_changes": "Staged Changes",
+        "unstage_all": "Unstage all",
+        "history": "History",
+        "loading_history": "loading history...",
+        "no_commits": "no commits",
+        "head": "HEAD",
+        "open_in_editor": "Open in Editor",
+        "view_diff": "View Diff",
+        "unstage": "Unstage",
+        "stage": "Stage",
+        "discard_changes": "Discard Changes",
+        "edit_file": "edit file",
+        "view_diff_2": "view diff",
+        "discard_changes_2": "discard changes",
+        "discard_changes_3": "Discard changes",
+        "this_file_is_untracked_and_will_be_deleted": "This file is untracked and will be deleted.",
+        "this_will_permanently_discard_all_changes": "This will permanently discard all changes to this file. This action cannot be undone.",
+        "cancel": "Cancel",
+        "discard": "Discard"
+      },
+      "LazyBoundary": {
+        "failed_to_load_this_panel": "Failed to load this panel.",
+        "retry": "Retry"
+      },
+      "LoopListContent": {
+        "rfd": "RFD",
+        "hide_archived": "hide archived",
+        "show_archived": "show archived",
+        "search_loops": "search loops…",
+        "done": "Done",
+        "ready": "Ready",
+        "archive_hide_read_only": "archive (hide + read-only)",
+        "no_loops_click_new_loop": "no loops · click \"+ New Loop\""
+      },
+      "McpStatusPanel": {
+        "start_failed": "start failed",
+        "mcp_servers": "MCP servers",
+        "no_mcp_servers_in_this_loop_s_merged_setti": "No MCP servers in this loop's merged settings.json. Add servers to team/personal/profile",
+        "restart_the_sdk_session_so_newly_connected": "Restart the SDK session so newly-connected MCPs take effect. Conversation history is preserved.",
+        "reload_session": "Reload session",
+        "re_run_oauth_and_overwrite_the_existing_to": "Re-run OAuth and overwrite the existing token",
+        "run_oauth_to_obtain_a_token": "Run OAuth to obtain a token",
+        "delete_the_env_file_backing_this_server_s": "Delete the env file backing this server's token",
+        "paste_your_mcp_url_from_the_provider_s_pag": "Paste your MCP URL from the provider's page to set this server's secrets",
+        "this_provider_requires_admin_to_register_a": "This provider requires admin to register an OAuth app (no DCR). Loopat doesn't support manual client_id setup.",
+        "manual_setup": "manual setup",
+        "no_oauth_metadata_server_is_public_or_us": "No OAuth metadata — server is public or uses non-OAuth auth (e.g. API key).",
+        "no_oauth": "no oauth",
+        "probe_failed_server_unreachable_or_retur": "Probe failed — server unreachable or returned malformed metadata.",
+        "no_bearer_var_template_in_authorization": "No Bearer ${VAR} template in Authorization header — loopat can't determine which env to write.",
+        "no_bearer_template": "no bearer template"
+      },
+      "ShareArtifactDialog": {
+        "share_artifact": "Share Artifact",
+        "share_this_artifact_via_a_public_url": "Share this artifact via a public URL.",
+        "enable_sharing": "Enable sharing",
+        "subdomain": "Subdomain",
+        "direct_port": "Direct Port",
+        "ephemeral": "Ephemeral",
+        "share_mode": "Share mode",
+        "static_files": "Static files",
+        "port_proxy": "Port proxy",
+        "alias": "Alias",
+        "set_an_alias_to_resolve_conflict": "Set an alias to resolve conflict",
+        "available": "Available",
+        "already_in_use": "Already in use",
+        "port_1024_65535": "Port (1024-65535)",
+        "container_port": "Container port",
+        "the_port_your_app_listens_on_inside_the_sa": "The port your app listens on inside the sandbox",
+        "protocol": "Protocol",
+        "tcp": "TCP",
+        "udp": "UDP",
+        "current_host_port": "Current host port",
+        "container_starting_not_running": "(container starting / not running)",
+        "save_to_start_port_assigned_by_kernel_o": "(save to start — port assigned by kernel on restart)",
+        "changes_on_every_loop_restart_saving_also": "Changes on every loop restart. Saving also restarts the container.",
+        "external_port": "External port",
+        "pick_a_random_available_port": "Pick a random available port",
+        "the_public_port_clients_connect_to": "The public port clients connect to",
+        "checking_availability": "Checking availability…",
+        "static": "Static",
+        "access_url": "Access URL",
+        "copy_url": "Copy URL",
+        "direct_tcp_udp_access_no_domain_needed": "Direct TCP/UDP access — no domain needed",
+        "domain_suffix_configured_in_settings_wor": "Domain suffix configured in Settings → Workspace → Workspace Serve",
+        "cancel": "Cancel",
+        "save": "Save"
+      },
+      "TabBar": {
+        "loop": "Loop",
+        "chat": "Chat",
+        "context": "Context",
+        "me": "Me"
+      },
+      "TopicChip": {
+        "remove_tag": "Remove tag"
+      },
+      "Tree": {
+        "new_file_in_this_directory": "new file in this directory"
+      },
+      "assistant-ui": {
+        "attachment": {
+          "image_attachment_preview": "Image Attachment Preview",
+          "image": "Image",
+          "document": "Document",
+          "file": "File",
+          "remove_file": "Remove file",
+          "add_attachment": "Add Attachment"
+        },
+        "markdown-text": {
+          "copy": "Copy"
+        },
+        "reasoning": {
+          "reasoning": "Reasoning"
+        },
+        "tool-fallback": {
+          "cancelled_tool": "Cancelled tool",
+          "used_tool": "Used tool",
+          "cancelled_reason": "Cancelled reason:"
+        }
+      },
+      "chat": {
+        "AgentMention": {
+          "sub_agents": "Sub-agents",
+          "no_sub_agents_in_this_loop": "No sub-agents in this loop",
+          "add_agent_files_under_knowledge_or_persona": "Add agent files under knowledge or personal",
+          "then_restart_the_loop_to_load_them": ", then restart the loop to load them."
+        },
+        "AgentRenderer": {
+          "k_tokens": "k tokens",
+          "agent_call_failed": "Agent call failed"
+        },
+        "AskUserQuestionRenderer": {
+          "question": "Question",
+          "or_type_your_own_answer": "Or type your own answer...",
+          "next": "Next",
+          "submit": "Submit",
+          "submitted": "Submitted"
+        },
+        "AssistantMessage": {
+          "json": "JSON",
+          "thinking": "Thinking",
+          "used": "Used",
+          "running": "Running",
+          "unknown": "Unknown",
+          "retry": "Retry"
+        },
+        "ChatInterface": {
+          "loading_history": "Loading history…",
+          "collapse_earlier_messages": "Collapse earlier messages",
+          "view_earlier_messages": "View earlier messages",
+          "driving_by": "driving by",
+          "questionspanel": "QuestionsPanel",
+          "normal": "Normal",
+          "think": "Think",
+          "hard": "Hard",
+          "ultrathink": "Ultrathink",
+          "this_loop_is_archived_read_only": "This loop is archived (read-only).",
+          "unarchive": "Unarchive",
+          "released_for_drive": "Released for drive",
+          "no_one_can_write_until_someone_takes_ove": "— no one can write until someone takes over.",
+          "drive": "Drive",
+          "scroll_to_bottom": "Scroll to bottom"
+        },
+        "Composer": {
+          "remove_from_queue": "Remove from queue",
+          "mark_goal_as_complete": "Mark goal as complete",
+          "done": "Done",
+          "clear_goal": "Clear goal",
+          "pasted_image": "Pasted image",
+          "remove_image": "Remove image",
+          "send_a_message": "Send a message...",
+          "message_input": "Message input",
+          "remove_editor_file_from_context": "Remove editor file from context",
+          "include_editor_file_in_context": "Include editor file in context",
+          "add_file_to_context": "Add file to context",
+          "send_now_background_agents": "Send now (background agents)",
+          "enqueue_message": "Enqueue message",
+          "send_message": "Send message",
+          "stop_generating": "Stop generating"
+        },
+        "CopyButton": {
+          "copy_message": "Copy message",
+          "copy": "Copy"
+        },
+        "ErrorBoundary": {
+          "error_in": "Error in"
+        },
+        "FilePicker": {
+          "search_files": "Search files...",
+          "no_files_match_your_search": "No files match your search",
+          "no_files_found": "No files found"
+        },
+        "GraphvizBlock": {
+          "preview": "Preview",
+          "source": "Source",
+          "loading_graphviz": "Loading Graphviz…",
+          "rendering_diagram": "Rendering diagram…"
+        },
+        "HtmlArtifactCard": {
+          "html_document": "HTML document",
+          "building_html_artifact": "Building HTML artifact…",
+          "preview": "Preview",
+          "source": "Source",
+          "download": "Download"
+        },
+        "MarkdownBlock": {
+          "toggle_soft_wrap": "Toggle soft wrap",
+          "wrap": "Wrap",
+          "copied": "Copied",
+          "copy": "Copy",
+          "show_more": "Show more",
+          "show_less": "Show less",
+          "whitespace_pre_wrap_break_words": "whitespace-pre-wrap break-words"
+        },
+        "MermaidBlock": {
+          "preview": "Preview",
+          "source": "Source",
+          "rendering_diagram": "Rendering diagram…"
+        },
+        "MessageCopyButton": {
+          "copied": "Copied",
+          "copy_message": "Copy message"
+        },
+        "MessageOutline": {
+          "message_outline": "Message outline",
+          "your_messages": "Your messages",
+          "close_outline": "Close outline",
+          "no_messages_yet": "No messages yet"
+        },
+        "ModelSelector": {
+          "fail_signature_validation": "fail signature validation.",
+          "click_ok_to_remove_them_from_the_ai_s_cont": "Click OK to remove them from the AI's context (chat history stays).",
+          "cancel_to_keep_the_current_provider": "Cancel to keep the current provider.",
+          "arrowdown": "ArrowDown",
+          "arrowup": "ArrowUp",
+          "enter": "Enter",
+          "escape": "Escape",
+          "select_model_ctrl_k": "Select model (Ctrl+K)",
+          "select_model": "Select model",
+          "search_models": "Search models...",
+          "no_models_match_your_search": "No models match your search",
+          "no_models_available": "No models available",
+          "in_settings_ai_providers": "in Settings → AI Providers"
+        },
+        "PermissionPrompt": {
+          "permission_required": "Permission required",
+          "this_tool_can_modify_your_system_only_all": "This tool can modify your system. Only allow if you trust the action.",
+          "allow": "Allow",
+          "deny": "Deny"
+        },
+        "PlanModeToggle": {
+          "yolo": "YOLO",
+          "sandboxed_safe_to_proceed_freely": "Sandboxed — safe to proceed freely",
+          "auto": "Auto",
+          "fully_automatic_minimal_prompts": "Fully automatic, minimal prompts",
+          "don_t_ask": "Don't Ask",
+          "skip_most_confirmations": "Skip most confirmations",
+          "accept_edits": "Accept Edits",
+          "auto_approve_file_edits_ask_for_rest": "Auto-approve file edits, ask for rest",
+          "plan": "Plan",
+          "plan_first_then_implement_step_by_step": "Plan first, then implement step by step",
+          "default": "Default",
+          "ask_before_each_edit_safest": "Ask before each edit (safest)",
+          "select_permission_mode": "Select permission mode",
+          "permission_mode": "Permission Mode",
+          "close": "Close",
+          "active": "Active"
+        },
+        "PlantUMLBlock": {
+          "preview": "Preview",
+          "source": "Source",
+          "rendering_diagram": "Rendering diagram…",
+          "rendered_via": "Rendered via",
+          "diagram_source_is_sent_there": "— diagram source is sent there"
+        },
+        "PluginsButton": {
+          "arrowdown": "ArrowDown",
+          "arrowup": "ArrowUp",
+          "enter": "Enter",
+          "show_plugins": "Show plugins",
+          "search_plugins": "Search plugins...",
+          "no_skills_match_your_search": "No skills match your search",
+          "no_plugins_available": "No plugins available"
+        },
+        "SlashCommand": {
+          "think": "Think",
+          "extended_thinking_16k_token_budget": "Extended thinking (16k token budget)",
+          "think_hard": "Think Hard",
+          "deep_thinking_32k_token_budget": "Deep thinking (32k token budget)",
+          "ultrathink": "Ultrathink",
+          "maximum_thinking_no_budget_limit": "Maximum thinking (no budget limit)",
+          "permission": "Permission",
+          "cycle_permission_mode": "Cycle permission mode",
+          "goal": "Goal",
+          "set_goal_goal_text_mark_done_goal": "Set goal (/goal <text>), mark done (/goal done), clear (/goal clear)",
+          "context_usage": "Context Usage",
+          "show_context_window_token_usage": "Show context window token usage",
+          "clear_context": "Clear Context",
+          "reset_ai_conversation_history_kept": "Reset AI conversation (history kept)",
+          "mcp_servers": "MCP Servers",
+          "show_mcp_servers_tools_available_to_this": "Show MCP servers + tools available to this loop",
+          "quick_actions": "Quick actions",
+          "plugin_commands": "Plugin commands",
+          "skills": "Skills",
+          "on": "ON"
+        },
+        "SvgRenderer": {
+          "open_in_new_tab": "Open in new tab",
+          "copy_url": "Copy URL"
+        },
+        "TableWithToolbar": {
+          "copy_table": "Copy table",
+          "copied": "Copied",
+          "copy": "Copy",
+          "export_as_csv": "Export as CSV",
+          "csv": "CSV"
+        },
+        "ToolRenderer": {
+          "running": "Running",
+          "done": "Done",
+          "error": "Error",
+          "action_needed": "Action needed",
+          "more_lines": "more lines",
+          "lines": "lines ·",
+          "more_chars": "more chars",
+          "no_output": "(no output)",
+          "bash": "Bash",
+          "todowrite": "TodoWrite",
+          "agent": "Agent",
+          "task": "Task",
+          "write": "Write",
+          "edit": "Edit",
+          "applypatch": "ApplyPatch",
+          "open_in_editor": "Open in Editor",
+          "tool_call_failed": "Tool call failed"
+        },
+        "UserMessage": {
+          "empty_after_strip": "[empty after strip]",
+          "show_less": "Show less",
+          "show_more": "Show more"
+        }
+      },
+      "dialog": {
+        "AboutDialog": {
+          "server": "Server",
+          "build": "Build"
+        },
+        "AdminDialog": {
+          "admin": "Admin",
+          "workspace_administration_manage_users_an": "Workspace administration — manage users and shared configuration.",
+          "users": "Users",
+          "workspace": "Workspace",
+          "workspace_serve": "Workspace Serve",
+          "user": "User",
+          "role": "Role",
+          "status": "Status",
+          "created": "Created",
+          "actions": "Actions",
+          "activate": "Activate",
+          "cannot_demote_the_last_admin": "cannot demote the last admin",
+          "demote": "Demote",
+          "promote": "Promote",
+          "reset_pwd": "Reset pwd",
+          "cannot_delete_yourself": "cannot delete yourself",
+          "cannot_delete_the_last_admin": "cannot delete the last admin",
+          "delete": "Delete",
+          "no_users": "no users",
+          "provider_name_already_exists": "provider name already exists",
+          "save_failed": "save failed",
+          "click_to_rename": "click to rename",
+          "base_url": "Base URL",
+          "max_context_tokens": "Max context tokens",
+          "api_key_set_type_to_overwrite": "API Key (set — type to overwrite)",
+          "api_key": "API Key",
+          "stored": "•••••• stored",
+          "api_key_2": "API key",
+          "models": "Models (",
+          "add_model": "add model",
+          "model_id_e_g_claude_sonnet_4_20250514": "model ID (e.g. claude-sonnet-4-20250514)",
+          "no_models_add_one_above": "no models — add one above",
+          "current_default_model": "current default model",
+          "set_as_default_model": "set as default model",
+          "click_to_edit_model_id": "click to edit model ID",
+          "max_context_tokens_empty_auto": "max context tokens (empty = auto)",
+          "test_connection": "test connection",
+          "enter_an_api_key_first": "enter an API key first",
+          "ok": "OK",
+          "fail": "FAIL",
+          "remove_model": "remove model",
+          "provider_name": "provider name",
+          "add_custom_provider": "add custom provider",
+          "save_providers": "save providers",
+          "standard_serve": "Standard Serve",
+          "subdomain_based_sharing_via": "Subdomain-based sharing via",
+          "domain_suffix": "Domain Suffix",
+          "https": "HTTPS",
+          "show_port_in_url": "Show port in URL",
+          "display_port": "Display Port",
+          "dynamic_port": "Dynamic Port",
+          "direct_tcp_udp_port_forwarding_no_domain": "Direct TCP/UDP port forwarding — no domain needed. Access via",
+          "domain_ip_optional": "Domain / IP (optional)",
+          "auto_detect_ip": "auto-detect IP",
+          "leave_empty_to_auto_detect_access_url": "Leave empty to auto-detect. Access URL:",
+          "port_range": "Port Range",
+          "enable_udp": "Enable UDP",
+          "enable_static_file_serving": "Enable static file serving",
+          "ephemeral_port": "Ephemeral Port",
+          "per_loop_random_host_port_via": "Per-loop random host port via",
+          "podman_p_inner": "podman -p :inner",
+          "the_kernel_picks_an_unused_port_on_each": ". The kernel picks an unused port on each loop container start — the URL changes after every restart. Recommended when you don't need a stable URL and want zero port-conflict risk.",
+          "save": "Save"
+        },
+        "ChangePasswordDialog": {
+          "all_fields_are_required": "All fields are required",
+          "new_passwords_do_not_match": "New passwords do not match",
+          "change_failed": "change failed",
+          "change_password": "Change Password",
+          "password_changed_successfully": "Password changed successfully.",
+          "close": "Close",
+          "current_password": "Current password",
+          "new_password": "New password",
+          "confirm_new_password": "Confirm new password"
+        },
+        "NewLoopDialog": {
+          "new_loop": "New loop",
+          "repo": "Repo",
+          "no_repos_in_the_roster_add_them_on_the_co": "No repos in the roster. Add them on the Context → Repos page.",
+          "profiles": "Profiles",
+          "always_on": "(always on)",
+          "in_your_default_profiles_personal_config": "In your default_profiles (personal config)",
+          "no_profiles_yet_add_them_under": "No profiles yet. Add them under",
+          "in_your_knowledge_repo": "in your knowledge repo.",
+          "no_profiles_selected_base_personal_only": "No profiles selected (base + personal only)",
+          "restore_default_profiles_from_your_persona": "Restore default_profiles from your personal config",
+          "reset_to_defaults": "reset to defaults",
+          "totals_across_team_selected_profiles_t": "Totals across team + selected profiles + their plugins (deduped by name)",
+          "mcp_servers": "MCP servers",
+          "mise_toml_tools_entries_deduped_across": "mise.toml [tools] entries, deduped across team + selected profiles",
+          "vault": "Vault",
+          "no_vaults_yet_using_default_create_more": "No vaults yet — using default. Create more under",
+          "to_isolate_prod_test_credentials": "to isolate prod / test credentials.",
+          "context": "Context",
+          "latest": "Latest",
+          "sync_to_newest_adds_1_2s": "Sync to newest — adds ~1-2s",
+          "cached": "Cached",
+          "use_local_copy_fastest_may_be_stale": "Use local copy — fastest, may be stale",
+          "pin": "Pin",
+          "a_git_ref_commit_reproducible_snapshot": "A git ref / commit — reproducible snapshot",
+          "origin_main_a1b2c3d_v1_2": "origin/main, a1b2c3d, v1.2…",
+          "name": "Name"
+        },
+        "PersonalRepoPanel": {
+          "import_failed": "import failed",
+          "this_repo_already_has_a_loopat_vault_pa": "This repo already has a .loopat vault — paste its git-crypt key to unlock it.",
+          "setup_failed": "setup failed",
+          "invalid_token": "invalid token",
+          "github": "GitHub",
+          "failed_to_load_status": "failed to load status",
+          "your_personal_repo_is_ready": "Your personal repo is ready 🎉",
+          "one_last_thing_back_up_your_git_crypt_ke": "One last thing — back up your git-crypt key",
+          "the_symmetric_key_below_decrypts_everythin": "The symmetric key below decrypts everything under",
+          "it_s_already_stored_on_this_host_but": ". It's already stored on this host, but",
+          "save_your_own_copy": "save your own copy",
+          "if_this_host_dies_and_you_don_t_have_it": "— if this host dies and you don't have it, your secrets are unrecoverable.",
+          "stash_this_in_your_password_manager_1pass": "stash this in your password manager (1Password / Bitwarden / Apple Keychain). To later restore on a new host, paste this same value into the Recovery field on the new host's Personal repo settings.",
+          "sharing_the_vault_across_loopat_accounts": "Sharing the vault across loopat accounts:",
+          "when_this_personal_repo_is_bound_to_additi": "when this personal repo is bound to additional loopat users — typically public or bot accounts that share a common pool of secrets (e.g. multiple team support bots sharing the same LLM API keys and internal credentials) — each of those accounts needs this recovery key on import to decrypt or write anything under",
+          "the_deploy_ssh_key_alone_only_grants_git": ". The deploy/SSH key alone only grants git access; it does not decrypt the vault.",
+          "your_personal_repo": "Your personal repo:",
+          "if_your_providers_need_api_keys_add_them": "if your providers need API keys, add them in",
+          "settings_providers": "Settings → Providers",
+          "to_start_chatting": "to start chatting.",
+          "i_ve_saved_this_key_somewhere_safe": "I've saved this key somewhere safe.",
+          "done": "Done",
+          "no_deploy_key_available_the_server_is_pr": "No deploy key available — the server is probably missing",
+          "install_it_and_reopen_this_panel": ". Install it and reopen this panel.",
+          "token": "Token",
+          "repository": "Repository",
+          "confirm": "Confirm",
+          "loading_your_repos": "loading your repos…",
+          "paste_your": "Paste your",
+          "token_loopat_will_list_your_repos_so_you": "token. Loopat will list your repos so you can pick one (or create a new one), then set everything up with git-crypt — no manual repo creation or deploy-key pasting.",
+          "where_do_i_get_a_token": "Where do I get a token? ↗",
+          "loading_repos": "loading repos…",
+          "next": "Next",
+          "or_set_up_a_deploy_key_manually": "— or set up a deploy key manually —",
+          "three_steps": "Three steps:",
+          "create_a": "Create a",
+          "fresh_empty": "fresh, empty",
+          "private_repo_no_readme_no": "private repo (no README, no",
+          "add_the_public_key_below_to_that_repo": "Add the public key below to that repo:",
+          "settings_deploy_keys_add_deploy_key": "— Settings → Deploy keys → Add deploy key, tick",
+          "allow_write_access": "Allow write access",
+          "code_alibaba_inc_com_internal": "code.alibaba-inc.com (internal)",
+          "add_it_as_an_ssh_key_at": "— add it as an SSH key at",
+          "aone_s_repo_level_deploy_keys_are_read_o": ". Aone's repo-level deploy keys are read-only, so loopat must use an account-level SSH key to push.",
+          "put_the_repo_url_here_and_continue": "Put the repo URL here and Continue.",
+          "loopat_will_run": "Loopat will run",
+          "git_crypt_init": "git-crypt init",
+          "inside_your_repo_for_you_and_push_the_encr": "inside your repo for you and push the encrypted scaffold. You don't need git-crypt installed locally.",
+          "repo_url": "Repo URL",
+          "recovery_i_already_have_a_git_crypt_key_f": "Recovery: I already have a git-crypt key for this repo",
+          "use_this_if_you_re_re_importing_an_existin": "Use this if you're re-importing an existing loopat repo onto a new host (or this host lost its host-secrets). The repo must already have git-crypt configured.",
+          "base64_git_crypt_key": "base64 git-crypt key",
+          "paste_the_value_you_saved_from_back_up_yo": "Paste the value you saved from \"Back up your git-crypt key\" on another host (or the base64 of",
+          "git_crypt_export_key": "git-crypt export-key",
+          "if_you_originally_set_the_repo_up_by_hand": "if you originally set the repo up by hand).",
+          "your_secrets_are_exposed": "⚠️ Your secrets are exposed",
+          "the_following_files_appear_in_git_as": "The following files appear in git as",
+          "anyone_with_repo_access_can_already_read": ". Anyone with repo access can already read them:",
+          "rotate": "Rotate",
+          "the_leaked_secrets_immediately_the_old_o": "the leaked secrets immediately — the old ones are burned.",
+          "create_a_fresh_empty_repo_and_point_loopat": "Create a fresh empty repo and point loopat there instead.",
+          "this_repo_isn_t_a_clean_slate": "This repo isn't a clean slate",
+          "two_options_point_at_a_fresh_empty_repo": "Two options: point at a fresh empty repo, or — if it's your own previous loopat repo — expand",
+          "recovery": "Recovery",
+          "above_and_paste_the_crypt_key": "above and paste the crypt key.",
+          "continue": "Continue",
+          "pick_one_of_your_repos_or_type_a_new_name": "Pick one of your repos, or type a new name to create one. Repos with \"personal\" in the name are listed first.",
+          "no_existing_repos_found_type_a_name_belo": "no existing repos found — type a name below to create one",
+          "or_type_a_new_repo_name": "or type a new repo name",
+          "use_existing": "use existing",
+          "will_create": "will create",
+          "back": "Back",
+          "use_existing_repo": "Use existing repo",
+          "loopat_will_use_your_existing_repo": "Loopat will use your existing repo",
+          "and_create_a_git_crypt_encrypted": "and create a git-crypt-encrypted",
+          "vault_inside_it_the_repo_should_be_a_clea": "vault inside it. The repo should be a clean slate — if it already has a",
+          "vault_you_ll_be_asked_for_its_git_crypt_ke": "vault you'll be asked for its git-crypt key.",
+          "create_new_repo": "Create new repo",
+          "loopat_will_create_a_new_private": "Loopat will create a new private",
+          "repo_named": "repo named",
+          "then_initialize_a_git_crypt_encrypted": ", then initialize a git-crypt-encrypted",
+          "vault_and_push_it_your_secrets_stay_encry": "vault and push it. Your secrets stay encrypted in git.",
+          "you_ll_get_a_one_time_git_crypt_key_to_bac": "You'll get a one-time git-crypt key to back up right after.",
+          "git_crypt_key_this_repo_already_has_a_l": "git-crypt key — this repo already has a .loopat vault, paste its key to unlock",
+          "setting_up": "setting up…",
+          "use_this_repo": "Use this repo",
+          "create_set_up": "Create & set up",
+          "imported": "Imported",
+          "unknown_remote": "(unknown remote)",
+          "sync_your_personal_vault_with_the_remote_r": "Sync your personal vault with the remote repo.",
+          "pull": "Pull",
+          "push": "Push",
+          "show_vault_ssh_keys_for_team_repos": "Show vault SSH keys (for team repos)",
+          "show_export_git_crypt_key_requires_pass": "Show / export git-crypt key (requires password)",
+          "delete_personal_vault_requires_password": "Delete personal vault (requires password)",
+          "force_pulling": "Force pulling…",
+          "confirm_discard_all_local_changes": "Confirm — discard all local changes",
+          "cancel": "Cancel",
+          "discard_changes_force_pull": "Discard changes & force pull",
+          "retry": "Retry",
+          "pulling_from_remote": "Pulling from remote...",
+          "pushing_to_remote": "Pushing to remote...",
+          "pulled_successfully": "Pulled successfully",
+          "pushed_successfully": "Pushed successfully",
+          "your_local_vault_is_now_up_to_date_with_th": "Your local vault is now up to date with the remote.",
+          "your_changes_have_been_pushed_to_the_remot": "Your changes have been pushed to the remote.",
+          "held_back_conflicts_with_remote": "Held back — conflicts with remote",
+          "pull_failed": "Pull failed",
+          "push_failed": "Push failed",
+          "your_change_conflicts_with_the_remote_so": "Your change conflicts with the remote, so it wasn't merged — but your local edit is",
+          "kept_not_lost": "kept, not lost",
+          "either_take_the_remote_discard_this_edi": ". Either take the remote (discard this edit) or resolve it by hand / in a loop.",
+          "hide": "Hide",
+          "show": "Show",
+          "conflicting_files": "conflicting files (",
+          "remote_moved_again_while_pushing_just_try": "Remote moved again while pushing. Just try again.",
+          "close": "Close",
+          "vault_ssh_keys_for_team_repos": "Vault SSH keys — for team repos",
+          "register_these_on_the_git_host_that_hosts": "Register these on the git host that hosts your",
+          "repos_knowledge_notes_repos_a_loop": "repos (knowledge / notes / repos). A loop authenticates with its vault's key — one per vault. Public keys, safe to share. (The deploy key is separate — it's for your",
+          "repo_only": "repo only.)",
+          "no_vault_keys_yet": "No vault keys yet.",
+          "git_crypt_key": "git-crypt key",
+          "treat_it_like_a_password_anyone_with_thi": "Treat it like a password — anyone with this key can decrypt everything under",
+          "confirm_password_to_reveal_the_key": "Confirm password to reveal the key",
+          "reveal": "Reveal",
+          "wrong_password": "wrong password",
+          "delete_failed": "delete failed",
+          "vault_deleted": "Vault deleted",
+          "synced_to_remote_and_deleted_you_can_re_i": "Synced to remote and deleted. You can re-import any time.",
+          "vault_deleted_you_can_re_import_any_time": "Vault deleted. You can re-import any time.",
+          "unsynced_changes_were_discarded_the_vault": "Unsynced changes were discarded. The vault is gone.",
+          "sync_failed_data_will_be_lost": "⚠️ Sync failed — data will be lost",
+          "loopat_couldn_t_push_your_local_changes_to": "Loopat couldn't push your local changes to the remote.",
+          "uncommitted_file_s": "uncommitted file(s).",
+          "unpushed_commit_s": "unpushed commit(s).",
+          "no_remote_is_configured_on_this_vault": "No remote is configured on this vault.",
+          "continuing_now_will_permanently_delete_the": "Continuing now will permanently delete the unsynced changes from this host. To keep them, cancel and resolve the sync issue first (network, deploy-key write access, branch protection).",
+          "i_understand_the_unsynced_changes_will_be": "I understand the unsynced changes will be deleted.",
+          "i_cannot_recover_them_from_this_host_after": "I cannot recover them from this host afterwards.",
+          "i_still_want_to_delete_the_vault_now": "I still want to delete the vault now.",
+          "delete_anyway": "Delete anyway",
+          "delete_personal_vault": "Delete personal vault",
+          "removes": "Removes",
+          "on_this_host_and_forgets_the_git_crypt_key": "on this host and forgets the git-crypt key. Loopat will try to push any unsynced changes to",
+          "first_your_remote_repo_itself_is_not_touc": "first. Your remote repo itself is not touched — re-importing later will need your saved git-crypt key (Recovery).",
+          "confirm_password": "confirm password",
+          "sync_delete": "Sync & delete"
+        },
+        "RepoSelect": {
+          "none_empty_workdir": "(none — empty workdir)",
+          "search_repos": "Search repos…",
+          "no_repos_match": "No repos match."
+        }
+      },
+      "kanban": {
+        "CardDetailDialog": {
+          "delete_this_card": "Delete this card?",
+          "no_associated_loop_on_this_card": "No associated loop on this card",
+          "subtasks": "Subtasks",
+          "add_subtask": "+ Add subtask",
+          "tags": "Tags",
+          "add": "Add",
+          "add_tag": "+ Add tag",
+          "priority": "Priority",
+          "p0": "P0",
+          "p1": "P1",
+          "p2": "P2",
+          "p3": "P3",
+          "assignee": "Assignee",
+          "alice_bob": "alice, bob",
+          "due": "Due",
+          "description": "Description",
+          "assign_driver": "Assign Driver",
+          "create_loop": "Create Loop",
+          "save": "Save",
+          "delete": "Delete"
+        },
+        "KanbanBoard": {
+          "no_kanban_columns_in_notes_focus_boards": "no kanban columns in notes/focus/boards/",
+          "column_name": "Column name",
+          "create": "Create",
+          "create_first_column": "+ Create first column",
+          "new_column": "+ New Column",
+          "drop_here": "drop here"
+        },
+        "KanbanCardView": {
+          "edit_card": "Edit card",
+          "archive_card": "Archive card"
+        },
+        "KanbanColumn": {
+          "edit_column": "Edit column",
+          "delete_column": "Delete column",
+          "drop_here": "drop here",
+          "card_title": "Card title…",
+          "add": "Add",
+          "add_card": "+ Add card",
+          "edit_column_2": "Edit Column",
+          "title": "Title",
+          "color": "Color"
+        }
+      },
+      "settings": {
+        "A2ASection": {
+          "a2asection_savea2a_returned_not_ok": "[A2ASection] saveA2A returned not-ok",
+          "a2asection_save_failed": "[A2ASection] save failed:",
+          "a2a_agent_to_agent": "A2A (Agent-to-Agent)",
+          "this_account_is_exposed_as_a_standard_a2a": "This account is exposed as a standard A2A agent. Register its Agent Card URL with any A2A orchestrator.",
+          "agent_card": "Agent Card",
+          "endpoint": "Endpoint",
+          "agent_card_2": "Agent card",
+          "agent_name_default_loopat_agent": "Agent name (default: Loopat Agent)",
+          "description_shown_to_orchestrators_what_t": "Description shown to orchestrators (what this agent does)",
+          "skills": "Skills",
+          "skill": "+ skill",
+          "id_e_g_cs_qa": "id (e.g. cs_qa)",
+          "what_this_skill_does": "what this skill does",
+          "tags_comma_separated": "tags (comma-separated)",
+          "loops_created_via_a2a_use": "Loops created via A2A use",
+          "profiles": "Profiles",
+          "no_profiles_in_your_knowledge_repo": "no profiles in your knowledge repo",
+          "vault": "Vault",
+          "repo": "Repo",
+          "save": "Save",
+          "service_key": "Service key",
+          "set": "· set",
+          "none": "· none",
+          "the_orchestrator_presents_this_token": "The orchestrator presents this token (",
+          "authorization_bearer": "Authorization: Bearer …",
+          "to_call_your_agent_calls_run_as_you_wi": ") to call your agent. Calls run as you, with your providers/keys.",
+          "copy_now_shown_once": "Copy now — shown once:",
+          "key": "Key",
+          "per_token_profiles": "Per-token profiles",
+          "new_token_label_e_g_customer_service": "new token label (e.g. customer-service)",
+          "token": "+ token",
+          "copy_now_shown_once_2": "」— copy now, shown once:",
+          "token_2": "Token",
+          "no_tokens_yet": "no tokens yet",
+          "default_profile": "default profile",
+          "no_profiles_in_knowledge_repo": "no profiles in knowledge repo"
+        },
+        "AdminUsagePanel": {
+          "today": "Today",
+          "7_days": "7 days",
+          "30_days": "30 days",
+          "all_time": "All time",
+          "no_tag_data": "No tag data",
+          "loading_usage_data": "Loading usage data...",
+          "total_tokens": "Total Tokens",
+          "active_members": "Active Members",
+          "total_loops": "Total Loops",
+          "focus_areas": "Focus Areas",
+          "member": "Member",
+          "total": "Total",
+          "input": "Input",
+          "output": "Output",
+          "loops": "Loops",
+          "tags": "Tags",
+          "tag_breakdown": "Tag Breakdown",
+          "top_loops": "Top Loops",
+          "no_member_usage_data_for_this_time_range": "No member usage data for this time range"
+        },
+        "ClaudeConfigPanel": {
+          "loading_tiers": "loading tiers…",
+          "claude_config_composition": "Claude Config Composition",
+          "active_tiers_merged_at_loop_spawn": "active tiers · merged at loop spawn",
+          "select_a_profile_to_expand": "Select a profile to expand",
+          "admin_access_required": "Admin access required",
+          "save_failed": "save failed",
+          "sdk": "SDK",
+          "not_created": "not created",
+          "plugins": "Plugins",
+          "mcp": "MCP",
+          "skills": "Skills",
+          "agents": "Agents",
+          "toolchain": "Toolchain",
+          "sdk_managed_read_directly_from": "SDK-managed — read directly from",
+          "not_editable_here": ". Not editable here.",
+          "edit_settings_json": "edit settings.json",
+          "view_claude_md": "view CLAUDE.md",
+          "overrides_from_lower_tiers": "Overrides from lower tiers",
+          "no_plugins_configured_in_this_tier": "No plugins configured in this tier",
+          "mcp_servers": "MCP Servers",
+          "marketplaces": "Marketplaces",
+          "hooks": "Hooks",
+          "hook_groups_configured": "hook groups configured.",
+          "delete_profile": "Delete profile",
+          "save": "Save",
+          "no_additional_marketplaces_the_built_in_m": "No additional marketplaces. The built-in marketplace is always available.",
+          "marketplace_name": "marketplace name",
+          "git_url": "git URL",
+          "github_repo": "github repo",
+          "branch_default_main": "branch (default: main)",
+          "add": "Add",
+          "cancel": "Cancel",
+          "add_marketplace_source": "Add marketplace source",
+          "profiles": "Profiles (",
+          "create_profile": "Create profile",
+          "profile_name": "profile name",
+          "create": "Create"
+        },
+        "McpServerEditor": {
+          "no_mcp_servers": "No MCP servers",
+          "add_servers_to_extend_claude_with_external": "Add servers to extend Claude with external tools.",
+          "add_mcp_server": "Add MCP server",
+          "server_name": "server name",
+          "command_e_g_npx_uvx": "command (e.g. npx, uvx)",
+          "args_space_separated": "args (space-separated)",
+          "env_vars_key_val_one_per_line": "env vars (KEY=val, one per line)",
+          "headers_key_value_one_per_line": "headers (Key: Value, one per line)",
+          "add": "Add",
+          "cancel": "Cancel",
+          "done": "Done",
+          "couldn_t_parse_paste_a_json_object_with_m": "Couldn't parse. Paste a JSON object with mcpServers, or a `claude mcp add ...` command.",
+          "paste_json_cli": "Paste JSON / CLI",
+          "paste_json_or_cli_command": "Paste JSON or CLI command",
+          "paste_json_mcpservers_name_t": "Paste JSON: { \"mcpServers\": { \"name\": { \"type\": \"http\", \"url\": \"...\", \"headers\": { \"Key\": \"Value\" } } } } Or CLI: claude mcp add name url -t http -H \"Key: Value\"",
+          "parse_amp_fill": "Parse &amp; Fill",
+          "or_ctrl_enter": "or Ctrl+Enter"
+        },
+        "MiseConfigPanel": {
+          "tools": "Tools",
+          "env": "Env",
+          "tasks": "Tasks",
+          "alias": "Alias",
+          "settings": "Settings",
+          "plugins": "Plugins",
+          "hooks": "Hooks",
+          "raw_toml": "Raw TOML",
+          "loading_tiers": "loading tiers…",
+          "mise_config": "Mise Config",
+          "mise_toml_per_tier_tools_env_tasks_al": "mise.toml per tier — tools, env, tasks, aliases, settings, plugins, hooks",
+          "0_tools": "0 tools",
+          "select_a_profile_to_expand": "Select a profile to expand",
+          "profiles": "Profiles (",
+          "create_profile": "Create profile",
+          "profile_name": "profile name",
+          "create": "Create",
+          "cancel": "Cancel",
+          "admin_access_required": "Admin access required",
+          "save_failed": "save failed",
+          "loading_mise_toml": "loading mise.toml…",
+          "sdk": "SDK",
+          "not_created": "not created",
+          "sdk_managed_mise_toml_is_read_from": "SDK-managed — mise.toml is read from",
+          "not_editable_here": ". Not editable here.",
+          "delete_profile": "Delete profile",
+          "empty_save_will_create_the_file": "empty — save will create the file",
+          "save": "Save",
+          "no_tools_add_one_to_get_started": "No tools. Add one to get started.",
+          "tool": "Tool",
+          "version": "Version",
+          "backend": "Backend",
+          "e_g_aqua_hashicorp_terraform": "e.g. aqua:hashicorp/terraform",
+          "tool_name": "tool name",
+          "version_e_g_3_12": "version (e.g. 3.12)",
+          "backend_optional": "backend (optional)",
+          "add": "Add",
+          "add_tool": "add tool",
+          "suggested_tools": "Suggested tools",
+          "env_load_from_dotenv_file": ".env (load from dotenv file)",
+          "node_modules_bin_comma_separated_path": "./node_modules/.bin (comma-separated PATH additions)",
+          "variables": "Variables",
+          "no_env_vars_set": "No env vars set.",
+          "name": "Name",
+          "value": "Value",
+          "var_name": "VAR_NAME",
+          "no_tasks_defined_add_a_build_or_run_task": "No tasks defined. Add a build or run task.",
+          "run_command": "Run command",
+          "npm_run_build": "npm run build",
+          "description": "Description",
+          "build_the_project": "Build the project",
+          "working_dir": "Working dir",
+          "run_windows": "Run (Windows)",
+          "npm_cmd_run_build": "npm.cmd run build",
+          "depends_on_comma_sep": "Depends on (comma-sep)",
+          "lint_test": "lint, test",
+          "wait_for_comma_sep": "Wait for (comma-sep)",
+          "sources_comma_sep": "Sources (comma-sep)",
+          "outputs_comma_sep": "Outputs (comma-sep)",
+          "hide_in": "Hide in",
+          "mise_run": "mise run",
+          "raw_pass_directly_to_shell": "Raw (pass directly to shell)",
+          "task_environment_variables": "Task environment variables (",
+          "var": "VAR",
+          "add_env_var": "add env var",
+          "task_name": "task name",
+          "add_task": "add task",
+          "no_aliases_create_version_aliases_for_too": "No aliases. Create version aliases for tools (e.g. node:myapp → 22.11.0).",
+          "tool_e_g_node": "tool (e.g. node)",
+          "alias_e_g_myapp": "alias (e.g. myapp)",
+          "add_alias": "add alias",
+          "always_keep_download": "Always keep download",
+          "always_keep_install": "Always keep install",
+          "legacy_version_file": "Legacy version file",
+          "jobs": "Jobs",
+          "experimental": "Experimental",
+          "yes": "Yes",
+          "quiet": "Quiet",
+          "verbose": "Verbose",
+          "raw": "Raw",
+          "color": "Color",
+          "pipx_uvx": "pipx / uvx",
+          "python_venv_auto_create": "Python venv auto-create",
+          "python_default_packages_file": "Python default packages file",
+          "node_mirror_url": "Node mirror URL",
+          "python_mirror_url": "Python mirror URL",
+          "plugin_autoupdate_check": "Plugin autoupdate check",
+          "trusted_config_paths": "Trusted config paths",
+          "custom": "Custom",
+          "add_custom_setting": "add custom setting",
+          "setting_key": "setting key",
+          "no_plugins_add_asdf_compatible_plugin_sou": "No plugins. Add asdf-compatible plugin sources for tools not in the default registry.",
+          "plugin": "Plugin",
+          "url": "URL",
+          "plugin_name_e_g_rust": "plugin name (e.g. rust)",
+          "git_url_or_leave_empty_for_default": "git URL (or leave empty for default)",
+          "add_plugin": "add plugin",
+          "commands_that_run_on_lifecycle_events_use": "Commands that run on lifecycle events. Use",
+          "for_template_variables": "for template variables.",
+          "add_custom_hook": "add custom hook",
+          "hook_event": "hook event"
+        },
+        "PluginToggleList": {
+          "no_plugins": "No plugins",
+          "browse_marketplaces_below_or_type_a_plugin": "Browse marketplaces below or type a plugin spec to add one.",
+          "refresh_failed": "refresh failed",
+          "browse_marketplace_plugins": "Browse marketplace plugins",
+          "marketplace_plugins": "Marketplace Plugins",
+          "add_a_marketplace_source": "Add a marketplace source",
+          "add_source": "+ Add source",
+          "refresh_marketplace_registrations": "Refresh marketplace registrations",
+          "search_plugins": "search plugins…",
+          "all_sources": "All sources",
+          "loading_marketplace_catalogs": "loading marketplace catalogs…",
+          "no_matching_plugins": "No matching plugins",
+          "no_marketplaces_configured": "No marketplaces configured",
+          "no_plugins_found_in_marketplaces": "No plugins found in marketplaces",
+          "no_marketplace_sources_registered_add_one": "No marketplace sources registered. Add one below or",
+          "add_a_marketplace_source_2": "add a marketplace source",
+          "in_the_marketplaces_section_then_refresh": "in the Marketplaces section, then refresh.",
+          "add_plugin_by_spec": "Add plugin by spec"
+        },
+        "PresetsPanel": {
+          "save_failed": "save failed",
+          "loading_presets": "loading presets…",
+          "failed_to_load_presets": "failed to load presets",
+          "ai_providers": "AI Providers",
+          "mise_tools": "Mise Tools",
+          "no_provider_presets_add_one_to_get_starte": "No provider presets. Add one to get started.",
+          "name": "Name",
+          "base_url": "Base URL",
+          "models": "Models",
+          "provider_name": "Provider name",
+          "models_one_per_line": "Models (one per line)",
+          "add": "Add",
+          "cancel": "Cancel",
+          "add_provider_preset": "add provider preset",
+          "no_mise_tool_presets_add_one_to_get_start": "No mise tool presets. Add one to get started.",
+          "tool": "Tool",
+          "version": "Version",
+          "description": "Description",
+          "backend": "Backend",
+          "tool_name_e_g_python": "Tool name (e.g. python)",
+          "suggested_version_e_g_3_12": "Suggested version (e.g. 3.12)",
+          "description_optional": "Description (optional)",
+          "backend_optional_e_g_aqua_sharkdp_fd": "Backend (optional, e.g. aqua:sharkdp/fd)",
+          "add_mise_tool_preset": "add mise tool preset"
+        }
+      },
+      "ui": {
+        "dialog": {
+          "close": "Close"
+        }
+      }
+    },
+    "pages": {
+      "AdminSystemPage": {
+        "forbidden_or_server_unreachable": "forbidden or server unreachable",
+        "admin_only_nbsp": "admin only.&nbsp;",
+        "platform": "Platform",
+        "refreshes_every_5s": "refreshes every 5s",
+        "version": "Version",
+        "behind_by": "behind by",
+        "up_to_date": "up to date",
+        "check_for_updates": "Check for updates",
+        "activity": "Activity",
+        "active_loops": "Active loops",
+        "active_users": "Active users",
+        "live_ws": "Live WS",
+        "sdk_streaming": "SDK streaming",
+        "no_active_loops": "no active loops",
+        "ws": "WS",
+        "s_ago": "s ago",
+        "idle_attached": "idle (attached)",
+        "update": "Update",
+        "pull_latest_nothing_to_pull": "Pull latest (nothing to pull)",
+        "pull_latest": "Pull latest",
+        "loop_s_active_bun_hot_reloads_code_in": "loop(s) active — bun --hot reloads code in-place. Dep / schema changes need a manual restart."
+      },
+      "AuthPage": {
+        "login": "Login",
+        "register": "Register",
+        "username": "Username",
+        "password": "Password",
+        "logging_in": "logging in…"
+      },
+      "ChatListPage": {
+        "channel_name": "Channel name:",
+        "delete_this_channel": "Delete this channel?",
+        "new_channel": "New channel",
+        "channel_name_2": "channel name",
+        "new_dm": "New DM"
+      },
+      "ChatPage": {
+        "spawn_failed": "spawn failed:",
+        "close_sidebar": "close sidebar",
+        "chat": "Chat",
+        "open_sidebar": "open sidebar",
+        "no_messages_yet_say_hi": "no messages yet — say hi",
+        "enter_to_send_shift_enter_for_newline": "Enter to send · Shift+Enter for newline",
+        "select_a_conversation": "select a conversation",
+        "thread": "Thread",
+        "spawn_loop": "spawn loop",
+        "enter_to_reply_shift_enter_for_newline": "Enter to reply · Shift+Enter for newline",
+        "last": "· last",
+        "reply": "💬 Reply",
+        "new_channel": "New channel",
+        "topic_optional": "topic (optional)",
+        "direct_message": "Direct message",
+        "search_users": "search users…",
+        "no_users_match": "no users match"
+      },
+      "ContextPage": {
+        "knowledge": "Knowledge",
+        "notes": "Notes",
+        "personal": "Personal",
+        "repos": "Repos",
+        "no_remote": "no remote",
+        "unpushed_commits": "unpushed commits",
+        "unpulled_commits": "unpulled commits",
+        "uncommitted_changes_in_primary": "uncommitted changes in primary",
+        "refresh_status": "refresh status",
+        "conflicts_resolve_in_settings": "conflicts — resolve in Settings",
+        "needs_pull_first": "needs pull first",
+        "proposals_review_amp_merge": "proposals (review &amp; merge)",
+        "proposal_pushed_from_another_machine": "proposal pushed from another machine",
+        "no_write_access_use_request_review": "no write access — use “request review”",
+        "review_opened": "review opened",
+        "branch_pushed_open_a_pr_mr_by_hand": "branch pushed — open a PR/MR by hand",
+        "request_review": "request review",
+        "new_file": "New file",
+        "new_folder": "New folder",
+        "delete": "Delete",
+        "view": "View",
+        "close_sidebar": "close sidebar",
+        "search_files": "search files…",
+        "new_file_2": "new file",
+        "no_matches": "no matches",
+        "open_file_tree": "open file tree",
+        "open_a_loop_to_distill_this_notes_file_int": "open a loop to distill this notes file into knowledge",
+        "open_a_new_loop_with_ai_assist_for_this_fi": "open a new loop with AI assist for this file",
+        "edit_by_loop": "edit by loop",
+        "direct_edit_fastpath": "direct edit (fastpath)",
+        "toggle_backlinks": "toggle backlinks",
+        "new_value_saved_encrypted": "new value · saved encrypted",
+        "loading_editor": "Loading editor...",
+        "source_markdown": "source · markdown",
+        "switch_to_wysiwyg_editor": "Switch to WYSIWYG editor",
+        "loading_preview": "Loading preview...",
+        "wysiwyg_milkdown": "wysiwyg · milkdown",
+        "switch_to_source_editor": "Switch to source editor",
+        "source": "source ·",
+        "format_json": "Format JSON",
+        "click": "Click",
+        "to_overwrite_the_current_value_is_never_r": "to overwrite. The current value is never returned by the server, so editing means typing a new replacement — there is no decrypt-and-view.",
+        "backlinks": "Backlinks",
+        "no_documents_link_here_yet": "No documents link here yet.",
+        "close_backlinks": "close backlinks",
+        "new_file_in": "new file in",
+        "save_promote": "Save + promote",
+        "unsaved_changes": "unsaved changes",
+        "repo_roster": "Repo roster",
+        "declared_in_the_knowledge_repo_s": "Declared in the knowledge repo's",
+        "repos_are_cloned_on_demand_when_a_loop_s": ". Repos are cloned on demand when a loop selects one. Saving commits + pushes back to the knowledge repo (needs your key to have write access).",
+        "add_repo": "+ add repo",
+        "no_repos_yet": "No repos yet."
+      },
+      "KanbanPage": {
+        "rename_board": "Rename board",
+        "board_name": "board name",
+        "new_board": "New board",
+        "hide_archived": "Hide archived",
+        "archived": "Archived",
+        "edit_files_in_notes_focus": "edit files in notes/focus/",
+        "rename": "Rename",
+        "cancel": "Cancel",
+        "card_archived": "Card archived",
+        "undo": "Undo"
+      },
+      "LoopListPage": {
+        "no_loops_yet": "no loops yet",
+        "new_loop": "+ New Loop",
+        "log_in_to_create_one": "log in to create one"
+      },
+      "LoopPage": {
+        "collapse_sidebar": "collapse sidebar",
+        "expand_sidebar": "expand sidebar",
+        "context_not_fully_loaded": "⚠ Context not fully loaded.",
+        "expand_header": "expand header",
+        "collapse_header": "collapse header",
+        "auto_named_click_to_rename": "auto-named · click to rename",
+        "click_to_rename": "click to rename",
+        "rfd": "RFD",
+        "people_watching": "people watching",
+        "spawn_a_child_loop_seeded_with_this_loop_s": "Spawn a child loop seeded with this loop's conversation, for sedimenting reusable insights into knowledge/",
+        "distill": "Distill",
+        "share_workspace_artifact_static_files_or": "Share workspace artifact (static files or port forward)",
+        "share_artifact": "Share Artifact",
+        "info": "ℹ info",
+        "workdir": "▤ workdir",
+        "editor": "✎ editor",
+        "terminal": "▷ terminal",
+        "jump_to_one_of_your_earlier_messages": "Jump to one of your earlier messages",
+        "outline": "☰ outline",
+        "git_changes": "git changes",
+        "this_loop_is_shared_publicly": "this loop is shared publicly",
+        "this_loop_is_private": "this loop is private",
+        "copy_link": "copy link",
+        "stop_sharing": "stop sharing",
+        "share_publicly_anyone_with_the_link_can_v": "share publicly (anyone with the link can view)",
+        "drive": "Drive",
+        "request_for_drive_this_will_tear_down_the": "Request For Drive: this will tear down the sandbox and release the loop so anyone else can take over. Continue?",
+        "release_this_loop_so_someone_else_can_driv": "Release this loop so someone else can drive it",
+        "request_for_drive": "Request For Drive",
+        "preparing_this_loop_s_sandbox": "Preparing this loop’s sandbox…",
+        "installing_the_toolchain_from": "Installing the toolchain from",
+        "terminal_and_chat_are_paused_until_tools": ". Terminal and chat are paused until tools are ready — this only happens the first time.",
+        "ready": "Ready",
+        "no_file": "(no file)",
+        "close_panel": "close panel",
+        "view_only_driver_is": "view-only — driver is",
+        "click_drive_to_take_over": ". Click \"Drive\" to take over."
+      },
+      "MePage": {
+        "not_logged_in": "not logged in",
+        "personal_repo": "Personal Repo",
+        "not_configured": "not configured",
+        "configure": "configure →",
+        "quick_links": "Quick Links",
+        "settings": "Settings",
+        "focus_kanban": "Focus / Kanban",
+        "token_usage": "Token Usage",
+        "api_tokens": "API Tokens",
+        "dark": "Dark",
+        "light": "Light",
+        "about": "About",
+        "admin": "Admin",
+        "platform": "Platform",
+        "users": "Users",
+        "logout": "Logout"
+      },
+      "SettingsPage": {
+        "personal_repo": "Personal Repo",
+        "your_private_repo_carrying_credentials_d": "Your private repo carrying credentials + dotfiles.",
+        "ai_providers": "AI Providers",
+        "models_base_urls_api_keys_pick_a_defaul": "Models, base URLs, API keys. Pick a default.",
+        "claude_config": "Claude Config",
+        "compose_your_claude_tiers_plugins_mcp": "Compose your .claude/ tiers — plugins, MCP servers, settings per tier.",
+        "mise_config": "Mise Config",
+        "configure_mise_toolchain_tools_per_tier": "Configure mise toolchain tools per tier — mise.toml for each tier.",
+        "token_usage": "Token Usage",
+        "token_consumption_across_models_loops_an": "Token consumption across models, loops, and time.",
+        "api_tokens": "API Tokens",
+        "bearer_tokens_for_external_programs_to_dri": "Bearer tokens for external programs to drive your loops via the Loop API. See API docs below.",
+        "users": "Users",
+        "manage_workspace_members_activate_promo": "Manage workspace members — activate, promote, remove.",
+        "workspace_ai_providers": "Workspace AI Providers",
+        "shared_workspace_provider_configuration": "Shared workspace provider configuration.",
+        "share_artifact_serve": "Share Artifact Serve",
+        "public_share_domain_and_https_settings": "Public share domain and HTTPS settings.",
+        "presets": "Presets",
+        "manage_preset_defaults_ai_providers_and": "Manage preset defaults — AI providers and Mise tool suggestions.",
+        "usage_overview": "Usage Overview",
+        "token_consumption_and_focus_areas_by_membe": "Token consumption and focus areas by member.",
+        "no_personal_repo_configured": "no personal repo configured",
+        "personal_repo_not_imported_yet": "personal repo not imported yet",
+        "settings": "Settings",
+        "open_raw_config_json_in_context_tab": "open raw config.json in Context tab",
+        "edit_raw_config_json": "edit raw config.json",
+        "search_settings": "search settings",
+        "admin_settings": "Admin Settings",
+        "no_match": "no match",
+        "set_up_your_personal_repo_first": "Set up your personal repo first",
+        "these_settings_live_in_your_personal_repo": "These settings live in your personal repo. Complete setup in the",
+        "tab_this_section_will_unlock_automaticall": "tab; this section will unlock automatically.",
+        "default_is_reserved": "'default' is reserved",
+        "drag_to_reorder": "drag to reorder",
+        "click_to_rename": "click to rename",
+        "base_url": "Base URL",
+        "max_context_tokens": "Max context tokens",
+        "api_key_set_type_to_overwrite": "API key (set — type to overwrite)",
+        "api_key": "API key",
+        "stored_encrypted_in_vault": "•••••• stored encrypted in vault",
+        "paste_api_key": "paste API key",
+        "auth_header": "Auth header",
+        "send_key_as": "Send key as",
+        "authorization_bearer": "Authorization: Bearer",
+        "for_anthropic_compatible_gateways": "(for Anthropic-compatible gateways)",
+        "models": "Models (",
+        "add_model": "add model",
+        "model_id_e_g_claude_sonnet_4_20250514": "model ID (e.g. claude-sonnet-4-20250514)",
+        "no_models_add_one_above": "no models — add one above",
+        "current_default_model": "current default model",
+        "set_as_default_model": "set as default model",
+        "click_to_edit_model_id": "click to edit model ID",
+        "max_context_tokens_empty_auto": "max context tokens (empty = auto)",
+        "test_connection": "test connection",
+        "enter_an_api_key_first": "enter an API key first",
+        "ok": "OK",
+        "fail": "FAIL",
+        "remove_model": "remove model",
+        "drag_to_reorder_when_a_provider_is_unava": "Drag to reorder — when a provider is unavailable, the next enabled one is used as fallback.",
+        "provider_name": "provider name",
+        "add_custom_provider": "add custom provider",
+        "save_providers": "save providers",
+        "default_bash": "Default (bash)",
+        "posix_guaranteed_works_everywhere": "POSIX-guaranteed; works everywhere",
+        "friendly_interactive_shell_with_autosugges": "Friendly interactive shell with autosuggestions",
+        "common_default_on_macos_style_setups": "Common default on macOS-style setups",
+        "failed_to_create_token": "Failed to create token",
+        "failed_to_revoke_token": "Failed to revoke token",
+        "token_created_copy_it_now_it_won_t_be_s": "Token created — copy it now, it won't be shown again",
+        "loop_api_documentation": "Loop API documentation",
+        "interactive_reference_for_the_endpoints_th": "Interactive reference for the endpoints these tokens authenticate against.",
+        "open_docs": "Open docs →",
+        "your_tokens": "Your tokens",
+        "external_programs_use_these_tokens_to_call": "External programs use these tokens to call loopat under your identity — your providers, API keys, and vault.",
+        "no_api_tokens_yet_create_one_below": "No API tokens yet. Create one below.",
+        "label": "Label",
+        "token": "Token",
+        "created": "Created",
+        "revoke_token": "revoke token",
+        "create_new_token": "Create new token",
+        "label_e_g_dingtalk_bot": "label (e.g. dingtalk-bot)",
+        "create_token": "create token",
+        "pass_the_token_as": "pass the token as",
+        "authorization_bearer_lt_token_gt": "Authorization: Bearer &lt;token&gt;",
+        "when_calling": "when calling",
+        "post_api_runtime_v1_turn_stream": "POST /api/runtime/v1/turn/stream",
+        "the_request_will_run_under_your_identity": ". The request will run under your identity with your configured providers and API keys."
+      },
+      "SharePage": {
+        "view_only": "view only",
+        "loop_unavailable": "Loop unavailable"
+      },
+      "TokenUsagePage": {
+        "total_tokens": "Total Tokens",
+        "prompt": "Prompt",
+        "completion": "Completion",
+        "cached_tokens": "Cached Tokens",
+        "token_distribution": "Token Distribution",
+        "input": "Input",
+        "output": "Output",
+        "model": "Model",
+        "total": "Total",
+        "cached": "Cached",
+        "no_token_usage_data": "No token usage data",
+        "show_less": "Show less",
+        "no_daily_data_for_this_time_range": "No daily data for this time range",
+        "daily_trend": "Daily Trend",
+        "date": "Date",
+        "loops": "loops ·",
+        "total_tokens_2": "total tokens",
+        "loop": "Loop",
+        "models": "Models",
+        "last_active": "Last active",
+        "no_loops_with_token_usage": "No loops with token usage",
+        "in_this_range": "in this range",
+        "today": "Today",
+        "7_days": "7 days",
+        "30_days": "30 days",
+        "all_time": "All time",
+        "by_model": "By Model",
+        "daily": "Daily",
+        "by_loop": "By Loop",
+        "loading_token_data": "loading token data…"
+      },
+      "TopicView": {
+        "back": "← back",
+        "no_entities_tagged_with": "no entities tagged with",
+        "loops": "Loops ("
+      }
+    },
+    "useLoopRuntime": {
+      "bash_completed_with_no_output": "bash completed with no output"
+    }
+  },
+  "permissionMode": {
+    "modeTitle": "Mode: {{mode}}",
+    "bypassPermissions": {
+      "label": "YOLO",
+      "description": "Sandboxed — safe to proceed freely"
+    },
+    "auto": {
+      "label": "Auto",
+      "description": "Fully automatic, minimal prompts"
+    },
+    "dontAsk": {
+      "label": "Don't Ask",
+      "description": "Skip most confirmations"
+    },
+    "acceptEdits": {
+      "label": "Accept Edits",
+      "description": "Auto-approve file edits, ask for rest"
+    },
+    "plan": {
+      "label": "Plan",
+      "description": "Plan first, then implement step by step"
+    },
+    "default": {
+      "label": "Default",
+      "description": "Ask before each edit (safest)"
+    }
+  },
+  "settingsPage": {
+    "tabs": {
+      "personalRepo": {
+        "label": "Personal Repo",
+        "description": "Your private repo carrying credentials + dotfiles."
+      },
+      "providers": {
+        "label": "AI Providers",
+        "description": "Models, base URLs, API keys. Pick a default."
+      },
+      "claudeConfig": {
+        "label": "Claude Config",
+        "description": "Compose your .claude/ tiers — plugins, MCP servers, settings per tier."
+      },
+      "miseConfig": {
+        "label": "Mise Config",
+        "description": "Configure mise toolchain tools per tier — mise.toml for each tier."
+      },
+      "tokenUsage": {
+        "label": "Token Usage",
+        "description": "Token consumption across models, loops, and time."
+      },
+      "apiTokens": {
+        "label": "API Tokens",
+        "description": "Bearer tokens for external programs to drive your loops via the Loop API. See API docs below."
+      },
+      "users": {
+        "label": "Users",
+        "description": "Manage workspace members — activate, promote, remove."
+      },
+      "workspaceProviders": {
+        "label": "Workspace AI Providers",
+        "description": "Shared workspace provider configuration."
+      },
+      "shareArtifactServe": {
+        "label": "Share Artifact Serve",
+        "description": "Public share domain and HTTPS settings."
+      },
+      "presets": {
+        "label": "Presets",
+        "description": "Manage preset defaults — AI providers and Mise tool suggestions."
+      },
+      "usageOverview": {
+        "label": "Usage Overview",
+        "description": "Token consumption and focus areas by member."
+      }
+    },
+    "shell": {
+      "default": {
+        "label": "Default (bash)",
+        "description": "POSIX-guaranteed; works everywhere"
+      },
+      "fish": {
+        "label": "fish",
+        "description": "Friendly interactive shell with autosuggestions"
+      },
+      "zsh": {
+        "label": "zsh",
+        "description": "Common default on macOS-style setups"
+      }
+    }
+  },
+  "slashCommand": {
+    "groups": {
+      "quick": "Quick actions",
+      "plugin": "Plugin commands",
+      "skill": "Skills"
+    },
+    "think": {
+      "name": "Think",
+      "description": "Extended thinking (16k token budget)"
+    },
+    "thinkHard": {
+      "name": "Think Hard",
+      "description": "Deep thinking (32k token budget)"
+    },
+    "ultrathink": {
+      "name": "Ultrathink",
+      "description": "Maximum thinking (no budget limit)"
+    },
+    "permission": {
+      "name": "Permission",
+      "description": "Cycle permission mode"
+    },
+    "goal": {
+      "name": "Goal",
+      "description": "Set goal (/goal <text>), mark done (/goal done), clear (/goal clear)"
+    },
+    "contextUsage": {
+      "name": "Context Usage",
+      "description": "Show context window token usage"
+    },
+    "clearContext": {
+      "name": "Clear Context",
+      "description": "Reset AI conversation (history kept)"
+    },
+    "mcpServers": {
+      "name": "MCP Servers",
+      "description": "Show MCP servers + tools available to this loop"
+    }
+  },
+  "toolRenderer": {
+    "status": {
+      "running": "Running",
+      "done": "Done",
+      "error": "Error",
+      "actionNeeded": "Action needed"
+    }
+  },
+  "repoSelect": {
+    "none": "(none — empty workdir)"
+  },
+  "timeRange": {
+    "today": "Today",
+    "7d": "7 days",
+    "30d": "30 days",
+    "all": "All time"
+  },
+  "tokenUsage": {
+    "views": {
+      "models": "By Model",
+      "daily": "Daily",
+      "loops": "By Loop"
+    }
+  },
+  "contextPage": {
+    "subs": {
+      "knowledge": "Knowledge",
+      "notes": "Notes",
+      "personal": "Personal",
+      "repos": "Repos"
+    }
+  },
+  "errorBoundary": {
+    "uiCrashed": "UI crashed — caught by error boundary",
+    "tryAgain": "Try again",
+    "reloadPage": "Reload page"
+  },
+  "lazyBoundary": {
+    "failedToLoad": "Failed to load this panel.",
+    "retry": "Retry"
+  },
+  "chatErrorBoundary": {
+    "errorIn": "Error in {{name}}"
+  },
+  "miseConfig": {
+    "sections": {
+      "tools": {
+        "label": "Tools",
+        "description": "Tool versions (node, python, rust, …)"
+      },
+      "env": {
+        "label": "Env",
+        "description": "Environment variables"
+      },
+      "tasks": {
+        "label": "Tasks",
+        "description": "Build / run tasks"
+      },
+      "alias": {
+        "label": "Alias",
+        "description": "Tool version aliases"
+      },
+      "settings": {
+        "label": "Settings",
+        "description": "mise behavior flags"
+      },
+      "plugins": {
+        "label": "Plugins",
+        "description": "asdf plugin sources"
+      },
+      "hooks": {
+        "label": "Hooks",
+        "description": "Lifecycle hook commands"
+      },
+      "raw": {
+        "label": "Raw TOML",
+        "description": "Direct TOML editing"
+      }
+    },
+    "settings": {
+      "alwaysKeepDownload": {
+        "label": "Always keep download",
+        "description": "Keep downloaded archives after install"
+      },
+      "alwaysKeepInstall": {
+        "label": "Always keep install",
+        "description": "Keep install directory after uninstall"
+      },
+      "legacyVersionFile": {
+        "label": "Legacy version file",
+        "description": "Read .node-version, .python-version, etc."
+      },
+      "jobs": {
+        "label": "Jobs",
+        "description": "Parallel install jobs (default: 4)"
+      },
+      "experimental": {
+        "label": "Experimental",
+        "description": "Enable experimental features"
+      },
+      "yes": {
+        "label": "Yes",
+        "description": "Auto-answer yes to prompts"
+      },
+      "quiet": {
+        "label": "Quiet",
+        "description": "Suppress non-error output"
+      },
+      "verbose": {
+        "label": "Verbose",
+        "description": "Show extra debug output"
+      },
+      "raw": {
+        "label": "Raw",
+        "description": "Pass commands directly to shell"
+      },
+      "color": {
+        "label": "Color",
+        "description": "Enable colored output"
+      },
+      "pipxUvx": {
+        "label": "pipx / uvx",
+        "description": "Use uvx for pipx operations"
+      },
+      "pythonVenvAutoCreate": {
+        "label": "Python venv auto-create",
+        "description": "Auto-create venv when entering dir"
+      },
+      "pythonDefaultPackagesFile": {
+        "label": "Python default packages file",
+        "description": "Default pip packages file"
+      },
+      "nodeMirrorUrl": {
+        "label": "Node mirror URL",
+        "description": "Custom nodejs.org mirror"
+      },
+      "pythonMirrorUrl": {
+        "label": "Python mirror URL",
+        "description": "Custom python.org mirror"
+      },
+      "pluginAutoupdateCheck": {
+        "label": "Plugin autoupdate check",
+        "description": "Duration between update checks"
+      },
+      "trustedConfigPaths": {
+        "label": "Trusted config paths",
+        "description": "Paths to trust (comma-separated)"
+      }
+    }
   }
 }

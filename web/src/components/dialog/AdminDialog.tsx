@@ -43,6 +43,7 @@ export function AdminDialog({
   onClose: () => void
   currentUserId: string
 }) {
+  const { t: i18nT } = useTranslation()
   const [tab, setTab] = useState<Tab>("users")
 
   if (!open) return null
@@ -54,16 +55,14 @@ export function AdminDialog({
         showCloseButton
       >
         <DialogHeader className="px-4 sm:px-6 pt-4 sm:pt-5 pb-0 shrink-0">
-          <DialogTitle>Admin</DialogTitle>
-          <DialogDescription className="sr-only">
-            Workspace administration — manage users and shared configuration.
-          </DialogDescription>
+          <DialogTitle>{i18nT("auto.components.dialog.AdminDialog.admin")}</DialogTitle>
+          <DialogDescription className="sr-only">{i18nT("auto.components.dialog.AdminDialog.workspace_administration_manage_users_an")}</DialogDescription>
         </DialogHeader>
 
         <div className="flex gap-0 px-4 sm:px-6 pt-4 border-b border-gray-200 shrink-0">
-          <TabButton active={tab === "users"} onClick={() => setTab("users")}>Users</TabButton>
-          <TabButton active={tab === "workspace"} onClick={() => setTab("workspace")}>Workspace</TabButton>
-          <TabButton active={tab === "serve"} onClick={() => setTab("serve")}>Workspace Serve</TabButton>
+          <TabButton active={tab === "users"} onClick={() => setTab("users")}>{i18nT("auto.components.dialog.AdminDialog.users")}</TabButton>
+          <TabButton active={tab === "workspace"} onClick={() => setTab("workspace")}>{i18nT("auto.components.dialog.AdminDialog.workspace")}</TabButton>
+          <TabButton active={tab === "serve"} onClick={() => setTab("serve")}>{i18nT("auto.components.dialog.AdminDialog.workspace_serve")}</TabButton>
         </div>
 
         <div className="flex-1 min-h-0 overflow-y-auto p-4 sm:p-5">
@@ -97,6 +96,7 @@ function TabButton({ active, onClick, children }: { active: boolean; onClick: ()
 }
 
 export function UsersPanel({ currentUserId }: { currentUserId: string }) {
+  const { t: i18nT } = useTranslation()
   const [users, setUsers] = useState<AdminUser[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
@@ -173,11 +173,11 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
         <table className="w-full text-sm">
           <thead className="text-xs text-gray-500 border-b border-gray-200">
             <tr>
-              <th className="text-left font-medium py-2 pr-2">User</th>
-              <th className="text-left font-medium py-2 pr-2">Role</th>
-              <th className="text-left font-medium py-2 pr-2">Status</th>
-              <th className="text-left font-medium py-2 pr-2">Created</th>
-              <th className="text-right font-medium py-2 pl-2">Actions</th>
+              <th className="text-left font-medium py-2 pr-2">{i18nT("auto.components.dialog.AdminDialog.user")}</th>
+              <th className="text-left font-medium py-2 pr-2">{i18nT("auto.components.dialog.AdminDialog.role")}</th>
+              <th className="text-left font-medium py-2 pr-2">{i18nT("auto.components.dialog.AdminDialog.status")}</th>
+              <th className="text-left font-medium py-2 pr-2">{i18nT("auto.components.dialog.AdminDialog.created")}</th>
+              <th className="text-right font-medium py-2 pl-2">{i18nT("auto.components.dialog.AdminDialog.actions")}</th>
             </tr>
           </thead>
           <tbody>
@@ -202,18 +202,16 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
                   </td>
                   <td className="py-2 pl-2 text-right space-x-1">
                     {u.status === "pending" && (
-                      <Button size="xs" onClick={() => activate(u.id)} disabled={busy}>
-                        Activate
-                      </Button>
+                      <Button size="xs" onClick={() => activate(u.id)} disabled={busy}>{i18nT("auto.components.dialog.AdminDialog.activate")}</Button>
                     )}
                     <Button
                       size="xs"
                       variant="outline"
                       onClick={() => toggleRole(u)}
                       disabled={busy || lastAdmin}
-                      title={lastAdmin ? "cannot demote the last admin" : undefined}
+                      title={lastAdmin ? i18nT("auto.components.dialog.AdminDialog.cannot_demote_the_last_admin") : undefined}
                     >
-                      {u.role === "admin" ? "Demote" : "Promote"}
+                      {u.role === "admin" ? i18nT("auto.components.dialog.AdminDialog.demote") : i18nT("auto.components.dialog.AdminDialog.promote")}
                     </Button>
                     <Button
                       size="xs"
@@ -221,28 +219,24 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
                       onClick={() => resetPwd(u)}
                       disabled={busy}
                       title={`Reset ${u.id}'s password to 123456`}
-                    >
-                      Reset pwd
-                    </Button>
+                    >{i18nT("auto.components.dialog.AdminDialog.reset_pwd")}</Button>
                     <button
                       type="button"
                       onClick={() => remove(u)}
                       disabled={busy || isMe || lastAdmin}
                       title={
-                        isMe ? "cannot delete yourself"
-                        : lastAdmin ? "cannot delete the last admin"
+                        isMe ? i18nT("auto.components.dialog.AdminDialog.cannot_delete_yourself")
+                        : lastAdmin ? i18nT("auto.components.dialog.AdminDialog.cannot_delete_the_last_admin")
                         : undefined
                       }
                       className="text-xs text-gray-500 hover:text-red-500 disabled:text-gray-300 disabled:cursor-not-allowed px-1.5"
-                    >
-                      Delete
-                    </button>
+                    >{i18nT("auto.components.dialog.AdminDialog.delete")}</button>
                   </td>
                 </tr>
               )
             })}
             {users.length === 0 && (
-              <tr><td colSpan={5} className="text-center py-8 text-gray-400 text-sm">no users</td></tr>
+              <tr><td colSpan={5} className="text-center py-8 text-gray-400 text-sm">{i18nT("auto.components.dialog.AdminDialog.no_users")}</td></tr>
             )}
           </tbody>
         </table>
@@ -285,6 +279,7 @@ type WorkspaceDraft = {
 }
 
 export function WorkspacePanel() {
+  const { t: i18nT } = useTranslation()
   const { t } = useTranslation()
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
@@ -445,7 +440,7 @@ export function WorkspacePanel() {
   const addProvider = () => {
     const n = newName.trim()
     if (!n) return
-    if (draft?.providers[n]) { setErr("provider name already exists"); return }
+    if (draft?.providers[n]) { setErr(i18nT("auto.components.dialog.AdminDialog.provider_name_already_exists")); return }
     setDraft((d) => {
       if (!d) return d
       return { ...d, providers: { ...d.providers, [n]: {
@@ -486,7 +481,7 @@ export function WorkspacePanel() {
         if (p.keyDirty && p.apiKey.trim()) out[name].apiKey = p.apiKey.trim()
       }
       const ok = await updateWorkspaceSettings({ providers: out, default: draft.default })
-      if (!ok) { setErr("save failed"); return }
+      if (!ok) { setErr(i18nT("auto.components.dialog.AdminDialog.save_failed")); return }
       setSaved(true)
       setTimeout(() => setSaved(false), 2500)
       setDraft((d) => {
@@ -551,7 +546,7 @@ export function WorkspacePanel() {
                     type="button"
                     onClick={() => { setEditingProvName(name); setProvRenameValue(name) }}
                     className={`text-[13px] font-semibold truncate text-left hover:underline ${p.enabled ? "text-gray-900" : "text-gray-400"}`}
-                    title="click to rename"
+                    title={i18nT("auto.components.dialog.AdminDialog.click_to_rename")}
                   >
                     {name}
                   </button>
@@ -572,7 +567,7 @@ export function WorkspacePanel() {
             {/* Fields */}
             <div className="p-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                <Labeled label="Base URL">
+                <Labeled label={i18nT("auto.components.dialog.AdminDialog.base_url")}>
                   <input
                     value={p.baseUrl}
                     onChange={(e) => updateProv(name, { baseUrl: e.target.value })}
@@ -586,7 +581,7 @@ export function WorkspacePanel() {
                     </div>
                   )}
                 </Labeled>
-                <Labeled label="Max context tokens">
+                <Labeled label={i18nT("auto.components.dialog.AdminDialog.max_context_tokens")}>
                   <input
                     type="number"
                     value={p.maxContextTokens ?? ""}
@@ -595,12 +590,12 @@ export function WorkspacePanel() {
                     className={inputClass}
                   />
                 </Labeled>
-                <Labeled label={p.hasKey && !p.keyDirty ? "API Key (set — type to overwrite)" : "API Key"} className="sm:col-span-2">
+                <Labeled label={p.hasKey && !p.keyDirty ? i18nT("auto.components.dialog.AdminDialog.api_key_set_type_to_overwrite") : i18nT("auto.components.dialog.AdminDialog.api_key")} className="sm:col-span-2">
                   <input
                     type="password"
                     value={p.apiKey}
                     onChange={(e) => updateProv(name, { apiKey: e.target.value, keyDirty: true })}
-                    placeholder={p.hasKey && !p.keyDirty ? "•••••• stored" : "API key"}
+                    placeholder={p.hasKey && !p.keyDirty ? i18nT("auto.components.dialog.AdminDialog.stored") : i18nT("auto.components.dialog.AdminDialog.api_key_2")}
                     className={inputClass}
                   />
                 </Labeled>
@@ -609,16 +604,14 @@ export function WorkspacePanel() {
               {/* Model list */}
               <div className="border-t border-gray-100 pt-3">
                 <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
-                    Models ({p.models.length})
+                  <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">{i18nT("auto.components.dialog.AdminDialog.models")}{p.models.length})
                   </span>
                   <button
                     type="button"
                     onClick={() => setAddingModel((a) => ({ ...a, [name]: !isAddingModel }))}
                     className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors"
                   >
-                    <Plus size={11} /> add model
-                  </button>
+                    <Plus size={11} />{i18nT("auto.components.dialog.AdminDialog.add_model")}</button>
                 </div>
 
                 {isAddingModel && (
@@ -628,7 +621,7 @@ export function WorkspacePanel() {
                       value={newModelName[name] ?? ""}
                       onChange={(e) => setNewModelName((a) => ({ ...a, [name]: e.target.value }))}
                       onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addModel(name); if (e.key === "Escape") setAddingModel((a) => ({ ...a, [name]: false })) }}
-                      placeholder="model ID (e.g. claude-sonnet-4-20250514)"
+                      placeholder={i18nT("auto.components.dialog.AdminDialog.model_id_e_g_claude_sonnet_4_20250514")}
                       className={cn(inputClass, "flex-1 text-[11px]")}
                     />
                     <Button size="xs" onClick={() => addModel(name)}>add</Button>
@@ -637,7 +630,7 @@ export function WorkspacePanel() {
                 )}
 
                 {p.models.length === 0 && !isAddingModel && (
-                  <div className="text-[11px] text-gray-400 italic py-2">no models — add one above</div>
+                  <div className="text-[11px] text-gray-400 italic py-2">{i18nT("auto.components.dialog.AdminDialog.no_models_add_one_above")}</div>
                 )}
                 <div className="-mx-1">
                   {p.models.map((m) => {
@@ -653,7 +646,7 @@ export function WorkspacePanel() {
                         type="button"
                         onClick={() => setDraft((d) => d ? { ...d, default: isDefaultModel ? "" : `${name}/${m.id}` } : d)}
                         className={`shrink-0 text-[13px] leading-none transition-colors ${isDefaultModel ? "text-amber-500" : "text-gray-200 hover:text-amber-400"}`}
-                        title={isDefaultModel ? "current default model" : "set as default model"}
+                        title={isDefaultModel ? i18nT("auto.components.dialog.AdminDialog.current_default_model") : i18nT("auto.components.dialog.AdminDialog.set_as_default_model")}
                       >
                         ★
                       </button>
@@ -684,7 +677,7 @@ export function WorkspacePanel() {
                               m.enabled !== false ? "text-gray-700" : "text-gray-300 line-through"
                             }`}
                             onClick={() => { setEditingModelKey(editKey); setNewModelIdValue(m.id) }}
-                            title="click to edit model ID"
+                            title={i18nT("auto.components.dialog.AdminDialog.click_to_edit_model_id")}
                           >
                             {m.id}
                           </code>
@@ -699,7 +692,7 @@ export function WorkspacePanel() {
                         onChange={(e) => updateModel(name, m.id, { maxContextTokens: e.target.value ? Number(e.target.value) : undefined })}
                         placeholder="auto"
                         className={`w-24 px-1.5 py-0.5 border border-gray-200 rounded text-[10px] outline-none focus:border-gray-400 shrink-0 ${m.maxContextTokens ? "" : "opacity-0 group-hover:opacity-100 transition-opacity"}`}
-                        title="max context tokens (empty = auto)"
+                        title={i18nT("auto.components.dialog.AdminDialog.max_context_tokens_empty_auto")}
                       />
                       {/* Test button */}
                       <button
@@ -750,15 +743,15 @@ export function WorkspacePanel() {
                           tmState === "testing" ? "bg-gray-100 text-gray-400 animate-pulse" :
                           "text-gray-400 hover:text-gray-700 opacity-0 group-hover:opacity-100"
                         }`}
-                        title={tmErr || (p.apiKey.trim() ? "test connection" : p.hasKey ? "test connection" : "enter an API key first")}
+                        title={tmErr || (p.apiKey.trim() ? i18nT("auto.components.dialog.AdminDialog.test_connection") : p.hasKey ? i18nT("auto.components.dialog.AdminDialog.test_connection") : i18nT("auto.components.dialog.AdminDialog.enter_an_api_key_first"))}
                       >
-                        {tmState === "ok" ? "OK" : tmState === "error" ? "FAIL" : tmState === "testing" ? "..." : "test"}
+                        {tmState === "ok" ? i18nT("auto.components.dialog.AdminDialog.ok") : tmState === "error" ? i18nT("auto.components.dialog.AdminDialog.fail") : tmState === "testing" ? "..." : "test"}
                       </button>
                       <button
                         type="button"
                         onClick={() => removeModel(name, m.id)}
                         className="text-gray-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                        title="remove model"
+                        title={i18nT("auto.components.dialog.AdminDialog.remove_model")}
                       >
                         <Trash2 size={11} />
                       </button>
@@ -812,7 +805,7 @@ export function WorkspacePanel() {
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addProvider(); if (e.key === "Escape") setAdding(false) }}
-            placeholder="provider name"
+            placeholder={i18nT("auto.components.dialog.AdminDialog.provider_name")}
             className={cn(inputClass, "flex-1")}
           />
           <button onClick={addProvider} className="px-2.5 h-7 rounded bg-gray-900 text-white text-xs hover:bg-gray-700">add</button>
@@ -823,15 +816,14 @@ export function WorkspacePanel() {
           onClick={() => setAdding(true)}
           className="self-start text-xs text-gray-500 hover:text-gray-900 inline-flex items-center gap-1"
         >
-          <Plus size={12} /> add custom provider
-        </button>
+          <Plus size={12} />{i18nT("auto.components.dialog.AdminDialog.add_custom_provider")}</button>
       )}
 
       <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-gray-100">
         {err && <span className="text-xs text-red-600">{err}</span>}
         {saved && !err && <span className="text-xs text-emerald-700 flex items-center gap-1"><Check size={12} /> saved</span>}
         <Button size="sm" onClick={save} disabled={saving}>
-          {saving ? "saving…" : "save providers"}
+          {saving ? "saving…" : i18nT("auto.components.dialog.AdminDialog.save_providers")}
         </Button>
       </div>
     </div>
@@ -850,6 +842,7 @@ function Labeled({ label, children, className }: { label: string; children: Reac
 // ── Workspace Serve panel ──
 
 export function ServePanel() {
+  const { t: i18nT } = useTranslation()
   // Standard serve
   const [serveEnabled, setServeEnabled] = useState(true)
   const [domain, setDomainState] = useState("")
@@ -910,7 +903,7 @@ export function ServePanel() {
         serveEphemeralEnabled: ephEnabled,
         serveEphemeralDomain: ephDomain.trim(),
       })
-      if (!ok) { setError("save failed"); return }
+      if (!ok) { setError(i18nT("auto.components.dialog.AdminDialog.save_failed")); return }
       setSaved(true)
       setTimeout(() => setSaved(false), 2500)
       const d = await getServeConfig()
@@ -940,17 +933,16 @@ export function ServePanel() {
       {/* ── Standard Serve ── */}
       <section>
         <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-gray-800">Standard Serve</h3>
+          <h3 className="text-sm font-semibold text-gray-800">{i18nT("auto.components.dialog.AdminDialog.standard_serve")}</h3>
           <Switch checked={serveEnabled} onCheckedChange={setServeEnabled} size="sm" />
         </div>
-        <p className="text-xs text-gray-400 mb-3">
-          Subdomain-based sharing via <code className="bg-gray-50 px-1 rounded">alias.domain</code> URLs.
+        <p className="text-xs text-gray-400 mb-3">{i18nT("auto.components.dialog.AdminDialog.subdomain_based_sharing_via")}<code className="bg-gray-50 px-1 rounded">alias.domain</code> URLs.
         </p>
 
         {serveEnabled && (
           <div className="flex flex-col gap-3 pl-1">
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">Domain Suffix</label>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{i18nT("auto.components.dialog.AdminDialog.domain_suffix")}</label>
               <input type="text" value={domain} onChange={(e) => setDomainState(e.target.value)} placeholder="nip.io" className={inputClass} />
               <p className="text-[11px] text-gray-400 mt-0.5">
                 URL: <code className="bg-gray-50 px-1 rounded">&lt;alias&gt;{baseUrl}</code>
@@ -958,15 +950,13 @@ export function ServePanel() {
             </div>
             <div className="flex items-center gap-4">
               <label className="flex items-center gap-2 text-xs text-gray-700">
-                <Switch checked={https} onCheckedChange={setServeHttps} size="sm" /> HTTPS
-              </label>
+                <Switch checked={https} onCheckedChange={setServeHttps} size="sm" />{i18nT("auto.components.dialog.AdminDialog.https")}</label>
               <label className="flex items-center gap-2 text-xs text-gray-700">
-                <Switch checked={withPort} onCheckedChange={setServeWithPort} size="sm" /> Show port in URL
-              </label>
+                <Switch checked={withPort} onCheckedChange={setServeWithPort} size="sm" />{i18nT("auto.components.dialog.AdminDialog.show_port_in_url")}</label>
             </div>
             {withPort && (
               <div>
-                <label className="block text-xs font-medium text-gray-600 mb-1">Display Port</label>
+                <label className="block text-xs font-medium text-gray-600 mb-1">{i18nT("auto.components.dialog.AdminDialog.display_port")}</label>
                 <input type="number" value={displayPort} onChange={(e) => setServeDisplayPort(parseInt(e.target.value, 10) || 7788)} placeholder="7788" className={inputClass} />
               </div>
             )}
@@ -977,33 +967,29 @@ export function ServePanel() {
       {/* ── Dynamic Port ── */}
       <section className="border-t border-gray-200 pt-5">
         <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-gray-800">Dynamic Port</h3>
+          <h3 className="text-sm font-semibold text-gray-800">{i18nT("auto.components.dialog.AdminDialog.dynamic_port")}</h3>
           <Switch checked={dynEnabled} onCheckedChange={setDynEnabled} size="sm" />
         </div>
-        <p className="text-xs text-gray-400 mb-3">
-          Direct TCP/UDP port forwarding — no domain needed. Access via <code className="bg-gray-50 px-1 rounded">host:port</code>.
+        <p className="text-xs text-gray-400 mb-3">{i18nT("auto.components.dialog.AdminDialog.direct_tcp_udp_port_forwarding_no_domain")}<code className="bg-gray-50 px-1 rounded">host:port</code>.
         </p>
 
         {dynEnabled && (
           <div className="flex flex-col gap-3 pl-1">
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">Domain / IP (optional)</label>
-              <input type="text" value={dynDomain} onChange={(e) => setDynDomain(e.target.value)} placeholder={ip || "auto-detect IP"} className={inputClass} />
-              <p className="text-[11px] text-gray-400 mt-0.5">
-                Leave empty to auto-detect. Access URL: <code className="bg-gray-50 px-1 rounded">{(dynDomain || ip || "&lt;ip&gt;")}:&lt;external-port&gt;</code>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{i18nT("auto.components.dialog.AdminDialog.domain_ip_optional")}</label>
+              <input type="text" value={dynDomain} onChange={(e) => setDynDomain(e.target.value)} placeholder={ip || i18nT("auto.components.dialog.AdminDialog.auto_detect_ip")} className={inputClass} />
+              <p className="text-[11px] text-gray-400 mt-0.5">{i18nT("auto.components.dialog.AdminDialog.leave_empty_to_auto_detect_access_url")}<code className="bg-gray-50 px-1 rounded">{(dynDomain || ip || "&lt;ip&gt;")}:&lt;external-port&gt;</code>
               </p>
             </div>
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">Port Range</label>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{i18nT("auto.components.dialog.AdminDialog.port_range")}</label>
               <input type="text" value={dynPortRange} onChange={(e) => setDynPortRange(e.target.value)} placeholder="10000-20000" className={inputClass} />
             </div>
             <div className="flex items-center gap-4">
               <label className="flex items-center gap-2 text-xs text-gray-700">
-                <Switch checked={dynUdpEnabled} onCheckedChange={setDynUdpEnabled} size="sm" /> Enable UDP
-              </label>
+                <Switch checked={dynUdpEnabled} onCheckedChange={setDynUdpEnabled} size="sm" />{i18nT("auto.components.dialog.AdminDialog.enable_udp")}</label>
               <label className="flex items-center gap-2 text-xs text-gray-700">
-                <Switch checked={dynStaticEnabled} onCheckedChange={setDynStaticEnabled} size="sm" /> Enable static file serving
-              </label>
+                <Switch checked={dynStaticEnabled} onCheckedChange={setDynStaticEnabled} size="sm" />{i18nT("auto.components.dialog.AdminDialog.enable_static_file_serving")}</label>
             </div>
           </div>
         )}
@@ -1012,22 +998,17 @@ export function ServePanel() {
       {/* ── Ephemeral Port ── */}
       <section className="border-t border-gray-200 pt-5">
         <div className="flex items-center justify-between mb-3">
-          <h3 className="text-sm font-semibold text-gray-800">Ephemeral Port</h3>
+          <h3 className="text-sm font-semibold text-gray-800">{i18nT("auto.components.dialog.AdminDialog.ephemeral_port")}</h3>
           <Switch checked={ephEnabled} onCheckedChange={setEphEnabled} size="sm" />
         </div>
-        <p className="text-xs text-gray-400 mb-3">
-          Per-loop random host port via <code className="bg-gray-50 px-1 rounded">podman -p :inner</code>.
-          The kernel picks an unused port on each loop container start — the URL changes after every restart.
-          Recommended when you don't need a stable URL and want zero port-conflict risk.
-        </p>
+        <p className="text-xs text-gray-400 mb-3">{i18nT("auto.components.dialog.AdminDialog.per_loop_random_host_port_via")}<code className="bg-gray-50 px-1 rounded">{i18nT("auto.components.dialog.AdminDialog.podman_p_inner")}</code>{i18nT("auto.components.dialog.AdminDialog.the_kernel_picks_an_unused_port_on_each")}</p>
 
         {ephEnabled && (
           <div className="flex flex-col gap-3 pl-1">
             <div>
-              <label className="block text-xs font-medium text-gray-600 mb-1">Domain / IP (optional)</label>
-              <input type="text" value={ephDomain} onChange={(e) => setEphDomain(e.target.value)} placeholder={ip || "auto-detect IP"} className={inputClass} />
-              <p className="text-[11px] text-gray-400 mt-0.5">
-                Leave empty to auto-detect. Access URL: <code className="bg-gray-50 px-1 rounded">{(ephDomain || ip || "&lt;ip&gt;")}:&lt;random&gt;</code>
+              <label className="block text-xs font-medium text-gray-600 mb-1">{i18nT("auto.components.dialog.AdminDialog.domain_ip_optional")}</label>
+              <input type="text" value={ephDomain} onChange={(e) => setEphDomain(e.target.value)} placeholder={ip || i18nT("auto.components.dialog.AdminDialog.auto_detect_ip")} className={inputClass} />
+              <p className="text-[11px] text-gray-400 mt-0.5">{i18nT("auto.components.dialog.AdminDialog.leave_empty_to_auto_detect_access_url")}<code className="bg-gray-50 px-1 rounded">{(ephDomain || ip || "&lt;ip&gt;")}:&lt;random&gt;</code>
               </p>
             </div>
           </div>
@@ -1038,7 +1019,7 @@ export function ServePanel() {
         {error && <span className="text-xs text-red-500">{error}</span>}
         {saved && !error && <span className="text-xs text-emerald-700 flex items-center gap-1"><Check size={12} /> saved</span>}
         <Button onClick={handleSave} disabled={saving}>
-          {saving ? "Saving…" : "Save"}
+          {saving ? "Saving…" : i18nT("auto.components.dialog.AdminDialog.save")}
         </Button>
       </div>
     </div>

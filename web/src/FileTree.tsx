@@ -5,6 +5,7 @@ import { useEffect, useState, useRef, useCallback } from "react"
 import { listFiles, uploadFile, writeFile, deleteWorkdirFile, createWorkdirFolder, type FileEntry } from "./api"
 import { Tree, type TreeNodeData, type TreeContextAction, type TreeProps } from "./components/Tree"
 import { Upload, Trash2, Eye, FilePlus, FolderPlus } from "lucide-react"
+import { useTranslation } from "react-i18next"
 
 const ROOTS: { name: string; section: "context" | "workdir"; emoji: string; hint?: string }[] = [
   { name: "context", section: "context", emoji: "🧷", hint: "knowledge / notes / personal" },
@@ -24,6 +25,7 @@ export function FileTree({
   onPick: (path: string) => void
   picked: string | null
 }) {
+  const { t: i18nT } = useTranslation()
   const [reloadKey, setReloadKey] = useState(0)
   const fileInputRef = useRef<HTMLInputElement>(null)
   const [uploadTarget, setUploadTarget] = useState<string>("")
@@ -54,7 +56,7 @@ export function FileTree({
     } else {
       ok = await createWorkdirFolder(loopId, targetPath)
     }
-    if (!ok) { alert("create failed"); setCreating(null); return }
+    if (!ok) { alert(i18nT("auto.FileTree.create_failed")); setCreating(null); return }
     setCreating(null)
     setNewName("")
     setReloadKey((k) => k + 1)
@@ -69,7 +71,7 @@ export function FileTree({
     } else if (action === "delete") {
       if (!confirm(`Delete "${node.name}"?`)) return
       deleteWorkdirFile(loopId, node.path).then((ok) => {
-        if (!ok) { alert("delete failed"); return }
+        if (!ok) { alert(i18nT("auto.FileTree.delete_failed")); return }
         setReloadKey((k) => k + 1)
       })
     }
@@ -78,15 +80,15 @@ export function FileTree({
   const getContextActions = useCallback((node: TreeNodeData): TreeContextAction[] => {
     if (node.type === "dir") {
       return [
-        { label: "Upload here", icon: <Upload size={12} />, action: "upload" },
-        { label: "New file", icon: <FilePlus size={12} />, action: "new-file" },
-        { label: "New folder", icon: <FolderPlus size={12} />, action: "new-folder" },
-        { label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true },
+        { label: i18nT("auto.FileTree.upload_here"), icon: <Upload size={12} />, action: "upload" },
+        { label: i18nT("auto.FileTree.new_file"), icon: <FilePlus size={12} />, action: "new-file" },
+        { label: i18nT("auto.FileTree.new_folder"), icon: <FolderPlus size={12} />, action: "new-folder" },
+        { label: i18nT("auto.FileTree.delete"), icon: <Trash2 size={12} />, action: "delete", danger: true },
       ]
     }
     return [
-      { label: "View", icon: <Eye size={12} />, action: "view" },
-      { label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true },
+      { label: i18nT("auto.FileTree.view"), icon: <Eye size={12} />, action: "view" },
+      { label: i18nT("auto.FileTree.delete"), icon: <Trash2 size={12} />, action: "delete", danger: true },
     ]
   }, [])
 
@@ -163,6 +165,7 @@ function SectionFolder({
   onAction: (action: string, node: TreeNodeData) => void
   treeId: string
 }) {
+  const { t: i18nT } = useTranslation()
   const [open, setOpen] = useState(true)
   const sectionClass =
     section === "context"
@@ -191,7 +194,7 @@ function SectionFolder({
             <span
               onClick={(e) => { e.stopPropagation(); onUpload() }}
               className="text-gray-400 hover:text-gray-700 px-1 rounded hover:bg-emerald-100/50 flex items-center gap-0.5"
-              title="upload file"
+              title={i18nT("auto.FileTree.upload_file")}
             >
               <Upload size={12} />
             </span>

@@ -13,6 +13,7 @@ type Mode = "login" | "register"
  * the repo-picker UI in two places.
  */
 export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
+  const { t: i18nT } = useTranslation()
   const { t } = useTranslation()
   const ws = useWorkspace()
   const [mode, setMode] = useState<Mode>("login")
@@ -106,12 +107,12 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
                   : "px-3 py-2 text-sm text-gray-500 hover:text-gray-800"
               }
             >
-              {m === "login" ? "Login" : "Register"}
+              {m === "login" ? i18nT("auto.pages.AuthPage.login") : i18nT("auto.pages.AuthPage.register")}
             </button>
           ))}
         </div>
         <form onSubmit={submit} className="flex flex-col gap-4">
-          <Field label="Username" hint="lowercase a-z 0-9 _ - · 1-32 chars">
+          <Field label={i18nT("auto.pages.AuthPage.username")} hint="lowercase a-z 0-9 _ - · 1-32 chars">
             <input
               type="text"
               value={username}
@@ -122,7 +123,7 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
               className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
             />
           </Field>
-          <Field label="Password">
+          <Field label={i18nT("auto.pages.AuthPage.password")}>
             <input
               type="password"
               value={password}
@@ -146,7 +147,7 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
             disabled={busy || !username || !password}
             className="px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
           >
-            {busy ? (mode === "login" ? "logging in…" : "registering…") : mode === "login" ? "Login" : "Register"}
+            {busy ? (mode === "login" ? i18nT("auto.pages.AuthPage.logging_in") : "registering…") : mode === "login" ? i18nT("auto.pages.AuthPage.login") : i18nT("auto.pages.AuthPage.register")}
           </button>
           {/* External SSO button — shown only when an extension provider
               declares externalAuth. Label comes from the API (no hardcoded

@@ -7,6 +7,7 @@ import { useEffect, useId, useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { sanitizeSvg } from "@/lib/sanitizeSvg";
 import { useDebouncedRender } from "@/lib/useDebouncedRender";
+import { useTranslation } from "react-i18next"
 
 /** Whether the page is currently in a dark colour scheme. */
 function detectDark(): boolean {
@@ -48,6 +49,7 @@ const headerButton =
   "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-gray-400 transition-colors hover:bg-gray-700 hover:text-gray-200";
 
 export const MermaidBlock = ({ code }: SyntaxHighlighterProps) => {
+  const { t: i18nT } = useTranslation()
   const isDark = useDarkMode();
   const [showSource, setShowSource] = useState(false);
 
@@ -104,14 +106,14 @@ export const MermaidBlock = ({ code }: SyntaxHighlighterProps) => {
           ) : (
             <CodeIcon className="h-3 w-3" />
           )}
-          <span>{sourceVisible ? "Preview" : "Source"}</span>
+          <span>{sourceVisible ? i18nT("auto.components.chat.MermaidBlock.preview") : i18nT("auto.components.chat.MermaidBlock.source")}</span>
         </button>
       </div>
 
       {/* Kept mounted so the shadow root persists across the source toggle. */}
       <div className={cn("p-3", sourceVisible && "hidden")}>
         {isLoading && !html && (
-          <div className="text-gray-500 text-xs">Rendering diagram…</div>
+          <div className="text-gray-500 text-xs">{i18nT("auto.components.chat.MermaidBlock.rendering_diagram")}</div>
         )}
         <div ref={hostRef} className="flex justify-center" />
       </div>

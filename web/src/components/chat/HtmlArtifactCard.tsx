@@ -4,6 +4,7 @@ import { type SyntaxHighlighterProps } from "@assistant-ui/react-markdown";
 import { CodeIcon, DownloadIcon, EyeIcon, FileCodeIcon } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import { cn } from "@/lib/utils";
+import { useTranslation } from "react-i18next"
 
 /**
  * Renders ```html fenced blocks as an interactive artifact: a live sandboxed
@@ -30,6 +31,7 @@ const chromeButton =
   "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-gray-400 transition-colors hover:bg-gray-700 hover:text-gray-200";
 
 export const HtmlArtifactCard = ({ code }: SyntaxHighlighterProps) => {
+  const { t: i18nT } = useTranslation()
   const [settled, setSettled] = useState(false);
   const [showSource, setShowSource] = useState(false);
 
@@ -41,7 +43,7 @@ export const HtmlArtifactCard = ({ code }: SyntaxHighlighterProps) => {
     return () => clearTimeout(timer);
   }, [code]);
 
-  const title = useMemo(() => readDocumentTitle(code) ?? "HTML document", [code]);
+  const title = useMemo(() => readDocumentTitle(code) ?? i18nT("auto.components.chat.HtmlArtifactCard.html_document"), [code]);
 
   const handleDownload = () => {
     const blob = new Blob([code], { type: "text/html" });
@@ -64,7 +66,7 @@ export const HtmlArtifactCard = ({ code }: SyntaxHighlighterProps) => {
       >
         <div className="mb-2 flex items-center gap-2 text-gray-400">
           <span className="inline-block h-2 w-2 animate-pulse rounded-full bg-emerald-400" />
-          <span>Building HTML artifact…</span>
+          <span>{i18nT("auto.components.chat.HtmlArtifactCard.building_html_artifact")}</span>
         </div>
         <pre className="overflow-hidden font-mono text-[11px] leading-relaxed text-gray-500">
           {tail.join("\n")}
@@ -95,11 +97,11 @@ export const HtmlArtifactCard = ({ code }: SyntaxHighlighterProps) => {
             ) : (
               <CodeIcon className="h-3 w-3" />
             )}
-            <span>{showSource ? "Preview" : "Source"}</span>
+            <span>{showSource ? i18nT("auto.components.chat.HtmlArtifactCard.preview") : i18nT("auto.components.chat.HtmlArtifactCard.source")}</span>
           </button>
           <button type="button" onClick={handleDownload} className={chromeButton}>
             <DownloadIcon className="h-3 w-3" />
-            <span>Download</span>
+            <span>{i18nT("auto.components.chat.HtmlArtifactCard.download")}</span>
           </button>
         </div>
       </div>

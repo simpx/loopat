@@ -6,8 +6,10 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 import { getVersion, getBuildInfo } from "@/api"
+import { useTranslation } from "react-i18next"
 
 export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => void }) {
+  const { t: i18nT } = useTranslation()
   const [server, setServer] = useState({ branch: "…", commit: "…" })
   const build = getBuildInfo()
 
@@ -28,13 +30,13 @@ export function AboutDialog({ open, onClose }: { open: boolean; onClose: () => v
         </DialogHeader>
         <div className="space-y-3 text-sm">
           <div className="bg-gray-50 rounded-lg p-3">
-            <div className="text-gray-400 text-xs mb-1">Server</div>
+            <div className="text-gray-400 text-xs mb-1">{i18nT("auto.components.dialog.AboutDialog.server")}</div>
             <div className="font-mono text-gray-700">
               {server.branch}@{server.commit.slice(0, 7)}
             </div>
           </div>
           <div className="bg-gray-50 rounded-lg p-3">
-            <div className="text-gray-400 text-xs mb-1">Build</div>
+            <div className="text-gray-400 text-xs mb-1">{i18nT("auto.components.dialog.AboutDialog.build")}</div>
             <div className="font-mono text-gray-700">
               {build.commit.slice(0, 7)}
             </div>

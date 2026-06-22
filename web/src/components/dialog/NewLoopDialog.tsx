@@ -8,6 +8,7 @@
 import { useEffect, useRef, useState, type FormEvent } from "react"
 import { getDefaultProfiles, getLoopStats, listProfiles, getContextRepos, listVaults, type LoopStats, type ProfileEntry, type ContextRepoSpec } from "../../api"
 import { RepoSelect } from "./RepoSelect"
+import { useTranslation } from "react-i18next"
 
 export function NewLoopDialog({
   onClose,
@@ -18,6 +19,7 @@ export function NewLoopDialog({
   onCreate: (opts: { title: string; repo?: string; profiles?: string[]; vault?: string; context?: string }) => Promise<string> | string
   initialTitle?: string
 }) {
+  const { t: i18nT } = useTranslation()
   const [title, setTitle] = useState(initialTitle ?? "")
   const [repo, setRepo] = useState("")
   const [selectedProfiles, setSelectedProfiles] = useState<Set<string>>(new Set())
@@ -141,7 +143,7 @@ export function NewLoopDialog({
       >
         {/* Header */}
         <div className="shrink-0 px-4 sm:px-5 pt-4 sm:pt-5 pb-3 border-b border-gray-100 flex items-center justify-between">
-          <div className="text-base font-semibold text-gray-900">New loop</div>
+          <div className="text-base font-semibold text-gray-900">{i18nT("auto.components.dialog.NewLoopDialog.new_loop")}</div>
           <button
             type="button"
             onClick={onClose}
@@ -155,21 +157,19 @@ export function NewLoopDialog({
         {/* Scrollable body */}
         <form id="new-loop-form" onSubmit={submit} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 flex flex-col gap-4">
 
-          <DialogField label="Repo" hint="Sets the workdir. Optional — leave (none) for an empty workdir.">
+          <DialogField label={i18nT("auto.components.dialog.NewLoopDialog.repo")} hint="Sets the workdir. Optional — leave (none) for an empty workdir.">
             <RepoSelect
               value={repo}
               onChange={setRepo}
               repos={repos.map((r) => ({ name: r.name, remote: r.git || undefined }))}
             />
             {repos.length === 0 && (
-              <div className="text-[11px] text-gray-400 mt-1">
-                No repos in the roster. Add them on the Context → Repos page.
-              </div>
+              <div className="text-[11px] text-gray-400 mt-1">{i18nT("auto.components.dialog.NewLoopDialog.no_repos_in_the_roster_add_them_on_the_co")}</div>
             )}
           </DialogField>
 
           <DialogField
-            label="Profiles"
+            label={i18nT("auto.components.dialog.NewLoopDialog.profiles")}
             hint="Each profile contributes plugins + a CLAUDE.md fragment. Empty = base + personal only."
           >
             <div className="border border-gray-300 rounded p-2 max-h-44 overflow-y-auto bg-white flex flex-col gap-1">
@@ -178,7 +178,7 @@ export function NewLoopDialog({
                   <input type="checkbox" checked disabled className="mt-0.5" />
                   <span className="flex-1">
                     <span className="font-medium">base</span>
-                    <span className="ml-1 text-[11px] text-gray-400">(always on)</span>
+                    <span className="ml-1 text-[11px] text-gray-400">{i18nT("auto.components.dialog.NewLoopDialog.always_on")}</span>
                     {baseEntry.description && (
                       <span className="block text-[11px] text-gray-400 mt-0.5">{baseEntry.description}</span>
                     )}
@@ -206,7 +206,7 @@ export function NewLoopDialog({
                       {isDefault && (
                         <span
                           className="ml-1.5 px-1 py-px text-[10px] rounded bg-gray-200 text-gray-600"
-                          title="In your default_profiles (personal config)"
+                          title={i18nT("auto.components.dialog.NewLoopDialog.in_your_default_profiles_personal_config")}
                         >
                           default
                         </span>
@@ -219,28 +219,23 @@ export function NewLoopDialog({
                 )
               })}
               {nonBase.length === 0 && !baseEntry && (
-                <div className="text-[11px] text-gray-400 p-1.5">
-                  No profiles yet. Add them under{" "}
-                  <code className="bg-gray-100 px-1 rounded">knowledge/.loopat/profiles/&lt;name&gt;/.claude/</code>{" "}
-                  in your knowledge repo.
-                </div>
+                <div className="text-[11px] text-gray-400 p-1.5">{i18nT("auto.components.dialog.NewLoopDialog.no_profiles_yet_add_them_under")}{" "}
+                  <code className="bg-gray-100 px-1 rounded">knowledge/.loopat/profiles/&lt;name&gt;/.claude/</code>{" "}{i18nT("auto.components.dialog.NewLoopDialog.in_your_knowledge_repo")}</div>
               )}
             </div>
             <div className="flex items-center justify-between mt-1">
               <span className="text-[11px] text-gray-500">
                 {selectedProfiles.size > 0
                   ? `Selected: ${[...selectedProfiles].join(", ")}`
-                  : "No profiles selected (base + personal only)"}
+                  : i18nT("auto.components.dialog.NewLoopDialog.no_profiles_selected_base_personal_only")}
               </span>
               {isDirtyFromDefaults && defaultProfileNames.length > 0 && (
                 <button
                   type="button"
                   onClick={resetToDefaults}
                   className="text-[11px] text-gray-500 hover:text-gray-900 underline"
-                  title="Restore default_profiles from your personal config"
-                >
-                  reset to defaults
-                </button>
+                  title={i18nT("auto.components.dialog.NewLoopDialog.restore_default_profiles_from_your_persona")}
+                >{i18nT("auto.components.dialog.NewLoopDialog.reset_to_defaults")}</button>
               )}
             </div>
 
@@ -250,7 +245,7 @@ export function NewLoopDialog({
               {statsLoading && !stats ? (
                 <span className="text-gray-400">computing…</span>
               ) : stats ? (
-                <span title="Totals across team + selected profiles + their plugins (deduped by name)">
+                <span title={i18nT("auto.components.dialog.NewLoopDialog.totals_across_team_selected_profiles_t")}>
                   <span className={stats.plugins > 0 ? "" : "text-gray-400"}>{stats.plugins} plugins</span>
                   <span className="mx-1 text-gray-300">·</span>
                   <span className={stats.skills > 0 ? "" : "text-gray-400"}>{stats.skills} skills</span>
@@ -259,9 +254,9 @@ export function NewLoopDialog({
                   <span className="mx-1 text-gray-300">·</span>
                   <span className={stats.hooks > 0 ? "" : "text-gray-400"}>{stats.hooks} hooks</span>
                   <span className="mx-1 text-gray-300">·</span>
-                  <span className={stats.mcpServers > 0 ? "" : "text-gray-400"}>{stats.mcpServers} MCP servers</span>
+                  <span className={stats.mcpServers > 0 ? "" : "text-gray-400"}>{stats.mcpServers}{i18nT("auto.components.dialog.NewLoopDialog.mcp_servers")}</span>
                   <span className="mx-1 text-gray-300">·</span>
-                  <span className={stats.toolchain > 0 ? "" : "text-gray-400"} title="mise.toml [tools] entries, deduped across team + selected profiles">{stats.toolchain} toolchain</span>
+                  <span className={stats.toolchain > 0 ? "" : "text-gray-400"} title={i18nT("auto.components.dialog.NewLoopDialog.mise_toml_tools_entries_deduped_across")}>{stats.toolchain} toolchain</span>
                   {statsLoading && <span className="ml-1.5 text-gray-400">·</span>}
                   {statsLoading && <span className="ml-1 text-gray-400">updating…</span>}
                 </span>
@@ -271,7 +266,7 @@ export function NewLoopDialog({
             </div>
           </DialogField>
 
-          <DialogField label="Vault" hint="Which credential set to inject. Only this vault is visible inside the loop.">
+          <DialogField label={i18nT("auto.components.dialog.NewLoopDialog.vault")} hint="Which credential set to inject. Only this vault is visible inside the loop.">
             <select
               value={vault}
               onChange={(e) => setVault(e.target.value)}
@@ -285,20 +280,17 @@ export function NewLoopDialog({
               ))}
             </select>
             {vaults.length === 0 && (
-              <div className="text-[11px] text-gray-400 mt-1">
-                No vaults yet — using default. Create more under{" "}
-                <code className="bg-gray-100 px-1 rounded">personal/.loopat/vaults/&lt;name&gt;/</code>{" "}
-                to isolate prod / test credentials.
-              </div>
+              <div className="text-[11px] text-gray-400 mt-1">{i18nT("auto.components.dialog.NewLoopDialog.no_vaults_yet_using_default_create_more")}{" "}
+                <code className="bg-gray-100 px-1 rounded">personal/.loopat/vaults/&lt;name&gt;/</code>{" "}{i18nT("auto.components.dialog.NewLoopDialog.to_isolate_prod_test_credentials")}</div>
             )}
           </DialogField>
 
-          <DialogField label="Context" hint="Which version of personal / knowledge / notes to load.">
+          <DialogField label={i18nT("auto.components.dialog.NewLoopDialog.context")} hint="Which version of personal / knowledge / notes to load.">
             <div className="flex flex-col gap-1">
               {([
-                ["latest", "Latest", "Sync to newest — adds ~1-2s"],
-                ["cached", "Cached", "Use local copy — fastest, may be stale"],
-                ["custom", "Pin", "A git ref / commit — reproducible snapshot"],
+                ["latest", i18nT("auto.components.dialog.NewLoopDialog.latest"), i18nT("auto.components.dialog.NewLoopDialog.sync_to_newest_adds_1_2s")],
+                ["cached", i18nT("auto.components.dialog.NewLoopDialog.cached"), i18nT("auto.components.dialog.NewLoopDialog.use_local_copy_fastest_may_be_stale")],
+                ["custom", i18nT("auto.components.dialog.NewLoopDialog.pin"), i18nT("auto.components.dialog.NewLoopDialog.a_git_ref_commit_reproducible_snapshot")],
               ] as const).map(([val, label, desc]) => (
                 <label key={val} className={`flex items-start gap-2 px-1.5 py-1 rounded text-sm cursor-pointer hover:bg-gray-50 ${freshness === val ? "bg-blue-50" : ""}`}>
                   <input type="radio" name="freshness" checked={freshness === val} onChange={() => setFreshness(val)} className="mt-0.5" />
@@ -306,13 +298,13 @@ export function NewLoopDialog({
                 </label>
               ))}
               {freshness === "custom" && (
-                <input type="text" value={customRef} onChange={(e) => setCustomRef(e.target.value)} placeholder="origin/main, a1b2c3d, v1.2…"
+                <input type="text" value={customRef} onChange={(e) => setCustomRef(e.target.value)} placeholder={i18nT("auto.components.dialog.NewLoopDialog.origin_main_a1b2c3d_v1_2")}
                   className="mt-1 w-full px-3 py-2 text-sm border border-gray-300 rounded outline-none focus:border-gray-500" />
               )}
             </div>
           </DialogField>
 
-          <DialogField label="Name" hint="Optional — leave empty and the loop will auto-name itself after the first turn.">
+          <DialogField label={i18nT("auto.components.dialog.NewLoopDialog.name")} hint="Optional — leave empty and the loop will auto-name itself after the first turn.">
             <input
               ref={inputRef}
               type="text"

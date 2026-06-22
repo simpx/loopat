@@ -26,6 +26,7 @@ import AgentRenderer from "./AgentRenderer";
 import PermissionPrompt from "./PermissionPrompt";
 import { useLoopRuntimeExtra } from "@/useLoopRuntime";
 import type { TaskState } from "@/useLoopRuntime";
+import { useTranslation } from "react-i18next"
 
 type ToolStatus = "running" | "complete" | "incomplete" | "requires-action";
 
@@ -68,11 +69,11 @@ function useElapsedTimer(isRunning: boolean, sdkSeconds?: number) {
 
 /* ─── Status badge config ─── */
 
-const STATUS_CONFIG: Record<ToolStatus, { label: string; className: string }> = {
-  running: { label: "Running", className: "bg-sky-100 text-sky-700" },
-  complete: { label: "Done", className: "bg-emerald-100 text-emerald-700" },
-  incomplete: { label: "Error", className: "bg-red-100 text-red-700" },
-  "requires-action": { label: "Action needed", className: "bg-amber-100 text-amber-700" },
+const STATUS_CONFIG: Record<ToolStatus, { labelKey: string; className: string }> = {
+  running: { labelKey: "toolRenderer.status.running", className: "bg-sky-100 text-sky-700" },
+  complete: { labelKey: "toolRenderer.status.done", className: "bg-emerald-100 text-emerald-700" },
+  incomplete: { labelKey: "toolRenderer.status.error", className: "bg-red-100 text-red-700" },
+  "requires-action": { labelKey: "toolRenderer.status.actionNeeded", className: "bg-amber-100 text-amber-700" },
 };
 
 /* ─── Tool icon & category ─── */
@@ -248,6 +249,7 @@ function useHighlightedLines(lines: string[], lang?: string): (string | null)[] 
 }
 
 function DiffView({ text, maxLines, lang }: { text: string; maxLines?: number; lang?: string }) {
+  const { t: i18nT } = useTranslation()
   const parsed = parseDiff(text)
   if (!parsed) return null
 
@@ -318,8 +320,7 @@ function DiffView({ text, maxLines, lang }: { text: string; maxLines?: number; l
       ))}
       {truncated && (
         <div className="px-3 py-1.5 text-[10px] italic" style={{ borderTop: `1px solid var(--cm-border)`, color: "var(--cm-gutter)" }}>
-          ... {total - (maxLines ?? total)} more lines
-        </div>
+          ... {total - (maxLines ?? total)}{i18nT("auto.components.chat.ToolRenderer.more_lines")}</div>
       )}
     </div>
   )
@@ -381,6 +382,7 @@ function DiffPreview({ text, maxLines = 8, lang }: { text: string; maxLines?: nu
 /* ─── Write content block with line numbers ─── */
 
 function WriteContentBlock({ content, maxChars, lang }: { content: string; maxChars?: number; lang?: string }) {
+  const { t: i18nT } = useTranslation()
   const truncated = maxChars && content.length > maxChars
   const display = truncated ? content.slice(0, maxChars) : content
   const lineCount = content.split("\n").length
@@ -401,7 +403,7 @@ function WriteContentBlock({ content, maxChars, lang }: { content: string; maxCh
     <div className="overflow-hidden rounded-md font-mono text-xs leading-5" style={{ border: `1px solid var(--cm-code-border)`, backgroundColor: "var(--cm-code-bg)" }}>
       <div className="flex items-center gap-2 px-3 py-1.5 text-[10px]" style={{ borderBottom: `1px solid var(--cm-border)`, color: "var(--cm-gutter)" }}>
         <FileTextIcon className="h-3 w-3 shrink-0" />
-        {lang ? `${lang} · ` : ""}{lineCount.toLocaleString()} lines · {content.length.toLocaleString()} chars
+        {lang ? `${lang} · ` : ""}{lineCount.toLocaleString()}{i18nT("auto.components.chat.ToolRenderer.lines")}{content.length.toLocaleString()} chars
       </div>
       <div className="overflow-auto max-h-80">
         {highlighted ? (
@@ -425,8 +427,7 @@ function WriteContentBlock({ content, maxChars, lang }: { content: string; maxCh
         )}
         {truncated && (
           <div className="pl-14 py-1 text-[10px] italic" style={{ color: "var(--cm-gutter)" }}>
-            ... {content.length - (maxChars ?? 0)} more chars
-          </div>
+            ... {content.length - (maxChars ?? 0)}{i18nT("auto.components.chat.ToolRenderer.more_chars")}</div>
         )}
       </div>
     </div>
@@ -468,6 +469,7 @@ function lineDiff(oldLines: string[], newLines: string[]): { type: "del" | "add"
 }
 
 function EditChangeBlock({ oldStr, newStr, maxLen, lang }: { oldStr: string; newStr: string; maxLen?: number; lang?: string }) {
+  const { t: i18nT } = useTranslation()
   const oldLines = oldStr.split("\n")
   const newLines = newStr.split("\n")
   const diff = useMemo(() => lineDiff(oldLines, newLines), [oldStr, newStr])
@@ -479,7 +481,7 @@ function EditChangeBlock({ oldStr, newStr, maxLen, lang }: { oldStr: string; new
   return (
     <div className="overflow-hidden rounded-md font-mono text-xs leading-5" style={{ border: `1px solid var(--cm-code-border)` }}>
       <div className="flex items-center gap-2 px-3 py-1 text-[10px]" style={{ borderBottom: `1px solid var(--cm-border)`, color: "var(--cm-gutter)" }}>
-        {oldLines.length} → {newLines.length} lines · {diff.filter(d => d.type !== "ctx").length} changes
+        {oldLines.length} → {newLines.length}{i18nT("auto.components.chat.ToolRenderer.lines")}{diff.filter(d => d.type !== "ctx").length} changes
       </div>
       {display.map((ln, i) => {
         const isDel = ln.type === "del"
@@ -511,8 +513,7 @@ function EditChangeBlock({ oldStr, newStr, maxLen, lang }: { oldStr: string; new
       })}
       {truncated && (
         <div className="px-3 py-1 text-[10px] italic" style={{ color: "var(--cm-gutter)" }}>
-          ... {diff.length - (maxLen ?? 0)} more lines
-        </div>
+          ... {diff.length - (maxLen ?? 0)}{i18nT("auto.components.chat.ToolRenderer.more_lines")}</div>
       )}
     </div>
   )
@@ -566,6 +567,7 @@ function CodeBlock({ text, lang }: { text: string; lang?: string }) {
 /* ─── Terminal block ─── */
 
 function TerminalBlock({ command, output }: { command: string; output?: string }) {
+  const { t: i18nT } = useTranslation()
   return (
     <div className="overflow-hidden rounded-md bg-[#0d1117] border border-gray-700 text-xs">
       {command && (
@@ -576,7 +578,7 @@ function TerminalBlock({ command, output }: { command: string; output?: string }
       )}
       {output !== undefined && (
         <pre className="max-h-64 overflow-auto px-3 py-2 text-gray-300 whitespace-pre-wrap font-mono leading-relaxed">
-          {output || <span className="text-gray-500 italic">(no output)</span>}
+          {output || <span className="text-gray-500 italic">{i18nT("auto.components.chat.ToolRenderer.no_output")}</span>}
         </pre>
       )}
     </div>
@@ -594,6 +596,7 @@ export default function ToolRenderer({
   taskState,
   toolCallId,
 }: ToolRendererProps) {
+  const { t: i18nT } = useTranslation()
   const meta = getToolMeta(toolName);
   const Icon = meta.icon;
   const summary = getSummary(toolName, args);
@@ -692,9 +695,7 @@ export default function ToolRenderer({
 
           {/* Status badge */}
           {needsPermission ? (
-            <span className="ml-auto shrink-0 rounded px-1.5 py-px text-[10px] font-medium bg-amber-100 text-amber-700">
-              Action needed
-            </span>
+            <span className="ml-auto shrink-0 rounded px-1.5 py-px text-[10px] font-medium bg-amber-100 text-amber-700">{i18nT("auto.components.chat.ToolRenderer.action_needed")}</span>
           ) : isRunning ? (
             <span className="ml-auto shrink-0 rounded px-1.5 py-px text-[10px] font-medium tabular-nums bg-sky-100 text-sky-700">
               {formatElapsed(elapsed)}
@@ -706,7 +707,7 @@ export default function ToolRenderer({
                 statusCfg.className,
               )}
             >
-              {statusCfg.label}
+              {i18nT(statusCfg.labelKey)}
             </span>
           )}
 
@@ -764,9 +765,7 @@ export default function ToolRenderer({
               onClick={() => openFile!(filePath)}
               className="inline-flex items-center gap-1 mb-2 px-2 py-1 rounded text-[11px] border border-gray-200 bg-white hover:bg-gray-50 text-gray-600 hover:text-gray-900 transition-colors"
             >
-              <ExternalLink className="h-3 w-3" />
-              Open in Editor
-            </button>
+              <ExternalLink className="h-3 w-3" />{i18nT("auto.components.chat.ToolRenderer.open_in_editor")}</button>
           )}
 
           {/* Write — show full content with line numbers */}
@@ -823,9 +822,7 @@ export default function ToolRenderer({
           {/* Error state */}
           {status === "incomplete" && (
             <div className="flex items-center gap-2 text-xs text-red-500">
-              <XCircleIcon className="h-3.5 w-3.5" />
-              Tool call failed
-            </div>
+              <XCircleIcon className="h-3.5 w-3.5" />{i18nT("auto.components.chat.ToolRenderer.tool_call_failed")}</div>
           )}
         </div>
       </CollapsibleContent>

@@ -2,6 +2,7 @@ import { useState, useEffect, useMemo } from "react"
 import { useNavigate } from "react-router-dom"
 import { BarChart3, Hash, MessageSquare, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react"
 import { getDailyTokenUsage, getLoopTokenUsage, type DailyUsage, type LoopTokenUsage } from "@/api"
+import { useTranslation } from "react-i18next"
 
 type ViewMode = "models" | "daily" | "loops"
 type TimeRange = "today" | "7d" | "30d" | "all"
@@ -141,6 +142,7 @@ function AreaChart({ data, w = 600, h = 180 }: {
 // ── Model summary view ──
 
 function ModelsView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRange: TimeRange }) {
+  const { t: i18nT } = useTranslation()
   const [sortField, setSortField] = useState<string | null>("total")
   const [sortDir, setSortDir] = useState<SortDir>("desc")
   const [showAll, setShowAll] = useState(false)
@@ -204,19 +206,19 @@ function ModelsView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRan
       {/* Summary cards */}
       <div className="grid grid-cols-4 gap-3 mb-6">
         <div className="bg-white border border-gray-200 rounded-lg p-4">
-          <div className="text-[11px] text-gray-500 mb-1">Total Tokens</div>
+          <div className="text-[11px] text-gray-500 mb-1">{i18nT("auto.pages.TokenUsagePage.total_tokens")}</div>
           <div className="text-xl font-semibold text-gray-900">{formatTokens(grandTotal)}</div>
         </div>
         <div className="bg-white border border-gray-200 rounded-lg p-4">
-          <div className="text-[11px] text-gray-500 mb-1">Prompt</div>
+          <div className="text-[11px] text-gray-500 mb-1">{i18nT("auto.pages.TokenUsagePage.prompt")}</div>
           <div className="text-xl font-semibold text-blue-600">{formatTokens(entries.reduce((s, e) => s + e.totalInput, 0))}</div>
         </div>
         <div className="bg-white border border-gray-200 rounded-lg p-4">
-          <div className="text-[11px] text-gray-500 mb-1">Completion</div>
+          <div className="text-[11px] text-gray-500 mb-1">{i18nT("auto.pages.TokenUsagePage.completion")}</div>
           <div className="text-xl font-semibold text-green-600">{formatTokens(entries.reduce((s, e) => s + e.outputTokens, 0))}</div>
         </div>
         <div className="bg-white border border-gray-200 rounded-lg p-4">
-          <div className="text-[11px] text-gray-500 mb-1">Cached Tokens</div>
+          <div className="text-[11px] text-gray-500 mb-1">{i18nT("auto.pages.TokenUsagePage.cached_tokens")}</div>
           <div className="text-xl font-semibold text-purple-600">{formatTokens(entries.reduce((s, e) => s + (e as any).cacheReadInputTokens, 0))}</div>
           <div className="text-[11px] text-purple-400 mt-0.5">{(() => {
             const totalCache = entries.reduce((s, e) => s + e.cacheReadInputTokens, 0)
@@ -230,9 +232,9 @@ function ModelsView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRan
       {displayEntries.length > 0 && (
         <div className="bg-white border border-gray-200 rounded-lg p-4 mb-4">
           <div className="flex items-center gap-4 mb-3">
-            <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Token Distribution</span>
-            <span className="flex items-center gap-1 text-[10px] text-gray-500"><span className="w-2.5 h-2.5 rounded-sm bg-blue-500 opacity-70" /> Input</span>
-            <span className="flex items-center gap-1 text-[10px] text-gray-500"><span className="w-2.5 h-2.5 rounded-sm bg-green-500 opacity-70" /> Output</span>
+            <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">{i18nT("auto.pages.TokenUsagePage.token_distribution")}</span>
+            <span className="flex items-center gap-1 text-[10px] text-gray-500"><span className="w-2.5 h-2.5 rounded-sm bg-blue-500 opacity-70" />{i18nT("auto.pages.TokenUsagePage.input")}</span>
+            <span className="flex items-center gap-1 text-[10px] text-gray-500"><span className="w-2.5 h-2.5 rounded-sm bg-green-500 opacity-70" />{i18nT("auto.pages.TokenUsagePage.output")}</span>
           </div>
           <div className="overflow-x-auto">
             <HBarChart data={chartData} maxVal={maxTotal} />
@@ -245,11 +247,11 @@ function ModelsView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRan
         <table className="w-full">
           <thead>
             <tr className="border-b border-gray-200 bg-gray-50/50">
-              <SortableTh label="Model" field="model" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-left" />
-              <SortableTh label="Input" field="totalInput" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
-              <SortableTh label="Output" field="outputTokens" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
-              <SortableTh label="Total" field="total" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
-              <SortableTh label="Cached" field="cacheRate" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
+              <SortableTh label={i18nT("auto.pages.TokenUsagePage.model")} field="model" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-left" />
+              <SortableTh label={i18nT("auto.pages.TokenUsagePage.input")} field="totalInput" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
+              <SortableTh label={i18nT("auto.pages.TokenUsagePage.output")} field="outputTokens" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
+              <SortableTh label={i18nT("auto.pages.TokenUsagePage.total")} field="total" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
+              <SortableTh label={i18nT("auto.pages.TokenUsagePage.cached")} field="cacheRate" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
               <th className="text-right px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">%</th>
             </tr>
           </thead>
@@ -270,7 +272,7 @@ function ModelsView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRan
             ))}
             {displayEntries.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-4 py-8 text-center text-[12px] text-gray-400 italic">No token usage data</td>
+                <td colSpan={6} className="px-4 py-8 text-center text-[12px] text-gray-400 italic">{i18nT("auto.pages.TokenUsagePage.no_token_usage_data")}</td>
               </tr>
             )}
           </tbody>
@@ -281,7 +283,7 @@ function ModelsView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRan
               onClick={() => setShowAll(!showAll)}
               className="text-[11px] text-gray-500 hover:text-gray-900 transition-colors"
             >
-              {showAll ? "Show less" : `Show all ${entries.length} models`}
+              {showAll ? i18nT("auto.pages.TokenUsagePage.show_less") : `Show all ${entries.length} models`}
             </button>
           </div>
         )}
@@ -293,6 +295,7 @@ function ModelsView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRan
 // ── Daily breakdown view ──
 
 function DailyView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRange: TimeRange }) {
+  const { t: i18nT } = useTranslation()
   const { dates, models, data, chartData } = useMemo(() => {
     const modelSet = new Set(Object.keys(dailyUsage))
     const dateSet = new Set<string>()
@@ -331,7 +334,7 @@ function DailyView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRang
   }, [dailyUsage, timeRange])
 
   if (dates.length === 0) {
-    return <div className="text-center py-8 text-[12px] text-gray-400 italic">No daily data for this time range</div>
+    return <div className="text-center py-8 text-[12px] text-gray-400 italic">{i18nT("auto.pages.TokenUsagePage.no_daily_data_for_this_time_range")}</div>
   }
 
   return (
@@ -339,9 +342,9 @@ function DailyView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRang
       {/* Area chart */}
       <div className="bg-white border border-gray-200 rounded-lg p-4 mb-4">
         <div className="flex items-center gap-4 mb-2">
-          <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Daily Trend</span>
-          <span className="flex items-center gap-1 text-[10px] text-gray-500"><span className="w-2.5 h-2.5 rounded-sm bg-blue-500 opacity-70" /> Input</span>
-          <span className="flex items-center gap-1 text-[10px] text-gray-500"><span className="w-2.5 h-2.5 rounded-sm bg-green-500 opacity-20" /> Output</span>
+          <span className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider">{i18nT("auto.pages.TokenUsagePage.daily_trend")}</span>
+          <span className="flex items-center gap-1 text-[10px] text-gray-500"><span className="w-2.5 h-2.5 rounded-sm bg-blue-500 opacity-70" />{i18nT("auto.pages.TokenUsagePage.input")}</span>
+          <span className="flex items-center gap-1 text-[10px] text-gray-500"><span className="w-2.5 h-2.5 rounded-sm bg-green-500 opacity-20" />{i18nT("auto.pages.TokenUsagePage.output")}</span>
         </div>
         <AreaChart data={chartData} />
       </div>
@@ -352,8 +355,8 @@ function DailyView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRang
           <table className="w-full min-w-[500px]">
             <thead>
               <tr className="border-b border-gray-200 bg-gray-50/50">
-                <th className="text-left px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider sticky left-0 bg-gray-50/50">Date</th>
-                <th className="text-right px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Total</th>
+                <th className="text-left px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider sticky left-0 bg-gray-50/50">{i18nT("auto.pages.TokenUsagePage.date")}</th>
+                <th className="text-right px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">{i18nT("auto.pages.TokenUsagePage.total")}</th>
                 {models.map(m => (
                   <th key={m} className="text-right px-3 py-2.5 text-[10px] font-medium text-gray-400 uppercase tracking-wider max-w-[120px]">
                     <span className="truncate block">{m}</span>
@@ -386,6 +389,7 @@ function DailyView({ dailyUsage, timeRange }: { dailyUsage: DailyUsage; timeRang
 // ── Per-loop view ──
 
 function LoopsView({ loopUsage, timeRange }: { loopUsage: LoopTokenUsage[]; timeRange: TimeRange }) {
+  const { t: i18nT } = useTranslation()
   const [sortField, setSortField] = useState<string | null>("lastActivity")
   const [sortDir, setSortDir] = useState<SortDir>("desc")
 
@@ -439,22 +443,21 @@ function LoopsView({ loopUsage, timeRange }: { loopUsage: LoopTokenUsage[]; time
       {/* Summary row */}
       <div className="flex items-center gap-4 mb-4 px-1">
         <span className="text-[13px] text-gray-600">
-          <span className="font-semibold text-gray-900">{filtered.length}</span> loops ·{" "}
-          <span className="font-semibold text-gray-900">{formatTokens(grandTotal)}</span> total tokens
-        </span>
+          <span className="font-semibold text-gray-900">{filtered.length}</span>{i18nT("auto.pages.TokenUsagePage.loops")}{" "}
+          <span className="font-semibold text-gray-900">{formatTokens(grandTotal)}</span>{i18nT("auto.pages.TokenUsagePage.total_tokens_2")}</span>
       </div>
 
       <div className="bg-white border border-gray-200 rounded-lg overflow-hidden">
         <table className="w-full">
           <thead>
             <tr className="border-b border-gray-200 bg-gray-50/50">
-              <SortableTh label="Loop" field="title" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-left" />
-              <th className="hidden sm:table-cell text-left px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Models</th>
-              <SortableTh label="Input" field="totalInput" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
-              <SortableTh label="Output" field="outputTokens" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
-              <SortableTh label="Total" field="total" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
-              <th className="text-right px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Cached</th>
-              <SortableTh label="Last active" field="lastActivity" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right hidden sm:table-cell" />
+              <SortableTh label={i18nT("auto.pages.TokenUsagePage.loop")} field="title" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-left" />
+              <th className="hidden sm:table-cell text-left px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">{i18nT("auto.pages.TokenUsagePage.models")}</th>
+              <SortableTh label={i18nT("auto.pages.TokenUsagePage.input")} field="totalInput" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
+              <SortableTh label={i18nT("auto.pages.TokenUsagePage.output")} field="outputTokens" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
+              <SortableTh label={i18nT("auto.pages.TokenUsagePage.total")} field="total" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right" />
+              <th className="text-right px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">{i18nT("auto.pages.TokenUsagePage.cached")}</th>
+              <SortableTh label={i18nT("auto.pages.TokenUsagePage.last_active")} field="lastActivity" sortField={sortField} sortDir={sortDir} onSort={handleSort} className="text-right hidden sm:table-cell" />
             </tr>
           </thead>
           <tbody>
@@ -484,8 +487,7 @@ function LoopsView({ loopUsage, timeRange }: { loopUsage: LoopTokenUsage[]; time
             })}
             {filtered.length === 0 && (
               <tr>
-                <td colSpan={6} className="px-4 py-8 text-center text-[12px] text-gray-400 italic">
-                  No loops with token usage{cutoff ? " in this range" : ""}
+                <td colSpan={6} className="px-4 py-8 text-center text-[12px] text-gray-400 italic">{i18nT("auto.pages.TokenUsagePage.no_loops_with_token_usage")}{cutoff ? i18nT("auto.pages.TokenUsagePage.in_this_range") : ""}
                 </td>
               </tr>
             )}
@@ -498,20 +500,21 @@ function LoopsView({ loopUsage, timeRange }: { loopUsage: LoopTokenUsage[]; time
 
 // ── Page ──
 
-const TIME_RANGES: { id: TimeRange; label: string }[] = [
-  { id: "today", label: "Today" },
-  { id: "7d", label: "7 days" },
-  { id: "30d", label: "30 days" },
-  { id: "all", label: "All time" },
+const TIME_RANGES: { id: TimeRange; labelKey: string }[] = [
+  { id: "today", labelKey: "timeRange.today" },
+  { id: "7d", labelKey: "timeRange.7d" },
+  { id: "30d", labelKey: "timeRange.30d" },
+  { id: "all", labelKey: "timeRange.all" },
 ]
 
-const VIEWS: { id: ViewMode; label: string; icon: React.ReactNode }[] = [
-  { id: "models", label: "By Model", icon: <Hash className="h-3.5 w-3.5" /> },
-  { id: "daily", label: "Daily", icon: <BarChart3 className="h-3.5 w-3.5" /> },
-  { id: "loops", label: "By Loop", icon: <MessageSquare className="h-3.5 w-3.5" /> },
+const VIEWS: { id: ViewMode; labelKey: string; icon: React.ReactNode }[] = [
+  { id: "models", labelKey: "tokenUsage.views.models", icon: <Hash className="h-3.5 w-3.5" /> },
+  { id: "daily", labelKey: "tokenUsage.views.daily", icon: <BarChart3 className="h-3.5 w-3.5" /> },
+  { id: "loops", labelKey: "tokenUsage.views.loops", icon: <MessageSquare className="h-3.5 w-3.5" /> },
 ]
 
 export function TokenUsagePage() {
+  const { t: i18nT } = useTranslation()
   const navigate = useNavigate()
   const [view, setView] = useState<ViewMode>("models")
   const [timeRange, setTimeRange] = useState<TimeRange>("30d")
@@ -530,7 +533,7 @@ export function TokenUsagePage() {
   if (loading) {
     return (
       <div className="h-full flex items-center justify-center bg-gray-50">
-        <div className="text-[13px] text-gray-400">loading token data…</div>
+        <div className="text-[13px] text-gray-400">{i18nT("auto.pages.TokenUsagePage.loading_token_data")}</div>
       </div>
     )
   }
@@ -551,7 +554,7 @@ export function TokenUsagePage() {
               }`}
             >
               {v.icon}
-              {v.label}
+              {i18nT(v.labelKey)}
             </button>
           ))}
           <div className="flex-1" />
@@ -567,7 +570,7 @@ export function TokenUsagePage() {
                     : "text-gray-500 hover:text-gray-700"
                 }`}
               >
-                {tr.label}
+                {i18nT(tr.labelKey)}
               </button>
             ))}
           </div>

@@ -31,6 +31,7 @@ function fmtBytes(n: number): string {
 }
 
 export function Editor({ loopId, path, onSelectionChange }: { loopId: string; path: string | null; onSelectionChange?: (sel: { from: number; to: number } | null) => void }) {
+  const { t: i18nT } = useTranslation()
   const { t } = useTranslation()
   const [original, setOriginal] = useState("")
   const [draft, setDraft] = useState("")
@@ -146,7 +147,7 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
         <span className="truncate">{path}</span>
         {dirty && (
           <button onClick={save} className="text-orange-600 hover:underline" title="ctrl/⌘+S">
-            {saving ? "saving…" : "unsaved · save"}
+            {saving ? "saving…" : i18nT("auto.Editor.unsaved_save")}
           </button>
         )}
         {isPartial && (
@@ -158,9 +159,9 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
               onClick={loadMore}
               disabled={loadingMore}
               className="text-blue-600 hover:underline disabled:text-gray-400"
-              title="load next 256 KiB"
+              title={i18nT("auto.Editor.load_next_256_kib")}
             >
-              {loadingMore ? "loading…" : "load more"}
+              {loadingMore ? "loading…" : i18nT("auto.Editor.load_more")}
             </button>
             <button
               onClick={jumpToEnd}
@@ -180,11 +181,11 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
             try { localStorage.setItem("loopat:editor:wordWrap", next ? "1" : "0") } catch {}
           }}
           className={`flex items-center gap-1 hover:text-gray-700 transition-colors ${wordWrap ? "text-gray-500" : "text-gray-300"}`}
-          title={wordWrap ? "word wrap: on" : "word wrap: off"}
+          title={wordWrap ? i18nT("auto.Editor.word_wrap_on") : i18nT("auto.Editor.word_wrap_off")}
         >
           <WrapText size={13} />
         </button>
-        <span>utf-8 · LF</span>
+        <span>{i18nT("auto.Editor.utf_8_lf")}</span>
       </div>
     </>
   )

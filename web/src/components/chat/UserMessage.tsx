@@ -7,6 +7,7 @@ import { MarkdownBlock } from "./MarkdownBlock";
 import { ChevronDownIcon, ChevronUpIcon, FileText, ChevronRight } from "lucide-react";
 import { cn } from "@/lib/utils";
 import MessageCopyButton from "./MessageCopyButton";
+import { useTranslation } from "react-i18next"
 
 function extractTime(messageId: string | undefined): string {
   if (!messageId) return "";
@@ -54,6 +55,7 @@ function FileCard({ filePath, content }: { filePath: string; content: string }) 
 }
 
 export default function UserMessage() {
+  const { t: i18nT } = useTranslation()
   const messageId = useAuiState((s) => s.message.id);
   const textContent = useAuiState((s) => {
     const parts = s.message.content;
@@ -84,6 +86,7 @@ export default function UserMessage() {
           <MessagePrimitive.Parts
             components={{
               Text: (props) => {
+  const { t: i18nT } = useTranslation()
                 const raw = (props as any).text ?? ""
                 const blocks = parseFileBlocks(raw)
                 const cleaned = stripFileBlocks(raw)
@@ -93,7 +96,7 @@ export default function UserMessage() {
                     <div className="flex flex-wrap gap-1 mb-1.5">
                       {blocks.map((b, i) => <FileCard key={i} filePath={b.path} content={b.content} />)}
                     </div>
-                    {cleaned ? <span>{cleaned}</span> : <span className="text-red-500">[empty after strip]</span>}
+                    {cleaned ? <span>{cleaned}</span> : <span className="text-red-500">{i18nT("auto.components.chat.UserMessage.empty_after_strip")}</span>}
                   </>
                 )
               },
@@ -120,7 +123,7 @@ export default function UserMessage() {
 
       {needsTruncation && (
         <button onClick={() => setExpanded(!expanded)} className={cn("absolute -bottom-0 right-2 z-10 flex items-center gap-1 rounded-md border border-gray-200 bg-white px-2 py-0.5 text-[10px] text-gray-500 shadow-sm transition-all hover:bg-gray-50 hover:text-gray-700", "opacity-0 group-hover:opacity-100", expanded && "opacity-100")}>
-          {expanded ? <><ChevronUpIcon className="h-3 w-3" />Show less</> : <><ChevronDownIcon className="h-3 w-3" />Show more</>}
+          {expanded ? <><ChevronUpIcon className="h-3 w-3" />{i18nT("auto.components.chat.UserMessage.show_less")}</> : <><ChevronDownIcon className="h-3 w-3" />{i18nT("auto.components.chat.UserMessage.show_more")}</>}
         </button>
       )}
 

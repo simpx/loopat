@@ -9,8 +9,10 @@ import { LoopListContent } from "../components/LoopListContent"
 import { SetupPersonalRepoCard, isSetupPersonalRepoDismissed } from "../components/SetupPersonalRepoCard"
 import { useEffect, useState } from "react"
 import type { PersonalStatus } from "../api"
+import { useTranslation } from "react-i18next"
 
 export function LoopListPage() {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const navigate = useNavigate()
   const [personal, setPersonal] = useState<PersonalStatus | null>(null)
@@ -51,16 +53,14 @@ export function LoopListPage() {
   if (ws.loops.length === 0) {
     return (
       <div className="h-full w-full flex flex-col items-center justify-center text-gray-500 gap-3">
-        <div className="text-sm">no loops yet</div>
+        <div className="text-sm">{i18nT("auto.pages.LoopListPage.no_loops_yet")}</div>
         {ws.currentUser ? (
           <button
             onClick={() => ws.setNewLoopDialogOpen(true)}
             className="px-3 h-8 rounded text-sm bg-gray-900 text-white hover:bg-gray-700"
-          >
-            + New Loop
-          </button>
+          >{i18nT("auto.pages.LoopListPage.new_loop")}</button>
         ) : (
-          <div className="text-xs text-gray-400">log in to create one</div>
+          <div className="text-xs text-gray-400">{i18nT("auto.pages.LoopListPage.log_in_to_create_one")}</div>
         )}
       </div>
     )

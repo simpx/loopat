@@ -3,6 +3,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { Button } from "@/components/ui/button";
 import { cn } from "@/lib/utils";
 import { useClipboard } from "@/lib/useClipboard";
+import { useTranslation } from "react-i18next"
 
 interface CopyButtonProps {
   content: string;
@@ -11,6 +12,7 @@ interface CopyButtonProps {
 }
 
 export default function CopyButton({ content, className, iconClassName }: CopyButtonProps) {
+  const { t: i18nT } = useTranslation()
   const { copied, copy } = useClipboard(2000);
 
   return (
@@ -22,7 +24,7 @@ export default function CopyButton({ content, className, iconClassName }: CopyBu
           size="icon-xs"
           onClick={() => copy(content)}
           className={className}
-          title="Copy message"
+          title={i18nT("auto.components.chat.CopyButton.copy_message")}
         >
           {copied ? (
             <CheckIcon className={cn("h-3 w-3 text-emerald-500", iconClassName)} />
@@ -31,7 +33,7 @@ export default function CopyButton({ content, className, iconClassName }: CopyBu
           )}
         </Button>
       </TooltipTrigger>
-      <TooltipContent>{copied ? "Copied!" : "Copy"}</TooltipContent>
+      <TooltipContent>{copied ? "Copied!" : i18nT("auto.components.chat.CopyButton.copy")}</TooltipContent>
     </Tooltip>
   );
 }

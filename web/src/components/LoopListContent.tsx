@@ -9,6 +9,7 @@ import { useWorkspace } from "../ctx"
 import { useLoopStatus } from "../useLoopStatus"
 import { useIsMobile } from "../lib/useIsMobile"
 import { markLoopViewed } from "../api"
+import { useTranslation } from "react-i18next"
 
 export interface LoopListContentProps {
   /** Current selected loop id (undefined when used standalone on mobile) */
@@ -18,6 +19,7 @@ export interface LoopListContentProps {
 }
 
 export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const navigate = useNavigate()
   const [scope, setScope] = useState<"mine" | "all" | "rfd">("mine")
@@ -67,7 +69,7 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
                     : "px-2 h-6 rounded text-[11px] text-gray-500 hover:bg-gray-100"
               }
             >
-              {s === "mine" ? "mine" : s === "all" ? "all" : "RFD"}
+              {s === "mine" ? "mine" : s === "all" ? "all" : i18nT("auto.components.LoopListContent.rfd")}
             </button>
           ))}
           <span className="text-[11px] text-gray-400 ml-auto pr-1">{filtered.length}</span>
@@ -79,7 +81,7 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
                 ? "w-6 h-6 flex items-center justify-center text-gray-700 bg-gray-100 rounded"
                 : "w-6 h-6 flex items-center justify-center text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded"
             }
-            title={ws.showArchived ? "hide archived" : "show archived"}
+            title={ws.showArchived ? i18nT("auto.components.LoopListContent.hide_archived") : i18nT("auto.components.LoopListContent.show_archived")}
           >
             <Archive size={13} />
           </button>
@@ -89,7 +91,7 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
           name="loop-search"
           value={search}
           onChange={(e) => setSearch(e.target.value)}
-          placeholder="search loops…"
+          placeholder={i18nT("auto.components.LoopListContent.search_loops")}
           className="w-full h-7 rounded px-2 text-[12px] bg-gray-100 border border-transparent focus:border-gray-300 focus:bg-white focus:outline-none text-gray-600 placeholder-gray-400"
         />
       </div>
@@ -101,7 +103,7 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
           const archived = loop.archived === true
           const isOwner = ws.currentUser?.id === loop.createdBy
           const entry = statusMap[loop.id]
-          const isDone = entry?.status === "Done" || entry?.status === "Ready"
+          const isDone = entry?.status === "done" || entry?.status === "ready"
           const isRunning = entry !== undefined && !isDone
           return (
             <div
@@ -137,9 +139,7 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
                   <div className="text-[13px] text-gray-900 truncate flex items-center gap-1.5">
                     {archived && <Archive size={10} className="text-gray-400 shrink-0" />}
                     {loop.rfdRequestedAt && (
-                      <span className="shrink-0 text-[9px] px-1 rounded bg-amber-100 text-amber-800 font-medium tracking-wide">
-                        RFD
-                      </span>
+                      <span className="shrink-0 text-[9px] px-1 rounded bg-amber-100 text-amber-800 font-medium tracking-wide">{i18nT("auto.components.LoopListContent.rfd")}</span>
                     )}
                     <span className="truncate">{loop.title}</span>
                     {entry && (
@@ -186,7 +186,7 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
                   isOwner
                     ? archived
                       ? "unarchive"
-                      : "archive (hide + read-only)"
+                      : i18nT("auto.components.LoopListContent.archive_hide_read_only")
                     : `only ${loop.createdBy} can ${archived ? "unarchive" : "archive"} this loop`
                 }
               >
@@ -196,9 +196,7 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
           )
         })}
         {filtered.length === 0 && (
-          <div className="px-3 py-4 text-[12px] text-gray-400 italic">
-            no loops · click "+ New Loop"
-          </div>
+          <div className="px-3 py-4 text-[12px] text-gray-400 italic">{i18nT("auto.components.LoopListContent.no_loops_click_new_loop")}</div>
         )}
       </div>
     </div>

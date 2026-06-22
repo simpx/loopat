@@ -7,6 +7,7 @@ import { ClipboardAddon } from "@xterm/addon-clipboard"
 import { Unicode11Addon } from "@xterm/addon-unicode11"
 import { LigaturesAddon } from "@xterm/addon-ligatures"
 import "@xterm/xterm/css/xterm.css"
+import { useTranslation } from "react-i18next"
 
 type ConnStatus = "connected" | "reconnecting" | "disconnected"
 
@@ -52,6 +53,7 @@ export function Terminal({
   canWrite: boolean
   onStatusChange?: (status: ConnStatus) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const containerRef = useRef<HTMLDivElement>(null)
   const xtermRef = useRef<XTerm | null>(null)
   const wsRef = useRef<WebSocket | null>(null)
@@ -189,7 +191,7 @@ export function Terminal({
     // Ctrl+Shift+F triggers search via prompt (SearchAddon has no built-in UI bar)
     term.attachCustomKeyEventHandler((e) => {
       if (e.ctrlKey && e.shiftKey && e.key === "F") {
-        const query = prompt("Terminal search:")
+        const query = prompt(i18nT("auto.Terminal.terminal_search"))
         if (query && searchRef.current) {
           searchRef.current.findNext(query)
         }
@@ -228,7 +230,7 @@ export function Terminal({
       />
       {/* connection indicator dot — overlaid top-right */}
       <div
-        title={status === "connected" ? "Connected" : status === "reconnecting" ? "Reconnecting..." : "Disconnected"}
+        title={status === "connected" ? i18nT("auto.Terminal.connected") : status === "reconnecting" ? "Reconnecting..." : i18nT("auto.Terminal.disconnected")}
         style={{
           position: "absolute",
           top: 6,

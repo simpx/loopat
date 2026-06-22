@@ -3,6 +3,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { getServeConfig, checkAliasAvailable, getAvailablePort, checkPortAvailable, getCurrentSharePort, type LoopMeta, type ServeConfig } from "../api"
 import { Globe, Copy, Check, AlertCircle, Shuffle, RefreshCw } from "lucide-react"
 import { useClipboard } from "@/lib/useClipboard"
+import { useTranslation } from "react-i18next"
 
 type ShareMode = "static" | "port" | "direct" | "ephemeral"
 type TabKey = "standard" | "direct" | "ephemeral"
@@ -14,6 +15,7 @@ function initialTab(loop: LoopMeta): TabKey {
 }
 
 export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: LoopMeta; open: boolean; onClose: () => void; onSaved?: () => Promise<any> | void }) {
+  const { t: i18nT } = useTranslation()
   const [sc, setSc] = useState<ServeConfig | null>(null)
   const [enabled, setEnabled] = useState(loop.shareEnabled ?? false)
   const [mode, setMode] = useState<ShareMode>(
@@ -224,16 +226,14 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
       <DialogContent className="sm:max-w-md bg-white max-h-[85vh] overflow-y-auto overflow-x-hidden">
         <DialogHeader>
           <DialogTitle className="flex items-center gap-2 text-sm">
-            <Globe size={16} />
-            Share Artifact
-          </DialogTitle>
-          <DialogDescription className="sr-only">Share this artifact via a public URL.</DialogDescription>
+            <Globe size={16} />{i18nT("auto.components.ShareArtifactDialog.share_artifact")}</DialogTitle>
+          <DialogDescription className="sr-only">{i18nT("auto.components.ShareArtifactDialog.share_this_artifact_via_a_public_url")}</DialogDescription>
         </DialogHeader>
 
         <div className="space-y-4 text-[13px]">
           {/* Enable toggle */}
           <div className="flex items-center justify-between">
-            <span className="text-sm text-gray-700">Enable sharing</span>
+            <span className="text-sm text-gray-700">{i18nT("auto.components.ShareArtifactDialog.enable_sharing")}</span>
             <button
               onClick={() => setEnabled(!enabled)}
               className={`w-10 h-5 rounded-full transition-colors ${enabled ? "bg-blue-600" : "bg-gray-300"}`}
@@ -249,21 +249,15 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
                 <div className="flex gap-1.5 border-b border-gray-200 pb-2">
                   {standardEnabled && (
                     <button onClick={() => { setTab("standard"); setMode("static") }}
-                      className={`px-3 py-1 text-xs rounded-t ${tab === "standard" ? "bg-blue-50 text-blue-700 font-medium" : "text-gray-500 hover:text-gray-700"}`}>
-                      Subdomain
-                    </button>
+                      className={`px-3 py-1 text-xs rounded-t ${tab === "standard" ? "bg-blue-50 text-blue-700 font-medium" : "text-gray-500 hover:text-gray-700"}`}>{i18nT("auto.components.ShareArtifactDialog.subdomain")}</button>
                   )}
                   {directEnabled && (
                     <button onClick={() => { setTab("direct"); setMode("direct") }}
-                      className={`px-3 py-1 text-xs rounded-t ${tab === "direct" ? "bg-blue-50 text-blue-700 font-medium" : "text-gray-500 hover:text-gray-700"}`}>
-                      Direct Port
-                    </button>
+                      className={`px-3 py-1 text-xs rounded-t ${tab === "direct" ? "bg-blue-50 text-blue-700 font-medium" : "text-gray-500 hover:text-gray-700"}`}>{i18nT("auto.components.ShareArtifactDialog.direct_port")}</button>
                   )}
                   {ephEnabled && (
                     <button onClick={() => { setTab("ephemeral"); setMode("ephemeral") }}
-                      className={`px-3 py-1 text-xs rounded-t ${tab === "ephemeral" ? "bg-blue-50 text-blue-700 font-medium" : "text-gray-500 hover:text-gray-700"}`}>
-                      Ephemeral
-                    </button>
+                      className={`px-3 py-1 text-xs rounded-t ${tab === "ephemeral" ? "bg-blue-50 text-blue-700 font-medium" : "text-gray-500 hover:text-gray-700"}`}>{i18nT("auto.components.ShareArtifactDialog.ephemeral")}</button>
                   )}
                 </div>
               )}
@@ -272,35 +266,30 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
               {(standardOnly || (showTabs && tab === "standard")) && (
                 <>
                   <div>
-                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">Share mode</label>
+                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">{i18nT("auto.components.ShareArtifactDialog.share_mode")}</label>
                     <div className="grid grid-cols-2 gap-1.5 mt-1">
                       <button onClick={() => setMode("static")}
-                        className={`px-2 py-1.5 text-xs rounded border ${mode === "static" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>
-                        Static files
-                      </button>
+                        className={`px-2 py-1.5 text-xs rounded border ${mode === "static" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>{i18nT("auto.components.ShareArtifactDialog.static_files")}</button>
                       <button onClick={() => setMode("port")}
-                        className={`px-2 py-1.5 text-xs rounded border ${mode === "port" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>
-                        Port proxy
-                      </button>
+                        className={`px-2 py-1.5 text-xs rounded border ${mode === "port" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>{i18nT("auto.components.ShareArtifactDialog.port_proxy")}</button>
                     </div>
                   </div>
 
                   <div>
-                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">
-                      Alias {idConflict ? <span className="text-red-500">(required)</span> : "(optional)"}
+                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">{i18nT("auto.components.ShareArtifactDialog.alias")}{idConflict ? <span className="text-red-500">(required)</span> : "(optional)"}
                     </label>
                     <input value={alias}
                       onChange={(e) => setAlias(e.target.value.toLowerCase().replace(/[^a-z0-9-]/g, ""))}
                       className={`w-full mt-1 px-2 py-1.5 text-sm border rounded outline-none focus:border-gray-300 ${idConflict ? "border-red-300 bg-red-50" : "border-gray-200"}`}
-                      placeholder={idConflict ? "Set an alias to resolve conflict" : "my-project"} />
+                      placeholder={idConflict ? i18nT("auto.components.ShareArtifactDialog.set_an_alias_to_resolve_conflict") : "my-project"} />
                     {idConflict && <span className="text-[11px] text-red-500 mt-0.5 flex items-center gap-1"><AlertCircle size={11} /> {aliasMsg || `ID "${shortId}" is already in use`}</span>}
-                    {!idConflict && aliasAvailable === true && <span className="text-[11px] text-emerald-600 mt-0.5">Available</span>}
-                    {!idConflict && aliasAvailable === false && <span className="text-[11px] text-red-500 mt-0.5 flex items-center gap-1"><AlertCircle size={11} /> {aliasMsg || "Already in use"}</span>}
+                    {!idConflict && aliasAvailable === true && <span className="text-[11px] text-emerald-600 mt-0.5">{i18nT("auto.components.ShareArtifactDialog.available")}</span>}
+                    {!idConflict && aliasAvailable === false && <span className="text-[11px] text-red-500 mt-0.5 flex items-center gap-1"><AlertCircle size={11} /> {aliasMsg || i18nT("auto.components.ShareArtifactDialog.already_in_use")}</span>}
                   </div>
 
                   {mode === "port" && (
                     <div>
-                      <label className="text-[11px] text-gray-500 uppercase tracking-wider">Port (1024-65535)</label>
+                      <label className="text-[11px] text-gray-500 uppercase tracking-wider">{i18nT("auto.components.ShareArtifactDialog.port_1024_65535")}</label>
                       <input type="number" min={1024} max={65535} value={port}
                         onChange={(e) => setPort(parseInt(e.target.value, 10) || 3000)}
                         className="w-full mt-1 px-2 py-1.5 text-sm border border-gray-200 rounded outline-none focus:border-gray-300" />
@@ -313,27 +302,25 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
               {isEphTab && (
                 <>
                   <div>
-                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">Container port</label>
+                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">{i18nT("auto.components.ShareArtifactDialog.container_port")}</label>
                     <input type="number" min={1} max={65535} value={port}
                       onChange={(e) => setPort(parseInt(e.target.value, 10) || 3000)}
                       className="w-full mt-1 px-2 py-1.5 text-sm border border-gray-200 rounded outline-none focus:border-gray-300" />
-                    <p className="text-[10px] text-gray-400 mt-0.5">The port your app listens on inside the sandbox</p>
+                    <p className="text-[10px] text-gray-400 mt-0.5">{i18nT("auto.components.ShareArtifactDialog.the_port_your_app_listens_on_inside_the_sa")}</p>
                   </div>
 
                   <div>
-                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">Protocol</label>
+                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">{i18nT("auto.components.ShareArtifactDialog.protocol")}</label>
                     <div className="flex gap-1.5 mt-1">
                       <button onClick={() => setProtocol("tcp")}
-                        className={`flex-1 px-2 py-1.5 text-xs rounded border ${protocol === "tcp" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>TCP</button>
+                        className={`flex-1 px-2 py-1.5 text-xs rounded border ${protocol === "tcp" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>{i18nT("auto.components.ShareArtifactDialog.tcp")}</button>
                       <button onClick={() => setProtocol("udp")}
-                        className={`flex-1 px-2 py-1.5 text-xs rounded border ${protocol === "udp" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>UDP</button>
+                        className={`flex-1 px-2 py-1.5 text-xs rounded border ${protocol === "udp" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>{i18nT("auto.components.ShareArtifactDialog.udp")}</button>
                     </div>
                   </div>
 
                   <div>
-                    <label className="text-[11px] text-gray-500 uppercase tracking-wider flex items-center gap-1.5">
-                      Current host port
-                      <RefreshCw size={10} className="text-gray-300" />
+                    <label className="text-[11px] text-gray-500 uppercase tracking-wider flex items-center gap-1.5">{i18nT("auto.components.ShareArtifactDialog.current_host_port")}<RefreshCw size={10} className="text-gray-300" />
                     </label>
                     <div className="mt-1 px-2 py-1.5 text-sm bg-gray-50 rounded text-gray-700">
                       {ephLivePort != null ? (
@@ -341,14 +328,13 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
                       ) : (
                         <span className="text-gray-400 text-xs">
                           {loop.shareEnabled && loop.shareMode === "ephemeral"
-                            ? "(container starting / not running)"
-                            : "(save to start — port assigned by kernel on restart)"}
+                            ? i18nT("auto.components.ShareArtifactDialog.container_starting_not_running")
+                            : i18nT("auto.components.ShareArtifactDialog.save_to_start_port_assigned_by_kernel_o")}
                         </span>
                       )}
                     </div>
                     <p className="text-[10px] text-amber-600 mt-1 flex items-center gap-1">
-                      <AlertCircle size={10} /> Changes on every loop restart. Saving also restarts the container.
-                    </p>
+                      <AlertCircle size={10} />{i18nT("auto.components.ShareArtifactDialog.changes_on_every_loop_restart_saving_also")}</p>
                   </div>
                 </>
               )}
@@ -357,7 +343,7 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
               {(directOnly || (showTabs && tab === "direct" && !isEphTab)) && (
                 <>
                   <div>
-                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">External port</label>
+                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">{i18nT("auto.components.ShareArtifactDialog.external_port")}</label>
                     <div className="flex gap-1.5 mt-1">
                       <input type="number" min={1024} max={65535} value={externalPort}
                         onChange={(e) => setExternalPort(parseInt(e.target.value, 10) || 10000)}
@@ -368,39 +354,39 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
                           if (r.port) setExternalPort(r.port)
                         }}
                         className="px-2 py-1.5 rounded border border-gray-200 hover:bg-gray-100 text-gray-500"
-                        title="Pick a random available port"
+                        title={i18nT("auto.components.ShareArtifactDialog.pick_a_random_available_port")}
                       >
                         <Shuffle size={14} />
                       </button>
                     </div>
-                    <p className="text-[10px] text-gray-400 mt-0.5">The public port clients connect to</p>
-                    {portChecking && <span className="text-[11px] text-gray-400 mt-0.5">Checking availability…</span>}
+                    <p className="text-[10px] text-gray-400 mt-0.5">{i18nT("auto.components.ShareArtifactDialog.the_public_port_clients_connect_to")}</p>
+                    {portChecking && <span className="text-[11px] text-gray-400 mt-0.5">{i18nT("auto.components.ShareArtifactDialog.checking_availability")}</span>}
                     {portError && <span className="text-[11px] text-red-500 mt-0.5 flex items-center gap-1"><AlertCircle size={11} /> {portError}</span>}
-                    {!portChecking && !portError && <span className="text-[11px] text-emerald-600 mt-0.5">Available</span>}
+                    {!portChecking && !portError && <span className="text-[11px] text-emerald-600 mt-0.5">{i18nT("auto.components.ShareArtifactDialog.available")}</span>}
                   </div>
 
                   {protocol !== "static" && (
                     <div>
-                      <label className="text-[11px] text-gray-500 uppercase tracking-wider">Container port</label>
+                      <label className="text-[11px] text-gray-500 uppercase tracking-wider">{i18nT("auto.components.ShareArtifactDialog.container_port")}</label>
                       <input type="number" min={1} max={65535} value={port}
                         onChange={(e) => setPort(parseInt(e.target.value, 10) || 3000)}
                         className="w-full mt-1 px-2 py-1.5 text-sm border border-gray-200 rounded outline-none focus:border-gray-300" />
-                      <p className="text-[10px] text-gray-400 mt-0.5">The port your app listens on inside the sandbox</p>
+                      <p className="text-[10px] text-gray-400 mt-0.5">{i18nT("auto.components.ShareArtifactDialog.the_port_your_app_listens_on_inside_the_sa")}</p>
                     </div>
                   )}
 
                   <div>
-                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">Protocol</label>
+                    <label className="text-[11px] text-gray-500 uppercase tracking-wider">{i18nT("auto.components.ShareArtifactDialog.protocol")}</label>
                     <div className="flex gap-1.5 mt-1">
                       <button onClick={() => setProtocol("tcp")}
-                        className={`flex-1 px-2 py-1.5 text-xs rounded border ${protocol === "tcp" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>TCP</button>
+                        className={`flex-1 px-2 py-1.5 text-xs rounded border ${protocol === "tcp" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>{i18nT("auto.components.ShareArtifactDialog.tcp")}</button>
                       {sc.serveDynamicUdpEnabled && (
                         <button onClick={() => setProtocol("udp")}
-                          className={`flex-1 px-2 py-1.5 text-xs rounded border ${protocol === "udp" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>UDP</button>
+                          className={`flex-1 px-2 py-1.5 text-xs rounded border ${protocol === "udp" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>{i18nT("auto.components.ShareArtifactDialog.udp")}</button>
                       )}
                       {sc.serveDynamicStaticEnabled && (
                         <button onClick={() => setProtocol("static")}
-                          className={`flex-1 px-2 py-1.5 text-xs rounded border ${protocol === "static" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>Static</button>
+                          className={`flex-1 px-2 py-1.5 text-xs rounded border ${protocol === "static" ? "bg-blue-50 border-blue-300 text-blue-700" : "border-gray-200 text-gray-600"}`}>{i18nT("auto.components.ShareArtifactDialog.static")}</button>
                       )}
                     </div>
                   </div>
@@ -409,17 +395,17 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
 
               {/* Access URL */}
               <div>
-                <label className="text-[11px] text-gray-500 uppercase tracking-wider">Access URL</label>
+                <label className="text-[11px] text-gray-500 uppercase tracking-wider">{i18nT("auto.components.ShareArtifactDialog.access_url")}</label>
                 <div className="flex gap-2 mt-1">
                   <code className="w-0 flex-1 px-2 py-1.5 text-xs bg-gray-50 rounded text-gray-700 overflow-x-auto whitespace-nowrap [scrollbar-width:none] [&::-webkit-scrollbar]:hidden" title={shareUrl}>{shareUrl}</code>
-                  <button onClick={() => copyUrl(shareUrl)} className="shrink-0 px-2 py-1.5 rounded hover:bg-gray-100 text-gray-500" title="Copy URL">
+                  <button onClick={() => copyUrl(shareUrl)} className="shrink-0 px-2 py-1.5 rounded hover:bg-gray-100 text-gray-500" title={i18nT("auto.components.ShareArtifactDialog.copy_url")}>
                     {copied ? <Check size={14} className="text-emerald-600" /> : <Copy size={14} />}
                   </button>
                 </div>
                 <p className="text-[10px] text-gray-400 mt-1">
                   {isDirectTab
-                    ? "Direct TCP/UDP access — no domain needed"
-                    : "Domain suffix configured in Settings → Workspace → Workspace Serve"}
+                    ? i18nT("auto.components.ShareArtifactDialog.direct_tcp_udp_access_no_domain_needed")
+                    : i18nT("auto.components.ShareArtifactDialog.domain_suffix_configured_in_settings_wor")}
                 </p>
               </div>
             </>
@@ -429,10 +415,10 @@ export function ShareArtifactDialog({ loop, open, onClose, onSaved }: { loop: Lo
           <div className="flex items-center justify-end gap-2 pt-2">
             {error && <span className="text-xs text-red-500">{error}</span>}
             {savedMsg && <span className="text-xs text-emerald-600 flex items-center gap-1"><Check size={12} /> {savedMsg}</span>}
-            <button onClick={onClose} className="px-3 py-1.5 text-xs rounded bg-gray-100 text-gray-700 hover:bg-gray-200">Cancel</button>
+            <button onClick={onClose} className="px-3 py-1.5 text-xs rounded bg-gray-100 text-gray-700 hover:bg-gray-200">{i18nT("auto.components.ShareArtifactDialog.cancel")}</button>
             <button onClick={handleSave} disabled={!canSave}
               className="px-3 py-1.5 text-xs rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40">
-              {saving ? "Saving..." : "Save"}
+              {saving ? "Saving..." : i18nT("auto.components.ShareArtifactDialog.save")}
             </button>
           </div>
         </div>
