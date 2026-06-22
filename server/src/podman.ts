@@ -445,8 +445,9 @@ export async function buildLoopEnv(opts: {
     if (pv.haiku_model) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = pv.haiku_model
     if (pv.agent_model) env.CLAUDE_CODE_SUBAGENT_MODEL = pv.agent_model
 
-    // Default all four CC model-tier env vars to the user-selected
-    // provider+model. Most gateway providers serve only the picked model, so
+    // Default every CC model-tier env var (the four ANTHROPIC_DEFAULT_* tiers
+    // plus the subagent tier) to the user-selected provider+model. Most gateway
+    // providers serve only the picked model, so
     // CC's built-in default tier names would 400/403 ("model not found" /
     // "access denied"). Pinning every tier to the selected model keeps every
     // CC request — including background/subagent ones — on a model the
@@ -454,16 +455,23 @@ export async function buildLoopEnv(opts: {
     //
     // Resolution mirrors session.ts: explicit loop modelId override → personal
     // default's modelId (when it points at this provider) → provider's first
-    // model. Precedence (highest→lowest):
-    //   1. user vault env (already spread into `env` above)
-    //   2. explicit per-tier provider config (opus_model / sonnet_model / haiku_model)
-    //   3. selected model (filled here only when tier is still unset)
+    // model. The candidate is validated against the provider's model list so a
+    // stale or cross-provider override doesn't pin every tier to a model this
+    // provider can't serve (which would 400 every request); on mismatch we fall
+    // back to the provider's first model.
+    //
+    // Per-tier precedence (highest→lowest):
+    //   1. explicit per-tier provider config (opus_model / sonnet_model /
+    //      haiku_model / agent_model — set above; overwrites vault env when present)
+    //   2. user vault env (ANTHROPIC_DEFAULT_*_MODEL / CLAUDE_CODE_SUBAGENT_MODEL
+    //      spread into `env` above)
+    //   3. selected model (filled here only when the tier is still unset)
     const personalDefault = parseDefault(pCfg.default)
-    let selectedModel = opts.modelIdOverride
-    if (!selectedModel && personalDefault.modelId && personalDefault.providerName === resolved.name) {
-      selectedModel = personalDefault.modelId
+    let candidate = opts.modelIdOverride
+    if (!candidate && personalDefault.modelId && personalDefault.providerName === resolved.name) {
+      candidate = personalDefault.modelId
     }
-    selectedModel = selectedModel ?? pv.models[0]?.id
+    const selectedModel = (candidate ? pv.models.find(m => m.id === candidate)?.id : undefined) ?? pv.models[0]?.id
 
     const tag = opts.loopId.slice(0, 8)
     console.log(
@@ -478,6 +486,7 @@ export async function buildLoopEnv(opts: {
       "ANTHROPIC_DEFAULT_OPUS_MODEL",
       "ANTHROPIC_DEFAULT_HAIKU_MODEL",
       "ANTHROPIC_DEFAULT_FABLE_MODEL",
+      "CLAUDE_CODE_SUBAGENT_MODEL",
     ] as const
     const userConfigured = USER_MODEL_VARS.filter(k => pCfg.vaultEnvs[k] !== undefined)
     if (userConfigured.length > 0) {
