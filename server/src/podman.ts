@@ -35,7 +35,7 @@
  */
 import { execFile, spawn } from "node:child_process"
 import { createHash } from "node:crypto"
-import { existsSync, readdirSync, statSync } from "node:fs"
+import { existsSync, readdirSync, statSync, readFileSync, rmSync } from "node:fs"
 import { chmod, mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises"
 import { homedir, tmpdir } from "node:os"
 import { join, dirname } from "node:path"
@@ -1267,6 +1267,179 @@ export async function ensureSandboxSshPerms(user: string, vault: string): Promis
   } catch {}
 }
 
+// ── CNI orphan-lease GC (rootless podman 4 / host-local IPAM) ───────────────
+//
+// isStaleNetworkLeaseError + startContainerResilient (below) recover a SINGLE
+// container whose own lease is wedged. But `podman container cleanup` /
+// recreate only release THIS container's allocation — when the /24 is exhausted
+// by OTHER dead containers' orphan leases (observed on pre: 110 stale leases),
+// no start can get a free IP. These helpers reclaim those orphans: a periodic
+// sweep (startCniLeaseGc) plus an on-demand prune wired into the start retry.
+// On netavark there are no per-IP lease files, so the lease dir doesn't exist
+// and every path here is a safe no-op.
+
+const IPV4_RE = /^\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3}$/
+
+let _cniLeaseDir: string | null = null
+/** Best-effort locate the host-local IPAM lease dir for LOOPAT_NETWORK.
+ *  Override with LOOPAT_CNI_LEASE_DIR. Returns null when not found (netavark,
+ *  or the rootless netns isn't mounted yet) so all GC paths become safe no-ops.
+ *  Caches only a positive hit — a null is re-resolved each call because the
+ *  rootless-netns dir appears lazily once the first container brings the netns
+ *  up. */
+export function cniLeaseDir(): string | null {
+  if (_cniLeaseDir && existsSync(_cniLeaseDir)) return _cniLeaseDir
+  const runtimeDir = process.env.XDG_RUNTIME_DIR
+    || (typeof process.getuid === "function" ? `/run/user/${process.getuid()}` : "")
+  const candidates: string[] = []
+  if (process.env.LOOPAT_CNI_LEASE_DIR) candidates.push(process.env.LOOPAT_CNI_LEASE_DIR)
+  for (const confDir of [join(homedir(), ".config", "cni", "net.d"), "/etc/cni/net.d"]) {
+    try {
+      const conf = join(confDir, `${LOOPAT_NETWORK}.conflist`)
+      if (!existsSync(conf)) continue
+      const j = JSON.parse(readFileSync(conf, "utf8"))
+      for (const p of j.plugins ?? []) {
+        const dd = p?.ipam?.dataDir
+        if (typeof dd === "string" && dd) candidates.push(join(dd, LOOPAT_NETWORK))
+      }
+    } catch {}
+  }
+  // Rootless podman mounts host-local's /var/lib/cni inside the rootless netns —
+  // this is where leases actually live (verified on podman 4.9):
+  //   /run/user/<uid>/libpod/tmp/rootless-netns/var/lib/cni/networks/<net>/
+  if (runtimeDir) {
+    candidates.push(join(runtimeDir, "libpod", "tmp", "rootless-netns", "var", "lib", "cni", "networks", LOOPAT_NETWORK))
+  }
+  candidates.push(join(homedir(), ".local", "share", "cni", "networks", LOOPAT_NETWORK))
+  candidates.push(join("/var", "lib", "cni", "networks", LOOPAT_NETWORK))
+  _cniLeaseDir = candidates.find((d) => existsSync(d)) ?? null
+  return _cniLeaseDir
+}
+
+/** Container IDs podman currently knows about (any state), or null if the query
+ *  failed — callers MUST treat null as "unknown" and skip pruning, so we never
+ *  delete a lease when we can't confirm what's live. */
+async function livePodmanContainerIds(): Promise<Set<string> | null> {
+  try {
+    const r = await runPodman(["ps", "-aq", "--no-trunc"], { allowFail: true })
+    if (r.code !== 0) return null
+    return new Set(r.stdout.split("\n").map((s) => s.trim()).filter(Boolean))
+  } catch { return null }
+}
+
+/** Remove lease files whose owning container is no longer known to podman.
+ *  Safe: only touches files named like an IPv4 (never `lock` /
+ *  `last_reserved_ip.0`) and bails out entirely if the live-set is unknown.
+ *  Returns the freed IPs. */
+export async function pruneOrphanCniLeases(
+  opts: { dir?: string | null; liveIds?: Set<string> | null } = {},
+): Promise<string[]> {
+  const dir = opts.dir !== undefined ? opts.dir : cniLeaseDir()
+  if (!dir || !existsSync(dir)) return []
+  const live = opts.liveIds !== undefined ? opts.liveIds : await livePodmanContainerIds()
+  if (live === null) return [] // unknown live-set → never prune
+  let names: string[]
+  try { names = readdirSync(dir).filter((n) => IPV4_RE.test(n)) } catch { return [] }
+  const removed: string[] = []
+  for (const ip of names) {
+    let owner = ""
+    try { owner = readFileSync(join(dir, ip), "utf8").split(/\s|\n/)[0]?.trim() ?? "" } catch {}
+    if (owner && live.has(owner)) continue
+    try { rmSync(join(dir, ip), { force: true }); removed.push(ip) } catch {}
+  }
+  return removed
+}
+
+let _cniGcTimer: ReturnType<typeof setInterval> | null = null
+const CNI_GC_INTERVAL_MS = Number(process.env.LOOPAT_CNI_GC_INTERVAL_MS) || 5 * 60_000
+/** Start the periodic orphan-lease sweep. Idempotent. Each tick resolves the
+ *  lease dir lazily (the rootless-netns dir appears only once a container
+ *  brings the netns up) and no-ops when there's nothing to GC, so it's safe to
+ *  start unconditionally. Runs once immediately to clear pre-existing buildup. */
+export function startCniLeaseGc(): void {
+  if (_cniGcTimer) return
+  const tick = async () => {
+    try {
+      const removed = await pruneOrphanCniLeases()
+      if (removed.length) console.log(`[podman] CNI GC: reclaimed ${removed.length} orphan IP lease(s)`)
+    } catch (e: any) { console.warn(`[podman] CNI GC failed: ${e?.message ?? e}`) }
+  }
+  _cniGcTimer = setInterval(tick, CNI_GC_INTERVAL_MS)
+  if (typeof (_cniGcTimer as any).unref === "function") (_cniGcTimer as any).unref()
+  void tick()
+}
+
+/**
+ * Detect the CNI host-local IPAM "stale lease" failure on `podman start`.
+ *
+ * host-local records every allocated IP as an on-disk lease file and only
+ * releases it on the CNI DEL that runs during `podman stop`. If the previous
+ * shutdown was unclean (server SIGKILL/OOM, podman or host reboot), DEL never
+ * ran and the lease for this exact container ID survives. The next start then
+ * fails with "<ip> has been allocated to <id>, duplicate allocation is not
+ * allowed". netavark surfaces equivalent "failed to allocate" wording.
+ */
+function isStaleNetworkLeaseError(stderr: string): boolean {
+  return /duplicate allocation is not allowed|has been allocated to|failed to allocate for range/i.test(stderr)
+}
+
+/**
+ * Start an already-created container, self-healing against stale CNI/netavark
+ * IP leases left by an unclean prior shutdown (see isStaleNetworkLeaseError).
+ *
+ * Escalation: plain start → `podman container cleanup` (re-runs the teardown
+ * that releases the lease) + retry → as a last resort tear the container down
+ * and recreate it from createArgs to get a fresh IP. The container itself is
+ * disposable (all loop state lives in bind mounts), so recreation is cheap and
+ * safe. Throws if the failure is anything other than a recoverable lease clash.
+ */
+async function startContainerResilient(
+  loopId: string,
+  tag: string,
+  createArgs: string[],
+): Promise<void> {
+  const name = containerName(loopId)
+  let r = await runPodman(["start", name], { allowFail: true })
+  if (r.code === 0) return
+  if (!isStaleNetworkLeaseError(r.stderr)) {
+    throw new Error(`podman start ${name} failed (exit ${r.code}): ${r.stderr.trim()}`)
+  }
+
+  // Stale lease: ask podman to release the wedged network allocation, retry.
+  console.warn(`[podman:${tag}] stale CNI/netavark IP lease on start — running container cleanup + retry`)
+  await runPodman(["container", "cleanup", name], { allowFail: true })
+  r = await runPodman(["start", name], { allowFail: true })
+  if (r.code === 0) return
+  if (!isStaleNetworkLeaseError(r.stderr)) {
+    throw new Error(`podman start ${name} failed after cleanup (exit ${r.code}): ${r.stderr.trim()}`)
+  }
+
+  // cleanup didn't clear it. The range may be exhausted by OTHER dead
+  // containers' orphan leases — `podman container cleanup` only releases THIS
+  // container's allocation, so neither the retry above nor a recreate below can
+  // obtain a free IP while the range is full. Reclaim orphan leases (owner no
+  // longer a live container), reload, and retry before falling back to recreate.
+  const freed = await pruneOrphanCniLeases()
+  if (freed.length) {
+    console.warn(`[podman:${tag}] reclaimed ${freed.length} orphan CNI IP lease(s) — retrying start`)
+    await runPodman(["network", "reload", "--all"], { allowFail: true })
+    r = await runPodman(["start", name], { allowFail: true })
+    if (r.code === 0) return
+    if (!isStaleNetworkLeaseError(r.stderr)) {
+      throw new Error(`podman start ${name} failed after lease GC (exit ${r.code}): ${r.stderr.trim()}`)
+    }
+  }
+
+  // Last resort: tear the container down and recreate it for a fresh IP.
+  console.warn(`[podman:${tag}] recreating container to obtain a fresh IP`)
+  await runPodman(["rm", "--force", name], { allowFail: true })
+  await runPodman(["create", ...createArgs])
+  r = await runPodman(["start", name], { allowFail: true })
+  if (r.code !== 0) {
+    throw new Error(`podman start ${name} failed after recreate (exit ${r.code}): ${r.stderr.trim()}`)
+  }
+}
+
 /**
  * Idempotent: bring the container to "running with current config".
  *   - missing       → podman create + start
@@ -1274,6 +1447,9 @@ export async function ensureSandboxSshPerms(user: string, vault: string): Promis
  *   - stopped, hash drift   → rm + create + start
  *   - running, hash matches → no-op
  *   - running, hash drift   → stop + rm + create + start
+ *
+ * All start steps go through startContainerResilient, which self-heals stale
+ * CNI/netavark IP leases left behind by an unclean prior shutdown.
  */
 export async function ensureContainer(opts: ContainerOptions, progress?: { onProgress?: (msg: string) => void }): Promise<void> {
   return withSpan("ensureContainer", async (span) => {
@@ -1328,9 +1504,9 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
       if (cur.running) await runPodman(["stop", "--time", "5", containerName(opts.loopId)])
       await runPodman(["rm", "--force", containerName(opts.loopId)])
     } else {
-      // Hash matches; just (re)start.
+      // Hash matches; just (re)start (self-healing against stale IP leases).
       console.log(`[podman:${tag}] restarting stopped container`)
-      await runPodman(["start", containerName(opts.loopId)])
+      await startContainerResilient(opts.loopId, tag, createArgs)
       return
     }
   }
@@ -1338,7 +1514,7 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   progress?.onProgress?.("Creating sandbox container…")
   await runPodman(["create", ...createArgs])
   progress?.onProgress?.("Starting sandbox container…")
-  await runPodman(["start", containerName(opts.loopId)])
+  await startContainerResilient(opts.loopId, tag, createArgs)
   }) // end withSpan("ensureContainer")
 }
 

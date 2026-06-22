@@ -7,7 +7,7 @@ import { existsSync } from "node:fs"
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { promisify } from "node:util"
 import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll, refreshWorkspaceKnowledge } from "./loops"
-import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage, buildPodmanExecArgs, ensureContainer, containerName, V_LOOP_WORKDIR } from "./podman"
+import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage, buildPodmanExecArgs, ensureContainer, containerName, startCniLeaseGc, V_LOOP_WORKDIR } from "./podman"
 import { listLoopAgents } from "./compose"
 import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, mcpRequiredEnvs, parseTemplateVars, type OAuthSupport } from "./mcp-oauth"
 import { DEFAULT_VAULT, loadVaultEnvs } from "./vaults"
@@ -1220,6 +1220,20 @@ app.get("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
 
 app.put("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
   const body = await c.req.json().catch(() => ({}))
+  // Defense-in-depth against a browser password-manager autofilling the login
+  // password into an API-key field (the AdminDialog input is type=password):
+  // such a value is short and overwrites a real provider key, 403-ing every
+  // loop. A newly-supplied apiKey shorter than 20 chars is almost certainly a
+  // password, not a key — reject it. (Empty/omitted apiKey is fine: the save
+  // preserves the existing one.)
+  if (body.providers && typeof body.providers === "object") {
+    for (const [name, p] of Object.entries(body.providers as Record<string, any>)) {
+      const k = typeof p?.apiKey === "string" ? p.apiKey.trim() : ""
+      if (k && k.length < 20) {
+        return c.json({ error: `provider "${name}": apiKey looks too short (${k.length} chars) — likely a browser-autofilled password, refusing to overwrite the stored key. Re-enter the real key.` }, 400)
+      }
+    }
+  }
   try {
     await saveWorkspaceConfig({
       providers: body.providers,
@@ -1705,17 +1719,7 @@ app.put("/api/a2a", requireAuth, async (c) => {
       description: typeof body.card.description === "string" ? body.card.description.slice(0, 2000) : undefined,
     }
     if (Array.isArray(body.card.skills)) {
-      patch.card.skills = body.card.skills
-        .filter((sk: any) => sk && typeof sk === "object" && typeof sk.id === "string" && sk.id.trim() && typeof sk.name === "string")
-        .slice(0, 20)
-        .map((sk: any) => ({
-          id: sk.id.trim().slice(0, 64),
-          name: String(sk.name).slice(0, 120),
-          description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
-          tags: Array.isArray(sk.tags) ? sk.tags.filter((t: unknown): t is string => typeof t === "string").slice(0, 16).map((t: string) => t.slice(0, 40)) : [],
-          examples: Array.isArray(sk.examples) ? sk.examples.filter((e: unknown): e is string => typeof e === "string").slice(0, 8).map((e: string) => e.slice(0, 500)) : [],
-          streaming: sk.streaming !== false,
-        }))
+      patch.card.skills = sanitizeCardSkills(body.card.skills)
     }
   }
   if (Array.isArray(body.profiles)) patch.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string")
@@ -1737,26 +1741,52 @@ app.post("/api/a2a/key", requireAuth, async (c) => {
 // ── A2A multi-token management: each token can carry its own profiles/vault ──
 // (per-token override of the user-level A2A defaults). Validate profiles/vault
 // against what the user actually has so a typo can't silently misroute.
+// A2A media-type modes we allow on a skill's inputModes/outputModes overrides.
+const A2A_MODE_WHITELIST = new Set(["text/plain", "application/json", "text/event-stream"])
+function sanitizeModes(raw: any): string[] | undefined {
+  if (!Array.isArray(raw)) return undefined
+  const out = Array.from(new Set(
+    raw.filter((m: unknown): m is string => typeof m === "string" && A2A_MODE_WHITELIST.has(m)),
+  ))
+  return out.length ? out : undefined
+}
+// inputJsonSchema: accept a plain JSON object, bounded in size. We don't deeply
+// validate the schema (it's advertised verbatim on the card per A2A spec) — we
+// only guard the shape and a sane size ceiling.
+function sanitizeInputJsonSchema(raw: any): Record<string, unknown> | undefined {
+  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  try {
+    const json = JSON.stringify(raw)
+    if (json.length > 8000) return undefined
+    return JSON.parse(json) as Record<string, unknown>
+  } catch { return undefined }
+}
 function sanitizeCardSkills(raw: any): any[] {
   if (!Array.isArray(raw)) return []
   return raw
     .filter((sk: any) => sk && typeof sk === "object" && typeof sk.id === "string" && sk.id.trim() && typeof sk.name === "string")
     .slice(0, 20)
-    .map((sk: any) => ({
-      id: sk.id.trim().slice(0, 64),
-      name: String(sk.name).slice(0, 120),
-      description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
-      tags: Array.isArray(sk.tags) ? sk.tags.filter((t: unknown): t is string => typeof t === "string").slice(0, 16).map((t: string) => t.slice(0, 40)) : [],
-      examples: Array.isArray(sk.examples) ? sk.examples.filter((e: unknown): e is string => typeof e === "string").slice(0, 8).map((e: string) => e.slice(0, 500)) : [],
-      streaming: sk.streaming !== false,
-    }))
+    .map((sk: any) => {
+      const out: any = {
+        id: sk.id.trim().slice(0, 64),
+        name: String(sk.name).slice(0, 120),
+        description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
+        tags: Array.isArray(sk.tags) ? sk.tags.filter((t: unknown): t is string => typeof t === "string").slice(0, 16).map((t: string) => t.slice(0, 40)) : [],
+        examples: Array.isArray(sk.examples) ? sk.examples.filter((e: unknown): e is string => typeof e === "string").slice(0, 8).map((e: string) => e.slice(0, 500)) : [],
+        streaming: sk.streaming !== false,
+      }
+      const im = sanitizeModes(sk.inputModes); if (im) out.inputModes = im
+      const om = sanitizeModes(sk.outputModes); if (om) out.outputModes = om
+      const ijs = sanitizeInputJsonSchema(sk.inputJsonSchema); if (ijs) out.inputJsonSchema = ijs
+      return out
+    })
 }
 
 async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } }> {
   const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } } = {}
   if (Array.isArray(body.profiles)) {
     const { listProfiles } = await import("./profiles")
-    const known = new Set(await listProfiles(userId))
+    const known = new Set((await listProfiles(userId)).map((p) => p.name))
     out.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string" && known.has(p))
   }
   if (typeof body.vault === "string") {
@@ -1872,21 +1902,25 @@ app.get("/api/loop-stats", requireAuth, async (c) => {
 })
 
 app.get("/api/profiles", requireAuth, async (c) => {
-  // Profile = a subdir of `.loopat/profiles/` with a `.claude/` inside.
-  // No loopat-invented metadata file: `description` is pulled from the
-  // profile's CLAUDE.md frontmatter `description:` field (preferred) or
-  // its first heading (legacy fallback) — see extractProfileDescription.
+  // Profile = a subdir of `.loopat/profiles/` (workspace tier, shared via the
+  // user's knowledge repo) OR `personal/<u>/.loopat/profiles/` (personal tier,
+  // private). Each carries a `.claude/` subdir. When the same name exists in
+  // both tiers, the personal tier wins (see resolveProfileSource).
+  // `description` is pulled from the profile's CLAUDE.md frontmatter
+  // `description:` field (preferred) or its first heading (legacy fallback).
   const userId = c.get("userId") as string
   const { listProfiles } = await import("./profiles")
   const { extractProfileDescription } = await import("./tiers")
-  const { personalKnowledgeProfileClaudeMdPath } = await import("./paths")
+  const { personalKnowledgeProfileClaudeMdPath, personalProfileClaudeMdPath } = await import("./paths")
   const { existsSync } = await import("node:fs")
   const { readFile } = await import("node:fs/promises")
-  const names = await listProfiles(userId)
-  const profiles = await Promise.all(names.map(async (name) => {
-    const mdPath = personalKnowledgeProfileClaudeMdPath(userId, name)
+  const entries = await listProfiles(userId)
+  const profiles = await Promise.all(entries.map(async ({ name, tier }) => {
+    const mdPath = tier === "personal"
+      ? personalProfileClaudeMdPath(userId, name)
+      : personalKnowledgeProfileClaudeMdPath(userId, name)
     const md = existsSync(mdPath) ? await readFile(mdPath, "utf8").catch(() => null) : null
-    return { name, description: extractProfileDescription(md) ?? undefined }
+    return { name, tier, description: extractProfileDescription(md) ?? undefined }
   }))
   return c.json({ profiles })
 })
@@ -2277,6 +2311,25 @@ app.post("/api/loops/:id/strip-thinking", requireAuth, async (c) => {
   if (!isDriver(meta, userId)) return c.json({ error: `only driver (${effectiveDriver(meta)}) can write` }, 403)
   const session = getSession(id)
   const r = await session.stripThinkingBlocks()
+  return c.json(r)
+})
+
+// Remove image content blocks (top-level + nested in tool_result) from the
+// loop's history. Non-Claude gateways (OpenAI-compat) reject a tool_result
+// image with "Unexpected item type in content"; this un-bricks a loop that
+// Read an image while on a text-only model. (ensureStarted also strips these
+// automatically before spawning a non-Claude model; this is the manual escape
+// hatch.) Mirrors /strip-thinking.
+app.post("/api/loops/:id/strip-images", requireAuth, async (c) => {
+  const id = c.req.param("id") ?? ""
+  const userId = c.get("userId") as string
+  const meta = await getLoop(id)
+  if (!meta) return c.json({ error: "not found" }, 404)
+  if (meta.archived) return c.json({ error: "loop is archived (read-only)" }, 409)
+  if (meta.rfdRequestedAt) return c.json({ error: "loop is in RFD state — click Drive to take over" }, 409)
+  if (!isDriver(meta, userId)) return c.json({ error: `only driver (${effectiveDriver(meta)}) can write` }, 403)
+  const session = getSession(id)
+  const r = await session.stripImageBlocks()
   return c.json(r)
 })
 
@@ -2847,6 +2900,14 @@ app.post("/api/schedules", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}))
   if (typeof body.prompt !== "string" || !body.prompt.trim()) return c.json({ error: "prompt required" }, 400)
   if (!body.schedule || typeof body.schedule !== "object") return c.json({ error: "schedule required" }, 400)
+  // Mirror POST /loops privacy guard: mountAllLoops exposes every other loop's
+  // chats/workdir to the spawned loop — admin-only at create time.
+  if (body.newLoop && body.newLoop.mountAllLoops === true) {
+    const me = await findUser(userId)
+    if (!me || me.role !== "admin") {
+      return c.json({ error: "newLoop.mountAllLoops requires admin role" }, 403)
+    }
+  }
   try {
     const created = await createSchedule(userId, {
       label: typeof body.label === "string" ? body.label.slice(0, 120) : undefined,
@@ -2862,6 +2923,12 @@ app.post("/api/schedules", requireAuth, async (c) => {
 app.put("/api/schedules/:id", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
+  if (body.newLoop && body.newLoop.mountAllLoops === true) {
+    const me = await findUser(userId)
+    if (!me || me.role !== "admin") {
+      return c.json({ error: "newLoop.mountAllLoops requires admin role" }, 403)
+    }
+  }
   try {
     const updated = await updateSchedule(userId, c.req.param("id") ?? "", {
       label: typeof body.label === "string" ? body.label.slice(0, 120) : undefined,
@@ -4021,6 +4088,11 @@ if (podmanProbe.ok) {
   ensurePortProxyContainer().catch((e) => {
     console.warn(`[loopat] port-proxy container failed: ${e?.message ?? e}`)
   })
+  // Periodically reclaim orphaned CNI IP leases (rootless podman 4 / host-local
+  // IPAM on the frozen CentOS7 stack). No-op on netavark. Prevents the /24 from
+  // filling with leases of dead containers, which would otherwise make new
+  // `podman start` fail with "duplicate allocation" → ConnectionRefused.
+  startCniLeaseGc()
 }
 
 // On graceful shutdown, stop every loopat-managed container so the host
