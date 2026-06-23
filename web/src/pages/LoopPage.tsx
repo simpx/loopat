@@ -506,6 +506,8 @@ function LoopHeader({
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState(meta.title)
   const canEditTitle = ws.currentUser?.id === meta.createdBy
+  // Copy LoopId button — icon swaps to Check for ~1.5s on success.
+  const { copied: idCopied, copy: copyId } = useClipboard()
   const onDistill = async () => {
     if (distilling) return
     setDistilling(true)
@@ -611,6 +613,15 @@ function LoopHeader({
         >
           <FlaskConical size={11} />
           {distilling ? "Distilling…" : "Distill"}
+        </button>
+        <button
+          type="button"
+          onClick={() => copyId(meta.id)}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border bg-white text-gray-700 border-gray-300 hover:bg-gray-100"
+          title={`Copy this loop's id (${meta.id})`}
+        >
+          {idCopied ? <Check size={11} /> : <Copy size={11} />}
+          {idCopied ? "Copied" : "Copy LoopId"}
         </button>
         {showShareButton !== false && (
         <button
