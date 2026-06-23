@@ -57,6 +57,7 @@ export { pickProvider } from "./config"
 function resolveContextWindow(p: ProviderConfig, modelId?: string): number {
   const model = modelId ? p.models.find(m => m.id === modelId) : undefined
   if (model?.maxContextTokens && model.maxContextTokens > 0) return model.maxContextTokens
+  if (p.maxContextTokens && p.maxContextTokens > 0) return p.maxContextTokens
   return 200_000
 }
 
@@ -563,7 +564,9 @@ class LoopSession {
     }
     const activeModel = (modelId ? provider.models.find(m => m.id === modelId) : undefined)
       ?? provider.models[0]
-    const autoCompactWindow = activeModel?.maxContextTokens
+    const autoCompactWindow = activeModel?.maxContextTokens && activeModel.maxContextTokens > 0
+      ? activeModel.maxContextTokens
+      : (provider.maxContextTokens && provider.maxContextTokens > 0 ? provider.maxContextTokens : undefined)
     // Non-Claude models are reached via an OpenAI-compatible gateway whose
     // Anthropic→OpenAI conversion rejects images carried in a tool_result
     // (image_url is only valid on a role:user message → "Unexpected item type
