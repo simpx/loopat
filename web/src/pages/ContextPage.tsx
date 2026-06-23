@@ -2032,7 +2032,7 @@ function ReposPane() {
         <div className="max-w-2xl flex flex-col gap-5">
           {/* Knowledge URL input */}
           <div>
-            <h2 className="text-sm font-semibold text-gray-900">Knowledge</h2>
+            <h2 className="text-sm font-semibold text-gray-900">{i18nT("auto.pages.ContextPage.knowledge")}</h2>
             <p className="text-[12px] text-gray-500 leading-relaxed mt-1">
               {i18nT("auto.pages.ContextPage.knowledge_repo_url")}
             </p>

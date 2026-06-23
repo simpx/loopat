@@ -283,7 +283,7 @@ function importReplacement(source, content) {
 
 function insideI18n(node) {
   for (let cur = node.parent; cur; cur = cur.parent) {
-    if (ts.isCallExpression(cur) && calleeName(cur.expression) === "t") return true
+    if (ts.isCallExpression(cur) && /^(t|i18nT\d*)$/.test(calleeName(cur.expression))) return true
     if (ts.isJsxOpeningLikeElement(cur) && nameText(cur.tagName) === "Trans") return true
     if (ts.isImportDeclaration(cur) || ts.isExportDeclaration(cur)) return true
     if (ts.isSourceFile(cur)) return false
@@ -454,6 +454,7 @@ function scanFile(file, en, zh) {
 
 function scanFileFallback(file) {
   const content = readFileSync(file, "utf8")
+  if (/i18n\/locales/.test(file) || /\.(test|spec)\.[tj]sx?$/.test(file)) return []
   return content
     .split(/\r?\n/)
     .flatMap((line, index) => {
@@ -461,8 +462,9 @@ function scanFileFallback(file) {
       const trimmed = line.trim()
       if (/^(\/\/|\*|\/\*)/.test(trimmed)) return []
       if (/\/.*[\u4e00-\u9fff].*\//.test(trimmed)) return []
+      if (/\b(?:t|i18nT\d*)\s*\(/.test(trimmed)) return []
       const text = cleanText(line).slice(0, 80)
-      if (!text || /i18n\/locales/.test(file)) return []
+      if (!text) return []
       return [{
         file: relative(ROOT, file),
         line: index + 1,

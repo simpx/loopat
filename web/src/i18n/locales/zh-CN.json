@@ -344,7 +344,12 @@
           "used": "已使用",
           "running": "运行中",
           "unknown": "未知",
-          "retry": "重试"
+          "retry": "重试",
+          "retry_action_prefix": "点",
+          "retry_action_suffix": "重发本轮。",
+          "groupedparts": "GroupedParts",
+          "重试": "重试",
+          "重发本轮": "重发本轮。"
         },
         "ChatInterface": {
           "loading_history": "正在加载历史…",
@@ -653,7 +658,9 @@
           "origin_main_a1b2c3d_v1_2": "origin/main, a1b2c3d, v1.2…",
           "name": "名称",
           "no_repos_yet_add_on_context_repos_page": "暂无仓库，请在 Context → Repos 页面添加。",
-          "optional_workdir_leave_none_for_empty": "可选 workdir。留空 / 选择 (none) 表示空 workdir。"
+          "optional_workdir_leave_none_for_empty": "可选 workdir。留空 / 选择 (none) 表示空 workdir。",
+          "personal_profile_overrides_workspace_same": "personal profile (overrides workspace same-name)",
+          "workspace_profile": "workspace profile"
         },
         "PersonalRepoPanel": {
           "import_failed": "导入失败",
@@ -895,7 +902,12 @@
           "token_2": "Token 令牌",
           "no_tokens_yet": "暂无 token",
           "default_profile": "默认 profile",
-          "no_profiles_in_knowledge_repo": "knowledge 仓库中没有 profiles"
+          "no_profiles_in_knowledge_repo": "knowledge 仓库中没有 profiles",
+          "agent_card_此_token_对外身份_留空则用用户级_card": "Agent card（此 token 对外身份；留空则用用户级 card）",
+          "card_name_e_g_sre_诊断助手": "card name (e.g. SRE 诊断助手)",
+          "description_这个_agent_对外能干啥": "description（这个 agent 对外能干啥）",
+          "流式": "流式",
+          "card_url": "card URL:"
         },
         "AdminUsagePanel": {
           "today": "今天",
@@ -1124,6 +1136,68 @@
           "description_optional": "描述（可选）",
           "backend_optional_e_g_aqua_sharkdp_fd": "后端（可选，例如 aqua:sharkdp/fd）",
           "add_mise_tool_preset": "添加 mise 工具 preset"
+        },
+        "DingTalkBindingSection": {
+          "delete_failed": "Delete failed",
+          "deleted_no_token_mapping_found_for_this_c": "Deleted (no token mapping found for this connection — nothing to revoke)",
+          "deleted_but_the_auto_generated_api_token": "Deleted, but the auto-generated API Token failed to revoke — check the API Tokens list above.",
+          "deleted_its_api_token_was_revoked": "Deleted (its API Token was revoked)",
+          "test_failed": "Test failed",
+          "disabled": "Disabled",
+          "enabled": "Enabled",
+          "operation_failed": "Operation failed",
+          "dingtalk_robot_connections": "DingTalk Robot Connections",
+          "connect_a_dingtalk_robot_to_your_loopat_ac": "Connect a DingTalk robot to your Loopat account. The robot's conversations are forwarded to Loopat by the configured agent gateway. A Loopat API Token is auto-generated when you create a connection.",
+          "no_connections_yet": "No connections yet",
+          "new_connection": "New connection",
+          "name_e_g_frontend_bot": "Name (e.g. Frontend bot)",
+          "dingtalk_appkey_robotcode_auto_equals_it": "DingTalk AppKey (robotCode auto-equals it)",
+          "appsecret_leave_empty_to_keep": "AppSecret (leave empty to keep)",
+          "dingtalk_appsecret": "DingTalk AppSecret",
+          "description_optional_100_chars": "Description (optional, ≤100 chars)",
+          "profiles": "Profiles",
+          "no_profiles_in_your_knowledge_repo": "no profiles in your knowledge repo",
+          "vault": "Vault",
+          "save": "Save",
+          "create": "Create",
+          "cancel": "Cancel"
+        },
+        "SchedulesSection": {
+          "定时任务_scheduled_tasks": "定时任务 / Scheduled tasks",
+          "取消": "取消",
+          "新建": "+ 新建",
+          "按计划自动在_loop_里跑一个_prompt_可新建独立_loop_周期作业_或": "按计划自动在 loop 里跑一个 prompt——可新建独立 loop（周期作业）或续跑指定 loop。无人值守、bypassPermissions。",
+          "还没有定时任务": "还没有定时任务",
+          "名称_可选": "名称（可选）",
+          "到点要跑的_prompt_必填": "到点要跑的 prompt（必填）",
+          "每次新建_loop": "每次新建 loop",
+          "续跑_loop": "续跑 loop",
+          "编辑模式下不可改_如需更换请删除后重建": "(编辑模式下不可改;如需更换请删除后重建)",
+          "目标_loopid_留空_每次新建_loop": "目标 loopId（留空=每次新建 loop）",
+          "每隔": "每隔",
+          "每天": "每天",
+          "一次性": "一次性",
+          "每": "每",
+          "周": "周",
+          "分钟": "分钟",
+          "min_hour_dom_mon_dow": "min hour dom mon dow",
+          "保存失败": "保存失败",
+          "创建失败": "创建失败",
+          "保存": "保存",
+          "创建": "创建",
+          "续跑指定_loop": "· 续跑指定 loop",
+          "新建_loop": "· 新建 loop",
+          "run_now": "run now",
+          "收起": "收起",
+          "编辑": "编辑",
+          "停用": "停用",
+          "启用": "启用",
+          "删除": "删除",
+          "删除定时任务": "删除定时任务「{{label}}」?",
+          "下次": "下次",
+          "上次": "上次",
+          "失败": "失败",
+          "ok": "· ok"
         }
       },
       "ui": {
@@ -1455,6 +1529,35 @@
     },
     "useLoopRuntime": {
       "bash_completed_with_no_output": "bash 执行完成，无输出"
+    },
+    "lib": {
+      "errorHint": {
+        "rate_limit": {
+          "title": "模型提供方限流 / 配额超限",
+          "body": "该 provider / workspace 的 token 配额或调用频率到上限了。请提升配额,或降低调用频率(调稀定时任务、减少并发)后"
+        },
+        "access_denied": {
+          "title": "模型访问被拒 · 未开通或无权限",
+          "body": "当前 API key / 账号未开通这个模型。请到 provider 控制台开通该模型后"
+        },
+        "invalid_api_key": {
+          "title": "API key 无效或缺失",
+          "body": "请到 Settings → AI Providers 检查 / 更新 API key(workspace 的 key 需填明文),改好后"
+        },
+        "invalid_request": {
+          "title": "请求内容不被模型接受",
+          "body": "本轮历史可能含该模型不支持的内容(图片 / 思考块)或参数。换用支持的模型、或清理历史后"
+        },
+        "call_failed": {
+          "title": "模型调用失败",
+          "body": "可能是鉴权失败、限流 / 配额超限、或服务暂不可用(不一定是网络)。请检查 API key 与配额后"
+        },
+        "模型提供方限流_配额超限": "模型提供方限流 / 配额超限",
+        "模型访问被拒_未开通或无权限": "模型访问被拒 · 未开通或无权限",
+        "api_key_无效或缺失": "API key 无效或缺失",
+        "请求内容不被模型接受": "请求内容不被模型接受",
+        "模型调用失败": "模型调用失败"
+      }
     }
   },
   "permissionMode": {

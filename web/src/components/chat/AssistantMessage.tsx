@@ -14,7 +14,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { useLoopRuntimeExtra, type TurnStats } from "@/useLoopRuntime";
-import { classifyErrorHint } from "@/lib/errorHint";
+import { classifyErrorHint, type ErrorHintCode } from "@/lib/errorHint";
 import { cn } from "@/lib/utils";
 import ErrorBoundary from "./ErrorBoundary";
 import MessageCopyButton from "./MessageCopyButton";
@@ -416,7 +416,7 @@ export default function AssistantMessage() {
   // false error banner on successful messages (and re-painted it on every
   // reload). Only once we know the turn actually errored do we classify the
   // text to choose the most specific hint. See lib/errorHint.ts.
-  const errorHint = ((): { title: string; body: string } | null => {
+  const errorHint = ((): { code: ErrorHintCode } | null => {
     if (isRunning || !isLast || !textContent) return null
     if (!turnStatsByMessageId.get(messageId)?.isError) return null
     return classifyErrorHint(textContent)
@@ -457,7 +457,7 @@ export default function AssistantMessage() {
   // crash and retry once the part count / running state settles.
   const partsCount = Array.isArray(messageParts) ? messageParts.length : 0;
   const children = (
-    <ErrorBoundary name="GroupedParts" resetKey={partsCount + ":" + isRunning} silent>
+    <ErrorBoundary name={i18nT("auto.components.chat.AssistantMessage.groupedparts")} resetKey={partsCount + ":" + isRunning} silent>
     <MessagePrimitive.GroupedParts
       groupBy={(part) => {
         if (part.type === "reasoning")
@@ -620,18 +620,20 @@ export default function AssistantMessage() {
           data-copy-ignore=""
           className="mt-2 rounded-md border border-amber-300/70 bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-900"
         >
-          <div className="font-medium">{errorHint.title}</div>
+          <div className="font-medium">{i18nT(`auto.lib.errorHint.${errorHint.code}.title`)}</div>
           <div className="mt-0.5 text-amber-800">
-            {errorHint.body}点
+            {i18nT(`auto.lib.errorHint.${errorHint.code}.body`)}
+            {i18nT("auto.components.chat.AssistantMessage.retry_action_prefix")}
             <button
               type="button"
               onClick={retryLastUser}
               data-copy-ignore=""
               className="mx-1 inline-flex items-center gap-1 rounded bg-amber-600 px-1.5 py-0.5 align-middle text-white transition-colors hover:bg-amber-700"
             >
-              <RotateCcwIcon className="h-3 w-3" /> 重试
+              <RotateCcwIcon className="h-3 w-3" />
+              {i18nT("auto.components.chat.AssistantMessage.retry")}
             </button>
-            重发本轮。
+            {i18nT("auto.components.chat.AssistantMessage.retry_action_suffix")}
           </div>
         </div>
       )}

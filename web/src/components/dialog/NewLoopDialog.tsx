@@ -214,7 +214,7 @@ export function NewLoopDialog({
                             ? "bg-violet-100 text-violet-700"
                             : "bg-gray-100 text-gray-500"
                         }`}
-                        title={p.tier === "personal" ? "personal profile (overrides workspace same-name)" : "workspace profile"}
+                        title={p.tier === "personal" ? i18nT("auto.components.dialog.NewLoopDialog.personal_profile_overrides_workspace_same") : i18nT("auto.components.dialog.NewLoopDialog.workspace_profile")}
                       >
                         {p.tier}
                       </span>

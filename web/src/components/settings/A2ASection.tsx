@@ -419,14 +419,14 @@ function TokenRow({
 
           {/* Per-token agent card — this token exposes its own agent identity */}
           <div className="border-t border-gray-100 pt-1.5 space-y-1.5">
-            <div className="text-[10px] font-medium text-gray-500">Agent card（此 token 对外身份；留空则用用户级 card）</div>
-            <input value={cardName} onChange={(e) => setCardName(e.target.value)} placeholder="card name (e.g. SRE 诊断助手)"
+            <div className="text-[10px] font-medium text-gray-500">{i18nT("auto.components.settings.A2ASection.agent_card_此_token_对外身份_留空则用用户级_card")}</div>
+            <input value={cardName} onChange={(e) => setCardName(e.target.value)} placeholder={i18nT("auto.components.settings.A2ASection.card_name_e_g_sre_诊断助手")}
               className="w-full h-6 px-1.5 rounded border border-gray-200 text-[11px] focus:outline-none focus:border-gray-400" />
-            <textarea value={cardDesc} onChange={(e) => setCardDesc(e.target.value)} placeholder="description（这个 agent 对外能干啥）" rows={2}
+            <textarea value={cardDesc} onChange={(e) => setCardDesc(e.target.value)} placeholder={i18nT("auto.components.settings.A2ASection.description_这个_agent_对外能干啥")} rows={2}
               className="w-full px-1.5 py-1 rounded border border-gray-200 text-[11px] resize-none focus:outline-none focus:border-gray-400" />
             <div className="flex items-center justify-between">
               <span className="text-[10px] text-gray-400">skills</span>
-              <button onClick={addSkill} className="text-[10px] px-1.5 h-5 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">+ skill</button>
+              <button onClick={addSkill} className="text-[10px] px-1.5 h-5 rounded border border-gray-200 text-gray-600 hover:bg-gray-50">{i18nT("auto.components.settings.A2ASection.skill")}</button>
             </div>
             {cardSkills.map((sk, i) => (
               <div key={i} className="flex items-center gap-1">
@@ -434,11 +434,11 @@ function TokenRow({
                   className="w-24 h-5 px-1 rounded border border-gray-200 text-[10px] font-mono" />
                 <input value={sk.name} onChange={(e) => updSkill(i, { name: e.target.value })} placeholder="name"
                   className="flex-1 h-5 px-1 rounded border border-gray-200 text-[10px]" />
-                <label className="flex items-center gap-0.5 text-[10px] text-gray-500"><input type="checkbox" checked={sk.streaming !== false} onChange={(e) => updSkill(i, { streaming: e.target.checked })} />流式</label>
+                <label className="flex items-center gap-0.5 text-[10px] text-gray-500"><input type="checkbox" checked={sk.streaming !== false} onChange={(e) => updSkill(i, { streaming: e.target.checked })} />{i18nT("auto.components.settings.A2ASection.流式")}</label>
                 <button onClick={() => rmSkill(i)} className="text-[10px] text-red-500">×</button>
               </div>
             ))}
-            <div className="text-[10px] text-gray-400 break-all">card URL: <code className="bg-gray-50 px-1 rounded">{cardUrl}</code></div>
+            <div className="text-[10px] text-gray-400 break-all">{i18nT("auto.components.settings.A2ASection.card_url")}<code className="bg-gray-50 px-1 rounded">{cardUrl}</code></div>
           </div>
         </div>
       )}

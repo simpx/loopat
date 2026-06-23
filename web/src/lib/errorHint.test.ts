@@ -5,21 +5,21 @@ import { classifyErrorHint, resultIsError } from "./errorHint"
 //    most specific hint from the error text. ──
 
 test("classifyErrorHint: access-denied text → 模型访问被拒", () => {
-  expect(classifyErrorHint("Failed to authenticate. API Error: 403 access denied")?.title)
-    .toBe("模型访问被拒 · 未开通或无权限")
+  expect(classifyErrorHint("Failed to authenticate. API Error: 403 access denied")?.code)
+    .toBe("access_denied")
 })
 
 test("classifyErrorHint: throttling wins over other signatures", () => {
-  expect(classifyErrorHint("event: error 429 throttling: exceeded your current quota")?.title)
-    .toBe("模型提供方限流 / 配额超限")
+  expect(classifyErrorHint("event: error 429 throttling: exceeded your current quota")?.code)
+    .toBe("rate_limit")
 })
 
 test("classifyErrorHint: invalid api-key", () => {
-  expect(classifyErrorHint("API Error: 401 invalid api-key")?.title).toBe("API key 无效或缺失")
+  expect(classifyErrorHint("API Error: 401 invalid api-key")?.code).toBe("invalid_api_key")
 })
 
 test("classifyErrorHint: bare connection error falls back to neutral 模型调用失败", () => {
-  expect(classifyErrorHint("Unable to connect to API (ConnectionRefused)")?.title).toBe("模型调用失败")
+  expect(classifyErrorHint("Unable to connect to API (ConnectionRefused)")?.code).toBe("call_failed")
 })
 
 test("classifyErrorHint: empty / no-signature text → null", () => {
