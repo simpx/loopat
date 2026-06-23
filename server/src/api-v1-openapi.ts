@@ -14,7 +14,7 @@ export const v1OpenApiSpec = {
     version: "1.0.0",
     description: [
       "External API for creating and driving loops. The same surface powers ",
-      "the loopat web chat UI — bot frameworks and the web app speak the same ",
+      "the loopat web chat UI — API clients and the web app speak the same ",
       "protocol.",
       "",
       "**Auth**: pass `Authorization: Bearer la_<token>` for external programs, ",
@@ -306,6 +306,86 @@ export const v1OpenApiSpec = {
         },
       },
     },
+    "/loops/{id}/model": {
+      get: {
+        summary: "Get the loop's active model and available models",
+        description: "Returns the current per-loop provider/model selection and the provider/model options visible to the loop driver. API keys are never returned.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        responses: {
+          "200": {
+            description: "Current model state",
+            content: {
+              "application/json": {
+                schema: {
+                  type: "object",
+                  properties: {
+                    provider: { type: ["string", "null"] },
+                    model: { type: ["string", "null"] },
+                    source: { type: ["string", "null"], enum: ["personal", "workspace", null] },
+                    context_window: { type: ["integer", "null"] },
+                    providers: {
+                      type: "array",
+                      items: {
+                        type: "object",
+                        properties: {
+                          name: { type: "string" },
+                          source: { type: "string", enum: ["personal", "workspace"] },
+                          has_api_key: { type: "boolean" },
+                          active_model: { type: ["string", "null"] },
+                          context_window: { type: "integer" },
+                          models: {
+                            type: "array",
+                            items: {
+                              type: "object",
+                              properties: {
+                                id: { type: "string" },
+                                maxContextTokens: { type: "integer" },
+                                tier: { type: "string", enum: ["opus", "sonnet", "haiku"] },
+                              },
+                              required: ["id"],
+                            },
+                          },
+                        },
+                        required: ["name", "source", "models", "has_api_key"],
+                      },
+                    },
+                  },
+                  required: ["provider", "model", "source", "context_window", "providers"],
+                },
+              },
+            },
+          },
+          "403": { description: "Not loop owner", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Loop not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+      put: {
+        summary: "Set the loop's active model",
+        description: "Persists a per-loop provider/model override. The new selection applies on the next user message; an already-running turn is not interrupted.",
+        parameters: [{ name: "id", in: "path", required: true, schema: { type: "string" } }],
+        requestBody: {
+          required: true,
+          content: {
+            "application/json": {
+              schema: {
+                type: "object",
+                required: ["provider"],
+                properties: {
+                  provider: { type: "string" },
+                  model: { type: "string", description: "Optional. Defaults to the provider's first configured model." },
+                },
+              },
+            },
+          },
+        },
+        responses: {
+          "200": { description: "Updated model state" },
+          "400": { description: "Invalid provider/model or archived loop", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "403": { description: "Not loop owner", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+          "404": { description: "Loop/provider not found", content: { "application/json": { schema: { $ref: "#/components/schemas/Error" } } } },
+        },
+      },
+    },
     "/loops/{id}/messages": {
       get: {
         summary: "Read the loop's persisted SDK message history",
@@ -325,7 +405,7 @@ export const v1OpenApiSpec = {
                   properties: {
                     messages: {
                       type: "array",
-                      description: "SDK message objects in chronological order. Shape is the underlying Anthropic SDK message format — opaque to bot frameworks; treat as pass-through.",
+                      description: "SDK message objects in chronological order. Shape is the underlying Anthropic SDK message format — opaque to API clients; treat as pass-through.",
                       items: { type: "object" },
                     },
                     current_turn_id: { type: "string", nullable: true, description: "In-memory only — null after a server restart even if a turn is in progress." },

@@ -2469,8 +2469,11 @@ app.delete("/api/loops/:id/file", requireAuth, async (c) => {
   if (!isDriver(meta, userId)) return c.json({ error: `only driver (${effectiveDriver(meta)}) can write` }, 403)
   const path = c.req.query("path") ?? ""
   if (!path) return c.json({ error: "path required" }, 400)
-  const ok = await deleteWorkdirFile(id, path)
-  if (!ok) return c.json({ error: "delete failed" }, 500)
+  const r = await deleteWorkdirFile(id, path)
+  if (!r.ok) {
+    const status = r.error === "directory_not_empty" ? 409 : r.error === "not_found" ? 404 : 500
+    return c.json({ error: r.error ?? "delete failed" }, status)
+  }
   return c.json({ ok: true })
 })
 
@@ -2870,7 +2873,10 @@ app.delete("/api/workspace/file", requireAuth, async (c) => {
   const path = c.req.query("path") ?? ""
   if (!path) return c.json({ error: "path required" }, 400)
   const r = await vaultDelete(vault as VaultId, path, userId)
-  if (!r.ok) return c.json({ error: r.error }, 500)
+  if (!r.ok) {
+    const status = r.error === "directory_not_empty" ? 409 : r.error === "not_found" ? 404 : 500
+    return c.json({ error: r.error }, status)
+  }
   return c.json({ ok: true })
 })
 
@@ -3721,7 +3727,13 @@ app.get(
               const source = msg.source === "personal" || msg.source === "workspace" ? msg.source : undefined
               const selectedModel = typeof msg.model === "string" ? msg.model : undefined
               // Persist to loop meta so it survives reloads
-              patchLoopMeta(id, { config: { default_model: msg.provider, default_model_source: source, ...(selectedModel ? { default_model_id: selectedModel } : {}) } }).catch(() => {})
+              patchLoopMeta(id, {
+                config: {
+                  default_model: msg.provider,
+                  default_model_source: source,
+                  default_model_id: selectedModel,
+                },
+              }).catch(() => {})
               const newDefault = selectedModel ? `${msg.provider}/${selectedModel}` : msg.provider
               savePersonalConfig(userId, { default: newDefault }).catch(() => {})
               try {
