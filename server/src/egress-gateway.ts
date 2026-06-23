@@ -14,11 +14,27 @@
 import { appendFile } from "node:fs/promises"
 import { loopTracePath } from "./paths"
 
-export type LoopGateway = { port: number; stop: () => void }
+export type LoopGateway = {
+  port: number
+  stop: () => void
+  /**
+   * True iff THIS gateway's Bun.serve is still listening on its port. Probes
+   * `/__health` and checks the returned per-instance token. The token matters:
+   * a dead gateway's OS-ephemeral port can be recycled to a DIFFERENT loop's
+   * gateway, whose `/__health` would also answer 200 — a bare status check
+   * would falsely report "alive" and the stale port would misroute requests to
+   * the wrong upstream (the 400-无效api-key failure). Matching the token means
+   * "alive" ⟺ "still my server on this port".
+   */
+  isAlive: () => Promise<boolean>
+}
 
 /** Start a gateway for one loop, forwarding to `upstream` (provider baseUrl). */
 export function startLoopGateway(loopId: string, upstream: string, trace = false): LoopGateway {
   const base = upstream.replace(/\/+$/, "")
+  // Per-instance liveness token, returned by /__health. Lives exactly as long
+  // as this Bun.serve does — see LoopGateway.isAlive.
+  const healthToken = crypto.randomUUID()
   const server = Bun.serve({
     hostname: "0.0.0.0",
     port: 0, // ephemeral; container reaches it via host.containers.internal
@@ -26,6 +42,8 @@ export function startLoopGateway(loopId: string, upstream: string, trace = false
     async fetch(req) {
       const t0 = Date.now()
       const url = new URL(req.url)
+      // Liveness probe — answered locally, never forwarded upstream.
+      if (url.pathname === "/__health") return new Response(healthToken, { status: 200 })
       const target = base + url.pathname + url.search
       const key = req.headers.get("x-api-key") || req.headers.get("authorization") || ""
       const turn = req.headers.get("x-loopat-turn") || null
@@ -53,7 +71,27 @@ export function startLoopGateway(loopId: string, upstream: string, trace = false
       return new Response(res.body, { status: res.status, headers: out })
     },
   })
-  return { port: server.port as number, stop: () => server.stop(true) }
+  const port = server.port as number
+  return {
+    port,
+    stop: () => server.stop(true),
+    isAlive: async (): Promise<boolean> => {
+      // Short-timeout self-probe. Dead port → fetch rejects → false. Port
+      // recycled to another loop's gateway → token mismatch → false. Only a
+      // matching token (this server still listening) → true.
+      const ctrl = new AbortController()
+      const timer = setTimeout(() => ctrl.abort(), 300)
+      try {
+        const r = await fetch(`http://127.0.0.1:${port}/__health`, { signal: ctrl.signal })
+        if (!r.ok) return false
+        return (await r.text()) === healthToken
+      } catch {
+        return false
+      } finally {
+        clearTimeout(timer)
+      }
+    },
+  }
 }
 
 function trunc(s: string): string { return s.length > 8192 ? s.slice(0, 8192) + "…[+" + (s.length - 8192) + "]" : s }

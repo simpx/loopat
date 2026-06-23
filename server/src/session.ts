@@ -513,6 +513,20 @@ class LoopSession {
     // endpoint (e.g. a deepseek model forwarded to idealab → "模型不存在").
     const gatewayUpstream = extraEnv.ANTHROPIC_BASE_URL ?? provider.baseUrl
     const tag = loopId.slice(0, 8)
+    // A referenced gateway can be silently DEAD: `bun run --hot` reloads the
+    // egress-gateway module and kills its Bun.serve, but this LoopSession object
+    // survives, so `this.gateway` still points at a dead instance whose `.port`
+    // getter returns the now-unlistened (or OS-recycled) port. Reusing it sends
+    // the sandbox's ANTHROPIC_BASE_URL to a dead port (ConnectionRefused) or to
+    // a port another loop's gateway grabbed (wrong upstream → 400 无效api key).
+    // Probe liveness first and drop a dead gateway so the rebuild below recreates
+    // it. Covers --hot, crashes, OOM — any cause of gateway death.
+    if (this.gateway && !(await this.gateway.isAlive())) {
+      try { this.gateway.stop() } catch {}
+      this.gateway = null
+      this.gatewayUpstream = null
+      console.log(`[gw:${tag}] dead gateway detected (port unlistened/recycled) — rebuilding`)
+    }
     // Rebuild ONLY when the resolved upstream actually changes (or there is no
     // gateway yet). Rebuilding unconditionally on every ensureStarted churns the
     // OS-ephemeral port and stops the live gateway — which severs any in-flight
