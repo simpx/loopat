@@ -313,7 +313,13 @@ class LoopSession {
     const tag = this.id.slice(0, 8)
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
-      if (this.subscribers.size === 0) {
+      // Re-check at FIRE time, not just at schedule time: a turn may have begun
+      // (consuming) or a question opened (pendingQuestions) after we scheduled.
+      // Destroying then kills the live egress gateway under an active loop — its
+      // ephemeral port is freed and can be recycled by another loop's gateway,
+      // making this loop's in-flight requests misroute (ConnectionRefused /
+      // wrong-upstream 403/400). Only destroy when genuinely idle.
+      if (this.subscribers.size === 0 && !this.consuming && this.pendingQuestions.size === 0) {
         console.log(`[loop:${tag}] idle timeout — destroying session`)
         this.destroy()
       }
@@ -537,7 +543,11 @@ class LoopSession {
     // the upstream diff; a same-provider next turn reuses the live gateway.
     if (gatewayNeedsRebuild(this.gateway, this.gatewayUpstream, gatewayUpstream)) {
       if (this.gateway) { try { this.gateway.stop() } catch {} }
-      this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE)
+      // Pass the loop's resolved provider key so the gateway can reject requests
+      // bearing a different key (a tell-tale of OS-port recycling — another
+      // loop's claude hitting this port) instead of misrouting them upstream.
+      const expectedKey = extraEnv.ANTHROPIC_API_KEY ?? extraEnv.ANTHROPIC_AUTH_TOKEN
+      this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE, expectedKey)
       this.gatewayUpstream = gatewayUpstream
       console.log(`[gw:${tag}] gateway port=${this.gateway.port} upstream=${gatewayUpstream.slice(0, 40)}`)
     }

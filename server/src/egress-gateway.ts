@@ -30,7 +30,7 @@ export type LoopGateway = {
 }
 
 /** Start a gateway for one loop, forwarding to `upstream` (provider baseUrl). */
-export function startLoopGateway(loopId: string, upstream: string, trace = false): LoopGateway {
+export function startLoopGateway(loopId: string, upstream: string, trace = false, expectedKey?: string): LoopGateway {
   const base = upstream.replace(/\/+$/, "")
   // Per-instance liveness token, returned by /__health. Lives exactly as long
   // as this Bun.serve does — see LoopGateway.isAlive.
@@ -48,6 +48,21 @@ export function startLoopGateway(loopId: string, upstream: string, trace = false
       const key = req.headers.get("x-api-key") || req.headers.get("authorization") || ""
       const turn = req.headers.get("x-loopat-turn") || null
       const reqBody = req.method === "POST" ? await req.clone().text() : ""
+      // ── Identity guard: port-recycle race ──────────────────────────────
+      // A dead gateway's OS-ephemeral port can be recycled by a DIFFERENT loop's
+      // gateway pointing at a DIFFERENT upstream. The original loop's claude
+      // (ANTHROPIC_BASE_URL fixed at spawn) keeps hitting this port mid-turn;
+      // without this guard its request would be forwarded to the WRONG upstream
+      // and rejected with a confusing cross-key 403/400 (or 模型不存在). The
+      // presented key is the loop's own provider key. If it isn't the key THIS
+      // gateway was built for, the request belongs to another gateway — reject
+      // cleanly (421) instead of misrouting. Only fires when BOTH keys are
+      // present and differ, so keyless probes (count_tokens/HEAD) pass through.
+      const presentedKey = req.headers.get("x-api-key") || (req.headers.get("authorization") || "").replace(/^Bearer\s+/i, "")
+      if (expectedKey && presentedKey && presentedKey !== expectedKey) {
+        await record(loopId, { turn, hasKey: true, keyPrefix: presentedKey.slice(0, 4), method: req.method, target, status: 421, durMs: Date.now() - t0, error: "gateway identity mismatch — OS port recycled to another loop's gateway; request not for this gateway", reqBody: trunc(reqBody) })
+        return new Response(JSON.stringify({ error: "gateway identity mismatch: this port was recycled to a different loop's gateway; not forwarding (would misroute to the wrong upstream)" }), { status: 421 })
+      }
       // Drop hop headers — forwarding Host: host.containers.internal upstream
       // makes the provider 404. Let fetch set Host from the target.
       // Allowlist only the headers the provider needs — claude sends extras
