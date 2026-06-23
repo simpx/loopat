@@ -314,7 +314,11 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
   let contextId = parsed.contextId
 
   // ── 1) Fast path: in-memory hit ─────────────────────────────────────
-  if (contextId && ctxToLoop.has(contextId)) return { loopId: ctxToLoop.get(contextId)!, contextId }
+  if (contextId && ctxToLoop.has(contextId)) {
+    const loopId = ctxToLoop.get(contextId)!
+    console.log(`[a2a] context ${contextId} → loop ${loopId} (cached)`)
+    return { loopId, contextId }
+  }
 
   // ── 2) Fallback: treat contextId as a loopId ────────────────────────
   // Common path: `loopatctl replay` creates a loop via REST (not A2A),
@@ -382,6 +386,11 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
   const loop = await res.json()
   const loopId = loop.id as string
   ctxToLoop.set(contextId, loopId)
+  // Previously the ONLY return path that logged nothing: a brand-new A2A session
+  // created a loop but left no session→loop line, making it impossible to trace
+  // an A2A contextId (e.g. session_<id>) to its loop from logs. Log it so every
+  // inbound A2A request is traceable end-to-end.
+  console.log(`[a2a] new context ${contextId} → created loop ${loopId}`)
   return { loopId, contextId }
 }
 
