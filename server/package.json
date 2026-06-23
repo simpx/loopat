@@ -4,6 +4,7 @@
   "type": "module",
   "scripts": {
     "dev": "bun run --hot src/index.ts",
+    "prod": "bun run src/index.ts",
     "serve": "bun run --hot src/serve.ts",
     "test": "bun test"
   },
