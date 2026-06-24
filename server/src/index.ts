@@ -2096,11 +2096,29 @@ app.post("/api/loops", requireAuth, async (c) => {
 // Distill: spawn a child loop seeded with the source's conversation snapshot
 // and a distill-kind project-tier CLAUDE.md. Any authenticated user may call;
 // the source is read-only here.
+//
+// Auto-kickoff: clicking "distill" should start the distillation, not drop the
+// user into an idle loop waiting for a prompt. We fire one bypassPermissions
+// turn so the child reads the source snapshot and produces a review-ready
+// proposal per its CLAUDE.md. The user can still steer it afterwards (add a
+// lens / refocus) by typing as usual.
+const DISTILL_KICKOFF =
+  "直接开始蒸馏：通读 workdir/source/ 里的源对话，按本 loop 的 CLAUDE.md 提炼可复用的洞见" +
+  "（约定 / 坑 / 决策及其原因 / 引用 / 可复用机制）。对每条给出具体的目标文件与内容草案，" +
+  "并在 knowledge 的 loop/<id> 分支上提交 review-ready 的提案。不要等我确认，也不要只产出" +
+  "泛泛的对话摘要；确实不值得沉淀的部分，直接说明。"
 app.post("/api/loops/:id/distill", requireAuth, async (c) => {
   const sourceId = c.req.param("id") ?? ""
   const userId = c.get("userId") as string
   try {
     const child = await distillLoop(sourceId, userId)
+    // Fire-and-forget: a kickoff send failure must NOT fail the distill — the
+    // child loop already exists and the user can type into it manually.
+    getSession(child.id)
+      .sendUserText(DISTILL_KICKOFF, "bypassPermissions")
+      .catch((e: any) =>
+        console.warn(`[distill] kickoff failed for ${child.id.slice(0, 8)}: ${e?.message ?? e}`),
+      )
     return c.json(child)
   } catch (e: any) {
     const msg = e?.message ?? "distill failed"
