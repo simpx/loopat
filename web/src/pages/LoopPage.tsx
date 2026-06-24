@@ -777,7 +777,7 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
         }
       >
         {isPublic ? <Globe size={11} /> : <Lock size={11} />}
-        {isPublic ? "shared" : "share"}
+        {isPublic ? i18nT("auto.pages.LoopPage.shared") : i18nT("auto.pages.LoopPage.share")}
       </button>
     </div>
   )

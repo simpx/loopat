@@ -128,7 +128,9 @@
       "update": "Update",
       "no_loops_yet": "no loops yet",
       "new_loop_2": "+ New Loop",
-      "log_in_to_create_one": "log in to create one"
+      "log_in_to_create_one": "log in to create one",
+      "switch_to_english": "Switch to English",
+      "switch_to_chinese": "Switch to Chinese"
     },
     "Editor": {
       "unsaved_save": "unsaved · save",
@@ -1381,7 +1383,9 @@
         "view_only_driver_is": "view-only — driver is",
         "click_drive_to_take_over": ". Click \"Drive\" to take over.",
         "copied": "Copied",
-        "copy_loopid": "Copy LoopId"
+        "copy_loopid": "Copy LoopId",
+        "share": "share",
+        "shared": "shared"
       },
       "MePage": {
         "not_logged_in": "not logged in",

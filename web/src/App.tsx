@@ -6,10 +6,11 @@
  */
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
-import { MessageCircle, RefreshCw, X, Sun, Moon, ArrowLeft, EyeOff, Eye } from "lucide-react"
+import { MessageCircle, RefreshCw, X, Sun, Moon, ArrowLeft, EyeOff, Eye, Languages } from "lucide-react"
 import { BrowserRouter, Routes, Route, Navigate, NavLink, Outlet, useNavigate, useMatch, useLocation } from "react-router-dom"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import { useWorkspaceState, type WorkspaceState } from "./state"
+import { setStoredLocale } from "./i18n"
 import { WorkspaceCtx, useWorkspace } from "./ctx"
 import { NewLoopDialog } from "./components/dialog/NewLoopDialog"
 import { AboutDialog } from "./components/dialog/AboutDialog"
@@ -55,7 +56,7 @@ function Layout() {
 }
 
 function Shell({ ws }: { ws: WorkspaceState }) {
-  const { t: i18nT } = useTranslation()
+  const { t: i18nT, i18n } = useTranslation()
   const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
@@ -265,6 +266,14 @@ function Shell({ ws }: { ws: WorkspaceState }) {
         >
           <span className="text-base leading-none">+</span>
           <span className="hidden md:inline">{i18nT("auto.App.new_loop")}</span>
+        </button>
+        <button
+          type="button"
+          onClick={() => setStoredLocale(i18n.language === "zh-CN" ? "en-US" : "zh-CN")}
+          className="hidden md:flex items-center justify-center w-8 h-8 rounded text-gray-400 hover:text-gray-600 hover:bg-gray-100 transition-colors"
+          title={i18n.language === "zh-CN" ? i18nT("auto.App.switch_to_english") : i18nT("auto.App.switch_to_chinese")}
+        >
+          <Languages size={16} />
         </button>
         <button
           type="button"

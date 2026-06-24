@@ -21,10 +21,10 @@
     "syncing": "…"
   },
   "nav": {
-    "loop": "Loop 会话",
-    "focus": "焦点",
-    "context": "上下文",
-    "chat": "聊天",
+    "loop": "Loop",
+    "focus": "Focus",
+    "context": "Context",
+    "chat": "Chat",
     "me": "我的"
   },
   "language": {
@@ -118,9 +118,9 @@
       "show_sidebar_toolbar": "显示侧边栏和工具栏",
       "server_version_activity_pull_latest_co": "服务版本 + 活动 + 拉取最新代码",
       "platform": "平台",
-      "cross_loop_distill": "跨 Loop 提炼",
-      "new_loop_with_loopat_loops_mounted_read": "新建 Loop，并以只读方式挂载 /loopat/loops/，读取每个 Loop 的聊天和 workdir 用于提炼",
-      "cross_loop_distill_2": "跨 Loop 提炼",
+      "cross_loop_distill": "跨 Loop 蒸馏",
+      "new_loop_with_loopat_loops_mounted_read": "新建 Loop，并以只读方式挂载 /loopat/loops/，读取每个 Loop 的聊天和 workdir 用于蒸馏",
+      "cross_loop_distill_2": "跨 Loop 蒸馏",
       "change_password": "修改密码",
       "about": "关于",
       "logout": "退出登录",
@@ -128,7 +128,9 @@
       "update": "更新",
       "no_loops_yet": "暂无 Loop",
       "new_loop_2": "+ 新建 Loop",
-      "log_in_to_create_one": "登录后创建"
+      "log_in_to_create_one": "登录后创建",
+      "switch_to_english": "切换为英文",
+      "switch_to_chinese": "切换为中文"
     },
     "Editor": {
       "unsaved_save": "未保存 · 保存",
@@ -1199,8 +1201,8 @@
           "上次": "上次",
           "失败": "失败",
           "ok": "· ok",
-          "只读挂载到新_loop_cross_loop_distill_用_admin_onl": "只读挂载到新 loop（cross-loop distill 用，admin only）",
-          "cross_loop_distill_挂载_loopat_loops_只读": "cross-loop distill: 挂载 /loopat/loops/ 只读",
+          "只读挂载到新_loop_cross_loop_distill_用_admin_onl": "只读挂载到新 loop（cross-loop 蒸馏 用，admin only）",
+          "cross_loop_distill_挂载_loopat_loops_只读": "cross-loop 蒸馏: 挂载 /loopat/loops/ 只读",
           "all_loops_ro": "all-loops ro"
         }
       },
@@ -1296,7 +1298,7 @@
         "new_file_2": "新建文件",
         "no_matches": "无匹配项",
         "open_file_tree": "打开文件树",
-        "open_a_loop_to_distill_this_notes_file_int": "打开一个 Loop，将此 notes 文件提炼为 knowledge",
+        "open_a_loop_to_distill_this_notes_file_int": "打开一个 Loop，将此 notes 文件蒸馏为 knowledge",
         "open_a_new_loop_with_ai_assist_for_this_fi": "为此文件打开一个带 AI 辅助的新 Loop",
         "edit_by_loop": "通过 Loop 编辑",
         "direct_edit_fastpath": "直接编辑（快速路径）",
@@ -1353,7 +1355,7 @@
         "rfd": "RFD 请求驾驶",
         "people_watching": "人正在查看",
         "spawn_a_child_loop_seeded_with_this_loop_s": "基于此 Loop 的对话 spawn 一个子 Loop，用于将可复用洞察沉淀到 knowledge/",
-        "distill": "提炼",
+        "distill": "蒸馏",
         "share_workspace_artifact_static_files_or": "分享工作区 artifact（静态文件或端口转发）",
         "share_artifact": "分享 Artifact",
         "info": "ℹ 信息",
@@ -1381,7 +1383,9 @@
         "view_only_driver_is": "仅查看，驾驶者是",
         "click_drive_to_take_over": "。点击“驾驶”接管。",
         "copied": "已复制",
-        "copy_loopid": "复制 LoopId"
+        "copy_loopid": "复制 LoopId",
+        "share": "分享",
+        "shared": "已分享"
       },
       "MePage": {
         "not_logged_in": "未登录",
