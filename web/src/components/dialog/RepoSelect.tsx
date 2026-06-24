@@ -6,8 +6,6 @@ import { fuzzyMatch } from "@/lib/fuzzy"
 import { useTranslation } from "react-i18next"
 type RepoEntry = { name: string; remote?: string; path?: string }
 
-const NONE_LABEL_KEY = "repoSelect.none"
-
 export function RepoSelect({
   value,
   onChange,
@@ -15,7 +13,7 @@ export function RepoSelect({
   className,
 }: {
   value: string
-  onChange: (name: string) => void
+  onChange: (csv: string) => void
   repos: RepoEntry[]
   className?: string
 }) {
@@ -26,7 +24,7 @@ export function RepoSelect({
   const searchRef = useRef<HTMLInputElement>(null)
   const listRef = useRef<HTMLDivElement>(null)
 
-  const selected = repos.find((r) => r.name === value)
+  const selectedSet = useMemo(() => new Set(value.split(",").map(s => s.trim()).filter(Boolean)), [value])
 
   const filtered = useMemo(() => {
     const q = query.trim()
@@ -44,15 +42,12 @@ export function RepoSelect({
     return scored.map((s) => s.repo)
   }, [repos, query])
 
-  // options = [(none)] + filtered repos. Hide (none) when the user is searching.
-  const showNone = query.trim() === ""
-  const totalCount = filtered.length + (showNone ? 1 : 0)
+  const totalCount = filtered.length
 
   useEffect(() => {
     if (open) {
       setQuery("")
       setActiveIdx(0)
-      // focus the search input once the popover paints
       requestAnimationFrame(() => searchRef.current?.focus())
     }
   }, [open])
@@ -61,22 +56,23 @@ export function RepoSelect({
     if (activeIdx >= totalCount) setActiveIdx(Math.max(0, totalCount - 1))
   }, [totalCount, activeIdx])
 
-  // Keep the active row in view when navigating with arrow keys.
   useEffect(() => {
     if (!open) return
     const el = listRef.current?.querySelector<HTMLElement>(`[data-idx="${activeIdx}"]`)
     el?.scrollIntoView({ block: "nearest" })
   }, [activeIdx, open])
 
+  function toggle(name: string) {
+    const next = new Set(selectedSet)
+    if (next.has(name)) next.delete(name)
+    else next.add(name)
+    onChange([...next].join(","))
+  }
+
   function pickByIndex(idx: number) {
-    if (showNone && idx === 0) {
-      onChange("")
-    } else {
-      const r = filtered[idx - (showNone ? 1 : 0)]
-      if (!r) return
-      onChange(r.name)
-    }
-    setOpen(false)
+    const r = filtered[idx]
+    if (!r) return
+    toggle(r.name)
   }
 
   function onKeyDown(e: React.KeyboardEvent<HTMLInputElement>) {
@@ -90,7 +86,6 @@ export function RepoSelect({
       e.preventDefault()
       if (totalCount > 0) pickByIndex(activeIdx)
     } else if (e.key === "Escape") {
-      // Let radix handle close, but make sure focus returns to trigger.
       setOpen(false)
     }
   }
@@ -103,19 +98,26 @@ export function RepoSelect({
           aria-haspopup="listbox"
           aria-expanded={open}
           className={cn(
-            "w-full flex items-center justify-between gap-2 px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500 bg-white text-left",
+            "w-full flex items-center justify-between gap-2 px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500 bg-white text-left min-h-[34px]",
             className,
           )}
         >
-          {selected ? (
-            <span className="min-w-0 flex-1 truncate">
-              <span className="text-gray-900">{selected.name}</span>
-              {selected.remote && (
-                <span className="text-gray-400"> · {selected.remote}</span>
-              )}
-            </span>
+          {selectedSet.size === 0 ? (
+            <span className="text-gray-500">{i18nT("auto.components.dialog.RepoSelect.select_repos")}</span>
           ) : (
-            <span className="min-w-0 flex-1 truncate text-gray-500">{i18nT(NONE_LABEL_KEY)}</span>
+            <span className="flex flex-wrap gap-1 min-w-0 flex-1">
+              {[...selectedSet].map(name => (
+                <span key={name} className="inline-flex items-center gap-0.5 bg-gray-100 text-gray-800 text-xs px-1.5 py-0.5 rounded">
+                  {name}
+                  <span
+                    role="button"
+                    onPointerDown={(e) => { e.preventDefault(); e.stopPropagation() }}
+                    onClick={(e) => { e.stopPropagation(); toggle(name) }}
+                    className="ml-0.5 text-gray-400 hover:text-gray-700 cursor-pointer"
+                  >×</span>
+                </span>
+              ))}
+            </span>
           )}
           <ChevronsUpDown className="h-3.5 w-3.5 text-gray-400 shrink-0" />
         </button>
@@ -126,7 +128,6 @@ export function RepoSelect({
         sideOffset={4}
         className="w-[var(--radix-popover-trigger-width)] p-0"
         onOpenAutoFocus={(e) => {
-          // Keep focus on our search input instead of the first interactive child.
           e.preventDefault()
           searchRef.current?.focus()
         }}
@@ -152,38 +153,24 @@ export function RepoSelect({
           role="listbox"
           className="max-h-64 overflow-y-auto py-1"
         >
-          {showNone && (
+          {filtered.map((r, i) => (
             <Row
-              idx={0}
-              active={activeIdx === 0}
-              selected={value === ""}
-              onMouseEnter={() => setActiveIdx(0)}
-              onClick={() => pickByIndex(0)}
+              key={r.name}
+              idx={i}
+              active={activeIdx === i}
+              selected={selectedSet.has(r.name)}
+              onMouseEnter={() => setActiveIdx(i)}
+              onClick={() => pickByIndex(i)}
             >
-              <div className="text-sm text-gray-500 italic">{i18nT(NONE_LABEL_KEY)}</div>
+              <div className="text-sm text-gray-900">{r.name}</div>
+              {(r.remote || r.path) && (
+                <div className="text-[11px] text-gray-400 truncate">
+                  {r.remote ?? r.path}
+                </div>
+              )}
             </Row>
-          )}
-          {filtered.map((r, i) => {
-            const idx = i + (showNone ? 1 : 0)
-            return (
-              <Row
-                key={r.name}
-                idx={idx}
-                active={activeIdx === idx}
-                selected={value === r.name}
-                onMouseEnter={() => setActiveIdx(idx)}
-                onClick={() => pickByIndex(idx)}
-              >
-                <div className="text-sm text-gray-900">{r.name}</div>
-                {(r.remote || r.path) && (
-                  <div className="text-[11px] text-gray-400 truncate">
-                    {r.remote ?? r.path}
-                  </div>
-                )}
-              </Row>
-            )
-          })}
-          {filtered.length === 0 && !showNone && (
+          ))}
+          {filtered.length === 0 && (
             <div className="px-3 py-4 text-center text-xs text-gray-400">{i18nT("auto.components.dialog.RepoSelect.no_repos_match")}</div>
           )}
         </div>

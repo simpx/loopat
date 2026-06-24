@@ -18,7 +18,22 @@ await writeFile(join(HOME, "config.json"), JSON.stringify({
   knowledge: { git: "" },
   notes: { git: "" },
   repos: [],
-  providers: {},
+  default: "test-provider/model-a",
+  providers: {
+    "test-provider": {
+      baseUrl: "https://provider.example.test",
+      apiKey: "sk-test",
+      models: [
+        { id: "model-a", maxContextTokens: 12345 },
+        { id: "model-b", maxContextTokens: 67890 },
+      ],
+    },
+    "no-key": {
+      baseUrl: "https://provider.example.test",
+      apiKey: "",
+      models: [{ id: "model-c" }],
+    },
+  },
 }))
 
 const { app } = await import("../src/index")
@@ -65,20 +80,20 @@ describe("token management (/me/tokens)", () => {
     const created = await app.request("/api/v1/me/tokens", {
       method: "POST",
       headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
-      body: JSON.stringify({ label: "ci-bot" }),
+      body: JSON.stringify({ label: "ci-client" }),
     })
     expect(created.status).toBe(201)
     const cj = await created.json()
     expect(cj.token).toMatch(/^la_[0-9a-f]+$/)
     expect(cj.tokenId).toMatch(/^tok_[0-9a-f]+$/)
-    expect(cj.label).toBe("ci-bot")
+    expect(cj.label).toBe("ci-client")
     TOKEN_A = cj.token
 
     const listed = await app.request("/api/v1/me/tokens", { headers: cookieHeader(SESSION_A) })
     expect(listed.status).toBe(200)
     const lj = await listed.json()
     expect(lj.tokens.length).toBe(1)
-    expect(lj.tokens[0]).toMatchObject({ label: "ci-bot", tokenId: cj.tokenId })
+    expect(lj.tokens[0]).toMatchObject({ label: "ci-client", tokenId: cj.tokenId })
     expect(lj.tokens[0].token).toBeUndefined() // never returned after creation
 
     const revoked = await app.request(`/api/v1/me/tokens/${cj.tokenId}`, {
@@ -322,6 +337,58 @@ describe("loop CRUD (/loops)", () => {
   test("GET /loops/{id} 404 for unknown", async () => {
     const r = await app.request("/api/v1/loops/loop_doesnotexist", { headers: cookieHeader(SESSION_A) })
     expect(r.status).toBe(404)
+  })
+
+  test("GET/PUT /loops/{id}/model switches per-loop model", async () => {
+    const create = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ title: "model switch" }),
+    })
+    const id = (await create.json()).id
+
+    const before = await app.request(`/api/v1/loops/${id}/model`, { headers: cookieHeader(SESSION_A) })
+    expect(before.status).toBe(200)
+    const bj = await before.json()
+    expect(bj.provider).toBe("test-provider")
+    expect(bj.model).toBe("model-a")
+    expect(bj.providers.find((p: any) => p.name === "test-provider").has_api_key).toBe(true)
+
+    const update = await app.request(`/api/v1/loops/${id}/model`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ provider: "test-provider", model: "model-b" }),
+    })
+    expect(update.status).toBe(200)
+    const uj = await update.json()
+    expect(uj.provider).toBe("test-provider")
+    expect(uj.model).toBe("model-b")
+    expect(uj.context_window).toBe(67890)
+  })
+
+  test("PUT /loops/{id}/model rejects missing key and unknown model", async () => {
+    const create = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ title: "bad model switch" }),
+    })
+    const id = (await create.json()).id
+
+    const noKey = await app.request(`/api/v1/loops/${id}/model`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ provider: "no-key", model: "model-c" }),
+    })
+    expect(noKey.status).toBe(400)
+    expect((await noKey.json()).error.code).toBe("provider_missing_api_key")
+
+    const badModel = await app.request(`/api/v1/loops/${id}/model`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ provider: "test-provider", model: "missing-model" }),
+    })
+    expect(badModel.status).toBe(400)
+    expect((await badModel.json()).error.code).toBe("model_not_found")
   })
 
   test("DELETE /loops/{id} archives", async () => {
@@ -916,6 +983,20 @@ describe("workdir DELETE and folder", () => {
     })
     expect(r.status).toBe(400)
     expect((await r.json()).error.code).toBe("directory_not_empty")
+  })
+
+  test("DELETE empty directory → 200", async () => {
+    await app.request(`/api/v1/loops/${loopId}/workdir/folder`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ path: "empty-dir" }),
+    })
+    const r = await app.request(`/api/v1/loops/${loopId}/workdir/empty-dir`, {
+      method: "DELETE",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(r.status).toBe(200)
+    expect((await r.json()).ok).toBe(true)
   })
 
   test("DELETE on archived loop → 400", async () => {

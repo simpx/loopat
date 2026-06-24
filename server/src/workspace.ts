@@ -232,27 +232,15 @@ export async function vaultDelete(vault: VaultId, relPath: string, user: string)
   const abs = safeJoin(root, relPath)
   if (!abs) return { ok: false, error: "path escapes root" }
   try {
-    const s = await stat(abs)
+    const s = await lstat(abs)
     if (s.isDirectory()) {
-      // Encrypted vault subtrees use rmdir (non-recursive) so an `rm -rf` of
-      // a whole credential bundle can't happen through this API. Empty
-      // leftover dirs still clean up; non-empty raises ENOTEMPTY → we surface
-      // it as a clean "directory not empty" error.
-      const isEncryptedDir = vault === "personal" && (
-        relPath === ".loopat/vaults" || relPath.startsWith(".loopat/vaults/")
-      )
-      if (isEncryptedDir) {
-        await rmdir(abs)
-      } else {
-        await rm(abs, { recursive: true, force: true })
-      }
+      await rmdir(abs)
     } else {
       await unlink(abs)
     }
   } catch (e: any) {
-    if (e?.code === "ENOTEMPTY") {
-      return { ok: false, error: "directory not empty" }
-    }
+    if (e?.code === "ENOTEMPTY" || e?.code === "EEXIST") return { ok: false, error: "directory_not_empty" }
+    if (e?.code === "ENOENT") return { ok: false, error: "not_found" }
     return { ok: false, error: e?.message ?? "delete failed" }
   }
   return { ok: true }
@@ -358,4 +346,3 @@ export async function listTopics(loopTitles: { id: string; title: string }[]): P
     return a.name.localeCompare(b.name)
   })
 }
-

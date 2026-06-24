@@ -18,6 +18,7 @@ import { resolveApiToken, createApiToken, listApiTokens, revokeApiToken } from "
 import { v1OpenApiSpec } from "./api-v1-openapi"
 import {
   createLoop as internalCreateLoop,
+  effectiveDriver,
   getLoop,
   listLoops,
   loopExists,
@@ -38,11 +39,12 @@ import {
   MAX_IMAGES_PER_MESSAGE,
   BASE64_RE,
 } from "./session"
+import { loadConfig, loadPersonalConfig, parseDefault, type ModelEntry, type ProviderConfig } from "./config"
 import { listProfiles } from "./profiles"
 import { extractProfileDescription } from "./tiers"
 import { personalDir, personalKnowledgeProfileClaudeMdPath, personalProfileClaudeMdPath, loopWorkdir } from "./paths"
 import { existsSync } from "node:fs"
-import { readFile, readdir, stat, lstat, realpath, mkdir, writeFile, rm } from "node:fs/promises"
+import { readFile, readdir, stat, lstat, realpath, mkdir, writeFile, rm, rmdir } from "node:fs/promises"
 import { join, relative, resolve, normalize, dirname } from "node:path"
 
 const execFileP = promisify(execFile)
@@ -145,6 +147,89 @@ function metaToApi(meta: LoopMeta, opts: { withRuntime: boolean } = { withRuntim
   return base
 }
 
+type ApiModelProvider = {
+  name: string
+  source: "personal" | "workspace"
+  models: ModelEntry[]
+  has_api_key: boolean
+  active_model: string | null
+  context_window: number
+}
+
+function modelContextWindow(provider: ProviderConfig, modelId?: string): number {
+  const entry = modelId ? provider.models.find((m) => m.id === modelId) : undefined
+  if (entry?.maxContextTokens && entry.maxContextTokens > 0) return entry.maxContextTokens
+  return 200_000
+}
+
+async function resolveLoopModelState(meta: LoopMeta): Promise<{
+  provider: string | null
+  model: string | null
+  source: "personal" | "workspace" | null
+  context_window: number | null
+  providers: ApiModelProvider[]
+}> {
+  const driver = effectiveDriver(meta)
+  const pCfg = await loadPersonalConfig(driver, meta.config?.vault)
+  const wCfg = await loadConfig()
+  const providers: ApiModelProvider[] = []
+  const seen = new Set<string>()
+
+  const addProvider = (name: string, provider: ProviderConfig | undefined, source: "personal" | "workspace") => {
+    if (!name || !provider || seen.has(name)) return
+    if (provider.enabled === false || provider.models.length === 0) return
+    seen.add(name)
+    const firstModel = provider.models[0]?.id ?? null
+    providers.push({
+      name,
+      source,
+      models: provider.models,
+      has_api_key: !!provider.apiKey,
+      active_model: firstModel,
+      context_window: modelContextWindow(provider, firstModel ?? undefined),
+    })
+  }
+
+  for (const [name, provider] of Object.entries(pCfg.providers)) addProvider(name, provider, "personal")
+  for (const [name, provider] of Object.entries(wCfg.providers ?? {})) addProvider(name, provider, "workspace")
+
+  const explicitProvider = meta.config?.default_model
+  const explicitModel = meta.config?.default_model_id
+  let activeProviderName = explicitProvider ?? ""
+  let activeModelId = explicitModel ?? ""
+
+  if (!activeProviderName) {
+    const parsedPersonal = parseDefault(pCfg.default)
+    if (parsedPersonal.providerName) {
+      activeProviderName = parsedPersonal.providerName
+      activeModelId = parsedPersonal.modelId ?? ""
+    } else {
+      const parsedWorkspace = parseDefault(wCfg.default ?? "")
+      activeProviderName = parsedWorkspace.providerName
+      activeModelId = parsedWorkspace.modelId ?? ""
+    }
+  }
+
+  const active = providers.find((p) => p.name === activeProviderName) ?? providers[0]
+  if (!active) return { provider: null, model: null, source: null, context_window: null, providers }
+
+  const activeModel = activeModelId && active.models.some((m) => m.id === activeModelId)
+    ? activeModelId
+    : active.models[0]?.id ?? null
+  for (const p of providers) {
+    p.active_model = p.name === active.name ? activeModel : (p.models[0]?.id ?? null)
+  }
+
+  const providerConfig = active.source === "personal" ? pCfg.providers[active.name] : wCfg.providers?.[active.name]
+  return {
+    provider: active.name,
+    model: activeModel,
+    source: active.source,
+    context_window: providerConfig ? modelContextWindow(providerConfig, activeModel ?? undefined) : null,
+    providers,
+  }
+}
+
 // ── Per-loop runtime trackers (in-memory) ────────────────────────────────
 //
 // MVP: track the current turn id + start time and the latest pending choice
@@ -180,8 +265,8 @@ type V1Event = { event: string; data: Record<string, unknown> }
  * verbatim. Loopat's own web UI consumes this to drive its rich chat view
  * without forcing the team to rewrite its SDK-shaped dispatch pipeline.
  *
- * Bot frameworks should NOT depend on the shape — it's the underlying
- * Anthropic SDK message format, which can change. The stable bot-facing
+ * API clients should NOT depend on the shape — it's the underlying
+ * Anthropic SDK message format, which can change. The stable client-facing
  * events (assistant_delta, tool_call, etc.) are what's contractual.
  */
 function sdkPassthrough(msg: any): V1Event | null {
@@ -413,6 +498,14 @@ async function safeScopedPath(root: string, rawPath: string): Promise<string | n
   return target
 }
 
+async function removeFileOrEmptyDir(target: string, isDirectory: boolean): Promise<void> {
+  if (isDirectory) {
+    await rmdir(target)
+  } else {
+    await rm(target, { recursive: false, force: false })
+  }
+}
+
 function rawWildcardPath(c: Context, marker: string): string {
   const param = c.req.param("*")
   if (param) return param
@@ -587,7 +680,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     }),
   )
 
-  // ── Token management (cookie-only — bot frameworks cannot self-issue) ─
+  // ── Token management (cookie-only — API tokens cannot self-issue) ─
 
   v1.post("/me/tokens", async (c) => {
     const userId = getRequestUserId(c)
@@ -721,6 +814,55 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
     return c.json(metaToApi(meta, { withRuntime: true }))
+  })
+
+  v1.get("/loops/:id/model", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    return c.json(await resolveLoopModelState(meta))
+  })
+
+  v1.put("/loops/:id/model", requireApiAuth, async (c) => {
+    const userId = c.get("userId") as string
+    const id = loopIdFromApi(c.req.param("id") ?? "")
+    const meta = await getLoop(id)
+    if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
+
+    const body = await c.req.json().catch(() => ({}))
+    const providerName = typeof body.provider === "string" ? body.provider.trim() : ""
+    const requestedModel = typeof body.model === "string" ? body.model.trim() : ""
+    if (!providerName) return apiError(c, 400, "invalid_request_error", "provider_required", "provider required")
+
+    const state = await resolveLoopModelState(meta)
+    const providerView = state.providers.find((p) => p.name === providerName)
+    if (!providerView) return apiError(c, 404, "not_found_error", "provider_not_found", "provider not found")
+    if (!providerView.has_api_key) {
+      return apiError(c, 400, "invalid_request_error", "provider_missing_api_key", "provider has no api key configured")
+    }
+    const modelId = requestedModel || providerView.models[0]?.id || ""
+    if (!modelId) return apiError(c, 400, "invalid_request_error", "provider_has_no_models", "provider has no models")
+    if (!providerView.models.some((m) => m.id === modelId)) {
+      return apiError(c, 400, "invalid_request_error", "model_not_found", "model not found for provider")
+    }
+
+    const updated = await patchLoopMeta(id, {
+      config: {
+        default_model: providerName,
+        default_model_source: providerView.source,
+        default_model_id: modelId,
+      },
+    } as any)
+    if (!updated) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
+
+    // The new selection applies to the next user message. An active turn keeps
+    // running on the provider/model it started with.
+    getSession(id).setProvider(providerName)
+    return c.json(await resolveLoopModelState(updated))
   })
 
   v1.patch("/loops/:id", requireApiAuth, async (c) => {
@@ -1300,7 +1442,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
         const entries = await readdir(target).catch(() => [])
         if (entries.length > 0) return apiError(c, 400, "invalid_request_error", "directory_not_empty", "directory is not empty")
       }
-      await rm(target, { recursive: false, force: false })
+      await removeFileOrEmptyDir(target, ls.isDirectory())
       const message = `loopat: delete personal context ${rawPath}${actorSuffix(c)}`
       const commit = await commitPersonalContextPath(userId, rawPath, message)
       return c.json({ ok: true, path: rawPath, ...commit })
@@ -1594,7 +1736,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       const entries = await readdir(target).catch(() => [])
       if (entries.length > 0) return apiError(c, 400, "invalid_request_error", "directory_not_empty", "directory is not empty")
     }
-    await rm(target, { recursive: false, force: false })
+    await removeFileOrEmptyDir(target, ls.isDirectory())
     return c.json({ ok: true, path: relative(root, target) })
   })
 
@@ -1757,7 +1899,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
         const entries = await readdir(target).catch(() => [])
         if (entries.length > 0) return apiError(c, 400, "invalid_request_error", "directory_not_empty", "directory is not empty")
       }
-      await rm(target, { recursive: false, force: false })
+      await removeFileOrEmptyDir(target, ls.isDirectory())
       const message = `loopat: delete personal ${rawPath}${actorSuffix(c)}`
       const commit = await commitPersonalContextPath(userId, rawPath, message)
       return c.json({ ok: true, path: rawPath, ...commit })

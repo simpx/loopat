@@ -582,7 +582,7 @@ export function SettingsPage() {
                     )}
                     {active === "token-usage" && <TokenUsagePage />}
                     {active === "api-tokens" && <ApiTokensSection />}
-                    {active === "schedules" && <SchedulesSection />}
+                    {active === "schedules" && <SchedulesSection isAdmin={isAdmin} />}
                     {active === "admin-users" && (
                       <div className="rounded-lg border border-gray-200 bg-white p-5">
                         <UsersPanel currentUserId={ws.currentUser?.id ?? ""} />

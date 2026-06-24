@@ -815,7 +815,8 @@
         "RepoSelect": {
           "none_empty_workdir": "(none — empty workdir)",
           "search_repos": "Search repos…",
-          "no_repos_match": "No repos match."
+          "no_repos_match": "No repos match.",
+          "select_repos": "Select repos…"
         }
       },
       "kanban": {
@@ -1197,7 +1198,10 @@
           "下次": "next ",
           "上次": "last ",
           "失败": "failed",
-          "ok": "· ok"
+          "ok": "· ok",
+          "只读挂载到新_loop_cross_loop_distill_用_admin_onl": "只读挂载到新 loop（cross-loop distill 用，admin only）",
+          "cross_loop_distill_挂载_loopat_loops_只读": "cross-loop distill: 挂载 /loopat/loops/ 只读",
+          "all_loops_ro": "all-loops ro"
         }
       },
       "ui": {
@@ -1375,7 +1379,9 @@
         "no_file": "(no file)",
         "close_panel": "close panel",
         "view_only_driver_is": "view-only — driver is",
-        "click_drive_to_take_over": ". Click \"Drive\" to take over."
+        "click_drive_to_take_over": ". Click \"Drive\" to take over.",
+        "copied": "Copied",
+        "copy_loopid": "Copy LoopId"
       },
       "MePage": {
         "not_logged_in": "not logged in",

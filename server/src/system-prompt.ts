@@ -47,7 +47,12 @@ async function detectTrunkBranch(repoDir: string): Promise<string> {
 }
 
 async function buildRuntimeBlock(loop: LoopMeta): Promise<string> {
-  const repoLine = loop.repo ? `${loop.repo} (branch ${loop.branch ?? "main"})` : "(no repo bound — empty workdir)"
+  const repoLine = (() => {
+    if (!loop.repo) return "(no repo bound — empty workdir)"
+    const repos = loop.repo.split(",").map(s => s.trim()).filter(Boolean)
+    const branches = (loop.branch ?? "").split(",").map(s => s.trim())
+    return repos.map((r, i) => `${r} (branch ${branches[i] || "main"})`).join(", ")
+  })()
   const driver = effectiveDriver(loop)
   const [notesTrunk, knowledgeTrunk] = await Promise.all([
     detectTrunkBranch(personalNotesDir(driver)),

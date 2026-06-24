@@ -1,4 +1,4 @@
-import { readdir, readFile, writeFile, stat, mkdir, rm, unlink } from "node:fs/promises"
+import { readdir, readFile, writeFile, stat, lstat, mkdir, rmdir, unlink } from "node:fs/promises"
 import { join, normalize, relative, sep, dirname } from "node:path"
 import { loopDir } from "./paths"
 
@@ -124,20 +124,22 @@ export async function writeWorkdirFile(loopId: string, relPath: string, content:
   }
 }
 
-export async function deleteWorkdirFile(loopId: string, relPath: string): Promise<boolean> {
+export async function deleteWorkdirFile(loopId: string, relPath: string): Promise<{ ok: boolean; error?: string }> {
   const root = loopDir(loopId)
   const abs = safeJoin(root, relPath)
-  if (!abs) return false
+  if (!abs) return { ok: false, error: "path escapes workdir" }
   try {
-    const s = await stat(abs)
+    const s = await lstat(abs)
     if (s.isDirectory()) {
-      await rm(abs, { recursive: true, force: true })
+      await rmdir(abs)
     } else {
       await unlink(abs)
     }
-    return true
-  } catch {
-    return false
+    return { ok: true }
+  } catch (e: any) {
+    if (e?.code === "ENOTEMPTY" || e?.code === "EEXIST") return { ok: false, error: "directory_not_empty" }
+    if (e?.code === "ENOENT") return { ok: false, error: "not_found" }
+    return { ok: false, error: e?.message ?? "delete failed" }
   }
 }
 

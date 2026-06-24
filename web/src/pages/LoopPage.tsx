@@ -510,6 +510,8 @@ function LoopHeader({
   const [editingTitle, setEditingTitle] = useState(false)
   const [titleDraft, setTitleDraft] = useState(meta.title)
   const canEditTitle = ws.currentUser?.id === meta.createdBy
+  // Copy LoopId button — icon swaps to Check for ~1.5s on success.
+  const { copied: idCopied, copy: copyId } = useClipboard()
   const onDistill = async () => {
     if (distilling) return
     setDistilling(true)
@@ -614,6 +616,15 @@ function LoopHeader({
           <FlaskConical size={11} />
           {distilling ? "Distilling…" : i18nT("auto.pages.LoopPage.distill")}
         </button>
+        <button
+          type="button"
+          onClick={() => copyId(meta.id)}
+          className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] border bg-white text-gray-700 border-gray-300 hover:bg-gray-100"
+          title={`Copy this loop's id (${meta.id})`}
+        >
+          {idCopied ? <Check size={11} /> : <Copy size={11} />}
+          {idCopied ? i18nT("auto.pages.LoopPage.copied") : i18nT("auto.pages.LoopPage.copy_loopid")}
+        </button>
         {showShareButton !== false && (
         <button
           onClick={onShareWork}
@@ -630,14 +641,18 @@ function LoopHeader({
       <>
       {/* repo + branch + mode toggles */}
       <div className="text-xs text-gray-500 mt-1.5 flex items-center gap-2 flex-wrap">
-        {meta.repo && (
-          <span className="inline-flex items-center gap-1 font-mono text-gray-900">
-            <GitBranch size={12} className="text-gray-400" />
-            {meta.repo}
-            {meta.branch && <span className="text-gray-400">:</span>}
-            {meta.branch && <span className="text-blue-600">{meta.branch}</span>}
-          </span>
-        )}
+        {meta.repo && (() => {
+          const repos = meta.repo.split(",").map(s => s.trim()).filter(Boolean)
+          const branches = (meta.branch ?? "").split(",").map(s => s.trim())
+          return repos.map((r, i) => (
+            <span key={r} className="inline-flex items-center gap-1 font-mono text-gray-900">
+              <GitBranch size={12} className="text-gray-400" />
+              {r}
+              {branches[i] && <span className="text-gray-400">:</span>}
+              {branches[i] && <span className="text-blue-600">{branches[i]}</span>}
+            </span>
+          ))
+        })()}
         {viewers > 0 && (
           <>
             <span>·</span>

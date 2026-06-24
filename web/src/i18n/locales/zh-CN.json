@@ -815,7 +815,8 @@
         "RepoSelect": {
           "none_empty_workdir": "（无，空 workdir）",
           "search_repos": "搜索仓库…",
-          "no_repos_match": "没有匹配的仓库。"
+          "no_repos_match": "没有匹配的仓库。",
+          "select_repos": "选择仓库…"
         }
       },
       "kanban": {
@@ -1197,7 +1198,10 @@
           "下次": "下次",
           "上次": "上次",
           "失败": "失败",
-          "ok": "· ok"
+          "ok": "· ok",
+          "只读挂载到新_loop_cross_loop_distill_用_admin_onl": "只读挂载到新 loop（cross-loop distill 用，admin only）",
+          "cross_loop_distill_挂载_loopat_loops_只读": "cross-loop distill: 挂载 /loopat/loops/ 只读",
+          "all_loops_ro": "all-loops ro"
         }
       },
       "ui": {
@@ -1375,7 +1379,9 @@
         "no_file": "（无文件）",
         "close_panel": "关闭面板",
         "view_only_driver_is": "仅查看，驾驶者是",
-        "click_drive_to_take_over": "。点击“驾驶”接管。"
+        "click_drive_to_take_over": "。点击“驾驶”接管。",
+        "copied": "已复制",
+        "copy_loopid": "复制 LoopId"
       },
       "MePage": {
         "not_logged_in": "未登录",

@@ -562,12 +562,16 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
               )}
             </div>
             <div className="flex items-center gap-3 text-xs text-gray-400">
-              {repo && (
-                <span className="flex items-center gap-1.5 min-w-0">
-                  <GitBranch className="h-3.5 w-3.5 shrink-0 text-gray-400" />
-                  <span className="font-mono truncate">{repo}{branch ? <span className="text-gray-300"> · {branch}</span> : ""}</span>
-                </span>
-              )}
+              {repo && (() => {
+                const repos = repo.split(",").map(s => s.trim()).filter(Boolean)
+                const branches = (branch ?? "").split(",").map(s => s.trim())
+                return repos.map((r, i) => (
+                  <span key={r} className="flex items-center gap-1.5 min-w-0">
+                    <GitBranch className="h-3.5 w-3.5 shrink-0 text-gray-400" />
+                    <span className="font-mono truncate">{r}{branches[i] ? <span className="text-gray-300"> · {branches[i]}</span> : ""}</span>
+                  </span>
+                ))
+              })()}
               <span className="ml-auto flex gap-0.5">
                   {[
                     { label: i18nT("auto.components.chat.ChatInterface.normal"), tokens: null, mode: "normal" },

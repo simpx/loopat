@@ -246,8 +246,10 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
   // `git status` in the workdir is "fatal: not a git repository". rw because git
   // writes the worktree's index/HEAD/logs under <mirror>/worktrees/<wt>/.
   if (repo) {
-    const cache = personalRepoCacheDir(createdBy, repo)
-    mounts.push({ src: cache, dst: cache })
+    for (const r of repo.split(",").map(s => s.trim()).filter(Boolean)) {
+      const cache = personalRepoCacheDir(createdBy, r)
+      mounts.push({ src: cache, dst: cache })
+    }
   }
   mounts.push({ src: loopClaudeDir(loopId), dst: V_LOOP_CLAUDE(loopId) })
   // Knowledge is mounted rw everywhere; the write gate lives on the promote
@@ -1267,6 +1269,24 @@ export async function ensureSandboxSshPerms(user: string, vault: string): Promis
   } catch {}
 }
 
+async function ensureHomeMountTargets(user: string, vault: string, loopId: string): Promise<void> {
+  const home = loopHomeUpper(loopId)
+  await mkdir(home, { recursive: true })
+  for (const m of listVaultHomeMounts(user, vault)) {
+    if (!existsSync(m.src)) continue
+    const dst = join(home, m.rel)
+    await mkdir(dirname(dst), { recursive: true })
+    try {
+      const st = statSync(m.src)
+      if (st.isDirectory()) {
+        await mkdir(dst, { recursive: true })
+      } else if (st.isFile() && !existsSync(dst)) {
+        await writeFile(dst, "")
+      }
+    } catch {}
+  }
+}
+
 // ── CNI orphan-lease GC (rootless podman 4 / host-local IPAM) ───────────────
 //
 // isStaleNetworkLeaseError + startContainerResilient (below) recover a SINGLE
@@ -1473,6 +1493,7 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   await mkdir(loopHomeUpper(opts.loopId), { recursive: true })
   await mkdir(join(loopHomeUpper(opts.loopId), ".claude", "plugins"), { recursive: true })
   await mkdir(join(loopHomeUpper(opts.loopId), ".local", "share"), { recursive: true })
+  await ensureHomeMountTargets(opts.createdBy, opts.vaultName?.trim() || DEFAULT_VAULT, opts.loopId)
   await mkdir(loopDir(opts.loopId), { recursive: true })
 
   const createArgs = await buildPodmanCreateArgs(resolvedOpts)

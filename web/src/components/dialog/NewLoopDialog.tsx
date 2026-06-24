@@ -138,7 +138,7 @@ export function NewLoopDialog({
       onClick={onClose}
     >
       <div
-        className="w-full sm:max-w-[480px] sm:mx-4 bg-white rounded-t-xl sm:rounded-md shadow-xl border border-gray-200 flex flex-col h-dvh sm:h-auto sm:max-h-[85vh]"
+        className="w-full sm:max-w-[880px] sm:mx-4 bg-white rounded-t-xl sm:rounded-md shadow-xl border border-gray-200 flex flex-col h-dvh sm:h-auto sm:max-h-[85vh]"
         onClick={(e) => e.stopPropagation()}
       >
         {/* Header */}
@@ -157,21 +157,34 @@ export function NewLoopDialog({
         {/* Scrollable body */}
         <form id="new-loop-form" onSubmit={submit} className="flex-1 min-h-0 overflow-y-auto px-4 sm:px-5 py-4 flex flex-col gap-4">
 
-          <DialogField
-            label={i18nT("auto.components.dialog.NewLoopDialog.repo")}
-            hint={i18nT("auto.components.dialog.NewLoopDialog.sets_the_workdir_optional_leave_none_for")}
-          >
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
+          <DialogField label={i18nT("auto.components.dialog.NewLoopDialog.repo")} hint={repos.length === 0 ? "No repos yet — add on Context → Repos page." : "Select one or more repos for the workdir."}>
             <RepoSelect
               value={repo}
               onChange={setRepo}
               repos={repos.map((r) => ({ name: r.name, remote: r.git || undefined }))}
             />
-            {repos.length === 0 && (
-              <div className="text-[11px] text-gray-400 mt-1">
-                {i18nT("auto.components.dialog.NewLoopDialog.no_repos_in_the_roster_add_them_on_the_co")}
-              </div>
+          </DialogField>
+
+          <DialogField label={i18nT("auto.components.dialog.NewLoopDialog.vault")} hint="Which credential set to inject. Only this vault is visible inside the loop.">
+            <select
+              value={vault}
+              onChange={(e) => setVault(e.target.value)}
+              className="w-full px-3 py-2.5 sm:py-1.5 text-base sm:text-sm border border-gray-300 rounded outline-none focus:border-gray-500 bg-white"
+            >
+              {vaults.length === 0 && <option value="default">default</option>}
+              {vaults.map((v) => (
+                <option key={v} value={v}>
+                  {v}
+                </option>
+              ))}
+            </select>
+            {vaults.length === 0 && (
+              <div className="text-[11px] text-gray-400 mt-1">{i18nT("auto.components.dialog.NewLoopDialog.no_vaults_yet_using_default_create_more")}{" "}
+                <code className="bg-gray-100 px-1 rounded">personal/.loopat/vaults/&lt;name&gt;/</code>{" "}{i18nT("auto.components.dialog.NewLoopDialog.to_isolate_prod_test_credentials")}</div>
             )}
           </DialogField>
+          </div>
 
           <DialogField
             label={i18nT("auto.components.dialog.NewLoopDialog.profiles")}
@@ -281,42 +294,37 @@ export function NewLoopDialog({
             </div>
           </DialogField>
 
-          <DialogField label={i18nT("auto.components.dialog.NewLoopDialog.vault")} hint="Which credential set to inject. Only this vault is visible inside the loop.">
-            <select
-              value={vault}
-              onChange={(e) => setVault(e.target.value)}
-              className="w-full px-3 py-2.5 sm:py-1.5 text-base sm:text-sm border border-gray-300 rounded outline-none focus:border-gray-500 bg-white"
-            >
-              {vaults.length === 0 && <option value="default">default</option>}
-              {vaults.map((v) => (
-                <option key={v} value={v}>
-                  {v}
-                </option>
-              ))}
-            </select>
-            {vaults.length === 0 && (
-              <div className="text-[11px] text-gray-400 mt-1">{i18nT("auto.components.dialog.NewLoopDialog.no_vaults_yet_using_default_create_more")}{" "}
-                <code className="bg-gray-100 px-1 rounded">personal/.loopat/vaults/&lt;name&gt;/</code>{" "}{i18nT("auto.components.dialog.NewLoopDialog.to_isolate_prod_test_credentials")}</div>
-            )}
-          </DialogField>
-
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
           <DialogField label={i18nT("auto.components.dialog.NewLoopDialog.context")} hint="Which version of personal / knowledge / notes to load.">
-            <div className="flex flex-col gap-1">
+            <div className="flex gap-2">
               {([
-                ["latest", i18nT("auto.components.dialog.NewLoopDialog.latest"), i18nT("auto.components.dialog.NewLoopDialog.sync_to_newest_adds_1_2s")],
-                ["cached", i18nT("auto.components.dialog.NewLoopDialog.cached"), i18nT("auto.components.dialog.NewLoopDialog.use_local_copy_fastest_may_be_stale")],
-                ["custom", i18nT("auto.components.dialog.NewLoopDialog.pin"), i18nT("auto.components.dialog.NewLoopDialog.a_git_ref_commit_reproducible_snapshot")],
-              ] as const).map(([val, label, desc]) => (
-                <label key={val} className={`flex items-start gap-2 px-1.5 py-1 rounded text-sm cursor-pointer hover:bg-gray-50 ${freshness === val ? "bg-blue-50" : ""}`}>
-                  <input type="radio" name="freshness" checked={freshness === val} onChange={() => setFreshness(val)} className="mt-0.5" />
-                  <span className="flex-1"><span className="font-medium text-gray-900">{label}</span><span className="block text-[11px] text-gray-500">{desc}</span></span>
-                </label>
+                ["latest", i18nT("auto.components.dialog.NewLoopDialog.latest")],
+                ["cached", i18nT("auto.components.dialog.NewLoopDialog.cached")],
+                ["custom", i18nT("auto.components.dialog.NewLoopDialog.pin")],
+              ] as const).map(([val, label]) => (
+                <button
+                  key={val}
+                  type="button"
+                  onClick={() => setFreshness(val)}
+                  className={`flex-1 px-3 py-2 rounded-md text-sm font-medium border transition-colors ${
+                    freshness === val
+                      ? "bg-blue-50 text-blue-700 border-blue-200"
+                      : "bg-white text-gray-600 border-gray-200 hover:bg-gray-50 hover:border-gray-300"
+                  }`}
+                >
+                  {label}
+                </button>
               ))}
-              {freshness === "custom" && (
-                <input type="text" value={customRef} onChange={(e) => setCustomRef(e.target.value)} placeholder={i18nT("auto.components.dialog.NewLoopDialog.origin_main_a1b2c3d_v1_2")}
-                  className="mt-1 w-full px-3 py-2 text-sm border border-gray-300 rounded outline-none focus:border-gray-500" />
-              )}
             </div>
+            <div className="text-[11px] text-gray-500 mt-1.5">
+              {freshness === "latest" && "Sync to newest — adds ~1-2s"}
+              {freshness === "cached" && "Use local copy — fastest, may be stale"}
+              {freshness === "custom" && "A git ref / commit — reproducible snapshot"}
+            </div>
+            {freshness === "custom" && (
+              <input type="text" value={customRef} onChange={(e) => setCustomRef(e.target.value)} placeholder={i18nT("auto.components.dialog.NewLoopDialog.origin_main_a1b2c3d_v1_2")}
+                className="mt-1 w-full px-3 py-2 text-sm border border-gray-300 rounded outline-none focus:border-gray-500" />
+            )}
           </DialogField>
 
           <DialogField label={i18nT("auto.components.dialog.NewLoopDialog.name")} hint="Optional — leave empty and the loop will auto-name itself after the first turn.">
@@ -329,6 +337,7 @@ export function NewLoopDialog({
               className="w-full px-3 py-2.5 sm:py-1.5 text-base sm:text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
             />
           </DialogField>
+          </div>
         </form>
 
         {/* Sticky footer — always visible */}

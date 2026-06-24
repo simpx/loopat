@@ -27,9 +27,10 @@ import {
 import { useChatWebSocket, type ChatWsEvent } from "../useChatWebSocket"
 import { useTranslation } from "react-i18next"
 
-const LS_OPEN = "loopat:floating-dm-open"
 const LS_CONV = "loopat:floating-dm-conv"
-const LS_POS = "loopat:floating-dm-pos"
+// Bumped to -v2 when the anchor switched from {bottom,right} to {bottom,left};
+// the old key's shape is incompatible, so dropping it resets to the new default.
+const LS_POS = "loopat:floating-dm-pos-v2"
 
 function formatTime(ts: number): string {
   const d = new Date(ts)
@@ -46,7 +47,9 @@ export function FloatingDm({ me }: { me: string }) {
   const { t: i18nT } = useTranslation()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
-  const [open, setOpen] = useState(() => localStorage.getItem(LS_OPEN) === "1")
+  // Intentionally NOT persisted — a page refresh should always dismiss the
+  // panel back to the bubble, rather than re-popping it open.
+  const [open, setOpen] = useState(false)
   const [activeConvId, setActiveConvId] = useState<string | null>(() => localStorage.getItem(LS_CONV))
   const [showPicker, setShowPicker] = useState(false)
 
@@ -58,19 +61,21 @@ export function FloatingDm({ me }: { me: string }) {
   const messagesEndRef = useRef<HTMLDivElement | null>(null)
 
   // ── drag + position ──
-  const [pos, setPos] = useState<{ bottom: number; right: number }>(() => {
+  const [pos, setPos] = useState<{ bottom: number; left: number }>(() => {
     try {
       const saved = localStorage.getItem(LS_POS)
       if (saved) return JSON.parse(saved)
     } catch {}
-    return { bottom: isMobile ? 96 : 80, right: 20 }
+    // Default to the bottom-left, hugging the loops sidebar and far from the
+    // centered composer so the bubble never overlaps the message input.
+    return { bottom: isMobile ? 96 : 80, left: 20 }
   })
   const posRef = useRef(pos)
   posRef.current = pos
   const [dragging, setDragging] = useState(false)
   const dragRef = useRef<{
     startX: number; startY: number
-    startBottom: number; startRight: number
+    startBottom: number; startLeft: number
     moved: boolean
   } | null>(null)
 
@@ -78,7 +83,7 @@ export function FloatingDm({ me }: { me: string }) {
     ;(e.currentTarget as HTMLElement).setPointerCapture(e.pointerId)
     dragRef.current = {
       startX: e.clientX, startY: e.clientY,
-      startBottom: posRef.current.bottom, startRight: posRef.current.right,
+      startBottom: posRef.current.bottom, startLeft: posRef.current.left,
       moved: false,
     }
   }, [])
@@ -95,7 +100,7 @@ export function FloatingDm({ me }: { me: string }) {
     }
     setPos({
       bottom: Math.max(8, Math.min(window.innerHeight - 56, d.startBottom - dy)),
-      right: Math.max(8, Math.min(window.innerWidth - 56, d.startRight - dx)),
+      left: Math.max(8, Math.min(window.innerWidth - 56, d.startLeft + dx)),
     })
   }, [])
 
@@ -121,7 +126,6 @@ export function FloatingDm({ me }: { me: string }) {
   const active = useMemo(() => dms.find((c) => c.id === activeConvId) ?? null, [dms, activeConvId])
 
   // persist
-  useEffect(() => { localStorage.setItem(LS_OPEN, open ? "1" : "0") }, [open])
   useEffect(() => {
     if (activeConvId) localStorage.setItem(LS_CONV, activeConvId)
     else localStorage.removeItem(LS_CONV)
@@ -258,6 +262,18 @@ export function FloatingDm({ me }: { me: string }) {
 
   if (!me) return null
 
+  // The bubble and the panel share the same {bottom,left} anchor, but the
+  // panel is a large box (22rem × 32rem) that grows up-and-right from its
+  // bottom-left corner. Reusing the raw anchor lets the panel — and its close
+  // button in the header — overflow off the top/right edge when the bubble was
+  // dragged near the top/right, leaving it impossible to close. Clamp the panel
+  // anchor so the whole box always stays inside the viewport. clamp() falls
+  // back to the min (0.5rem) on very small viewports and re-evaluates on resize.
+  const panelStyle = {
+    bottom: `clamp(0.5rem, ${pos.bottom}px, calc(100dvh - 32rem - 0.5rem))`,
+    left: `clamp(0.5rem, ${pos.left}px, calc(100vw - 22rem - 0.5rem))`,
+  }
+
   return (
     <>
       {!open && (
@@ -266,7 +282,7 @@ export function FloatingDm({ me }: { me: string }) {
           onPointerDown={onBubblePointerDown}
           onPointerMove={onBubblePointerMove}
           onPointerUp={onBubblePointerUp}
-          style={{ bottom: pos.bottom, right: pos.right }}
+          style={{ bottom: pos.bottom, left: pos.left }}
           className={
             "fixed z-30 w-12 h-12 rounded-full flex items-center justify-center shadow-lg select-none touch-none transition-opacity duration-200 " +
             (dragging
@@ -287,7 +303,7 @@ export function FloatingDm({ me }: { me: string }) {
       )}
 
       {open && (
-        <div style={{ bottom: pos.bottom, right: pos.right }} className="fixed z-30 w-[22rem] max-w-[calc(100vw-2.5rem)] h-[32rem] max-h-[calc(100dvh-2.5rem)] bg-white rounded-lg shadow-2xl border border-gray-200 flex flex-col overflow-hidden">
+        <div style={panelStyle} className="fixed z-30 w-[22rem] max-w-[calc(100vw-2.5rem)] h-[32rem] max-h-[calc(100dvh-2.5rem)] bg-white rounded-lg shadow-2xl border border-gray-200 flex flex-col overflow-hidden">
           <header className="h-10 shrink-0 border-b border-gray-200 px-2 flex items-center gap-1">
             {active ? (
               <button
