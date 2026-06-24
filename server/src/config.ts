@@ -654,17 +654,22 @@ export function getModelByTier(
   provider: ProviderConfig,
   tier: ModelTier,
 ): ModelEntry | undefined {
-  const exact = provider.models.find(m => resolveTier(m) === tier)
+  // Only consider enabled models — a disabled model is unusable, so never hand
+  // one back as a tier match. If the provider has no enabled models, fall back
+  // to the full list so a misconfigured provider still resolves *something*.
+  const enabled = provider.models.filter(m => m.enabled !== false)
+  const pool = enabled.length > 0 ? enabled : provider.models
+  const exact = pool.find(m => resolveTier(m) === tier)
   if (exact) return exact
   const fallbackOrder: ModelTier[] =
     tier === "haiku"  ? ["sonnet", "opus"] :
     tier === "opus"   ? ["sonnet"] :
                         ["opus", "haiku"]
   for (const fb of fallbackOrder) {
-    const m = provider.models.find(m => resolveTier(m) === fb)
+    const m = pool.find(m => resolveTier(m) === fb)
     if (m) return m
   }
-  return provider.models[0]
+  return pool[0]
 }
 
 /**

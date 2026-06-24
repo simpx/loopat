@@ -115,7 +115,11 @@ ${firstUser}${assistantBlock}`
 const AUTH_FAILED = Symbol("auth_failed")
 
 async function callForTitle(provider: ProviderConfig, userPrompt: string): Promise<string | null | typeof AUTH_FAILED> {
-  const activeModel = getModelByTier(provider, "haiku") ?? provider.models[0]
+  // getModelByTier already prefers enabled models; the outer fallback stays
+  // enabled-aware too so a disabled models[0] is never used.
+  const activeModel = getModelByTier(provider, "haiku")
+    ?? provider.models.find(m => m.enabled !== false)
+    ?? provider.models[0]
   if (!activeModel?.id) return AUTH_FAILED
   const url = provider.baseUrl.replace(/\/+$/, "") + "/v1/messages"
   const ctrl = new AbortController()
