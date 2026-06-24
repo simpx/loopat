@@ -25,7 +25,7 @@ function isoToLocalInput(iso: string): string {
   return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
 }
 
-export function SchedulesSection() {
+export function SchedulesSection({ isAdmin = false }: { isAdmin?: boolean }) {
   const [tasks, setTasks] = useState<ScheduledTask[]>([])
   const [showNew, setShowNew] = useState(false)
   const load = () => listSchedules().then(setTasks)
@@ -43,13 +43,13 @@ export function SchedulesSection() {
         按计划自动在 loop 里跑一个 prompt——可新建独立 loop（周期作业）或续跑指定 loop。无人值守、bypassPermissions。
       </p>
 
-      {showNew && <TaskForm onDone={() => { setShowNew(false); load() }} onCancel={() => setShowNew(false)} />}
+      {showNew && <TaskForm isAdmin={isAdmin} onDone={() => { setShowNew(false); load() }} onCancel={() => setShowNew(false)} />}
 
       {tasks.length === 0 ? (
         <div className="text-[11px] text-gray-400 italic">还没有定时任务</div>
       ) : (
         <div className="space-y-1.5">
-          {tasks.map((t) => <TaskRow key={t.id} task={t} onChanged={load} />)}
+          {tasks.map((t) => <TaskRow key={t.id} task={t} isAdmin={isAdmin} onChanged={load} />)}
         </div>
       )}
     </div>
@@ -61,7 +61,7 @@ export function SchedulesSection() {
  * updateSchedule, hides the loopId input — switching targets mid-life is an
  * edge case with backend clear-semantics quirks; route through API for that).
  */
-function TaskForm({ initial, onDone, onCancel }: { initial?: ScheduledTask; onDone: () => void; onCancel?: () => void }) {
+function TaskForm({ initial, isAdmin = false, onDone, onCancel }: { initial?: ScheduledTask; isAdmin?: boolean; onDone: () => void; onCancel?: () => void }) {
   const editing = !!initial
   const [label, setLabel] = useState(initial?.label ?? "")
   const [prompt, setPrompt] = useState(initial?.prompt ?? "")
@@ -71,8 +71,14 @@ function TaskForm({ initial, onDone, onCancel }: { initial?: ScheduledTask; onDo
   const [everyMinutes, setEvery] = useState(initial?.schedule.kind === "interval" ? initial.schedule.everyMinutes : 60)
   const [time, setTime] = useState(initial?.schedule.kind === "daily" ? initial.schedule.time : "09:00")
   const [expr, setExpr] = useState(initial?.schedule.kind === "cron" ? initial.schedule.expr : "0 9 * * *")
+  const [mountAllLoops, setMountAllLoops] = useState(!!initial?.newLoop?.mountAllLoops)
   const [busy, setBusy] = useState(false)
   const [err, setErr] = useState<string | null>(null)
+
+  // mountAllLoops only applies to "new loop" mode (no loopId). In edit mode the
+  // target type is fixed; in create mode it flips with the loopId input.
+  const targetsNewLoop = editing ? !initial!.loopId : !loopId.trim()
+  const showMountAllLoops = isAdmin && targetsNewLoop
 
   const buildSchedule = (): Schedule => {
     if (kind === "once") return { kind, at: at ? new Date(at).toISOString() : new Date(Date.now() + 60000).toISOString() }
@@ -80,12 +86,21 @@ function TaskForm({ initial, onDone, onCancel }: { initial?: ScheduledTask; onDo
     if (kind === "daily") return { kind, time }
     return { kind: "cron", expr }
   }
+  // Only send newLoop when we're actually managing the admin checkbox here.
+  // Non-admins and continue-loop edits must NOT include it (else a non-admin
+  // editing a pre-existing mountAllLoops task would be 403'd by the server
+  // gate). Preserve sibling newLoop fields the UI doesn't expose.
+  const buildNewLoop = () => {
+    if (!showMountAllLoops) return undefined
+    return { ...(initial?.newLoop ?? {}), mountAllLoops }
+  }
   const submit = async () => {
     if (!prompt.trim() || busy) return
     setBusy(true); setErr(null)
+    const newLoop = buildNewLoop()
     const r = editing
-      ? await updateSchedule(initial!.id, { label: label.trim() || undefined, prompt: prompt.trim(), schedule: buildSchedule() })
-      : await createSchedule({ label: label.trim() || undefined, prompt: prompt.trim(), loopId: loopId.trim() || undefined, schedule: buildSchedule() })
+      ? await updateSchedule(initial!.id, { label: label.trim() || undefined, prompt: prompt.trim(), schedule: buildSchedule(), ...(newLoop ? { newLoop } : {}) })
+      : await createSchedule({ label: label.trim() || undefined, prompt: prompt.trim(), loopId: loopId.trim() || undefined, schedule: buildSchedule(), ...(newLoop ? { newLoop } : {}) })
     setBusy(false)
     if (!r.ok) { setErr(r.error ?? (editing ? "保存失败" : "创建失败")); return }
     onDone()
@@ -128,6 +143,14 @@ function TaskForm({ initial, onDone, onCancel }: { initial?: ScheduledTask; onDo
           <input type="datetime-local" value={at} onChange={(e) => setAt(e.target.value)} className="h-7 px-1.5 rounded border border-gray-200 text-[12px]" />
         )}
       </div>
+      {showMountAllLoops && (
+        <label className="flex items-start gap-1.5 text-[11px] text-gray-600 cursor-pointer select-none">
+          <input type="checkbox" checked={mountAllLoops} onChange={(e) => setMountAllLoops(e.target.checked)} className="mt-0.5 h-3 w-3" />
+          <span>
+            将 <span className="font-mono">/loopat/loops/</span> 只读挂载到新 loop（cross-loop distill 用，admin only）
+          </span>
+        </label>
+      )}
       {err && <div className="text-[11px] text-red-600 break-all">{err}</div>}
       <div className="flex justify-end gap-2">
         {onCancel && (
@@ -143,7 +166,7 @@ function TaskForm({ initial, onDone, onCancel }: { initial?: ScheduledTask; onDo
   )
 }
 
-function TaskRow({ task, onChanged }: { task: ScheduledTask; onChanged: () => void }) {
+function TaskRow({ task, isAdmin = false, onChanged }: { task: ScheduledTask; isAdmin?: boolean; onChanged: () => void }) {
   const [busy, setBusy] = useState(false)
   const [editing, setEditing] = useState(false)
   const toggle = async () => { setBusy(true); await updateSchedule(task.id, { enabled: !task.enabled }); setBusy(false); onChanged() }
@@ -157,6 +180,11 @@ function TaskRow({ task, onChanged }: { task: ScheduledTask; onChanged: () => vo
           <span className={`inline-block w-1.5 h-1.5 rounded-full ${task.enabled ? "bg-green-500" : "bg-gray-300"}`} />
           <span className="text-[12px] font-medium text-gray-700 shrink-0">{task.label}</span>
           <span className="text-[11px] text-gray-400 truncate">{describe(task.schedule)}{task.loopId ? " · 续跑指定 loop" : " · 新建 loop"}</span>
+          {task.newLoop?.mountAllLoops && (
+            <span className="text-[10px] px-1.5 py-0.5 rounded bg-amber-50 text-amber-700 border border-amber-200 shrink-0" title="cross-loop distill: 挂载 /loopat/loops/ 只读">
+              all-loops ro
+            </span>
+          )}
         </span>
         <span className="flex items-center gap-2 shrink-0 text-[11px]">
           <button onClick={run} disabled={busy} className="text-gray-600 hover:text-gray-900">run now</button>
@@ -172,7 +200,7 @@ function TaskRow({ task, onChanged }: { task: ScheduledTask; onChanged: () => vo
       </div>
       {editing && (
         <div className="pt-1">
-          <TaskForm initial={task} onDone={() => { setEditing(false); onChanged() }} onCancel={() => setEditing(false)} />
+          <TaskForm initial={task} isAdmin={isAdmin} onDone={() => { setEditing(false); onChanged() }} onCancel={() => setEditing(false)} />
         </div>
       )}
     </div>

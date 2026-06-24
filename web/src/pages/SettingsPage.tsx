@@ -338,7 +338,7 @@ export function SettingsPage() {
                     <ApiTokensSection />
                   )}
                   {active === "schedules" && (
-                    <SchedulesSection />
+                    <SchedulesSection isAdmin={isAdmin} />
                   )}
                   {active === "admin-users" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><UsersPanel currentUserId={ws.currentUser?.id ?? ""} /></div>
