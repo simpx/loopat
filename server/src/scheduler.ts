@@ -175,6 +175,22 @@ export async function listSchedules(userId: string): Promise<ScheduledTaskView[]
     .sort((a, b) => (a.createdAt < b.createdAt ? 1 : -1))
 }
 
+// A task whose prompt expects the cross-loop view (it reads `/loopat/loops`
+// or talks about mountAllLoops) but doesn't actually request the mount fires
+// an empty run: the loop opens, finds `/loopat/loops` missing, and gives up.
+// That exact drift bit the "知识保鲜" task — its prompt claimed the mount was
+// on while newLoop was `{}`. Auto-correct on save so prompt and config can't
+// diverge: new-loop tasks with cross-loop intent in the prompt get
+// mountAllLoops forced on. (No-op for tasks targeting an existing loopId —
+// there's no newLoop to mount.)
+const CROSS_LOOP_HINT = /\/loopat\/loops|mountAllLoops|mount_all_loops|cross-loop|cross loop|跨\s*loop/i
+function autoEnableCrossLoopMount(task: ScheduledTask): void {
+  if (task.loopId || !task.newLoop || task.newLoop.mountAllLoops) return
+  if (CROSS_LOOP_HINT.test(task.prompt)) {
+    task.newLoop = { ...task.newLoop, mountAllLoops: true }
+  }
+}
+
 export async function createSchedule(userId: string, input: {
   label?: string; prompt: string; loopId?: string;
   newLoop?: { repo?: string; profiles?: string[]; vault?: string; mountAllLoops?: boolean };
@@ -195,6 +211,7 @@ export async function createSchedule(userId: string, input: {
     createdAt: new Date(now).toISOString(),
     nextRunAt: computeNextRun(input.schedule, now) ?? undefined,
   }
+  autoEnableCrossLoopMount(task)
   return withLock(async () => {
     const f = await read()
     f.schedules[task.id] = task
@@ -218,6 +235,9 @@ export async function updateSchedule(userId: string, id: string, patch: {
     if (patch.newLoop !== undefined && !t.loopId) t.newLoop = patch.newLoop
     if (patch.schedule) t.schedule = patch.schedule
     if (typeof patch.enabled === "boolean") t.enabled = patch.enabled
+    // Re-apply cross-loop auto-correct: a prompt or newLoop edit may have just
+    // introduced cross-loop intent (or cleared the mount), so keep them in sync.
+    autoEnableCrossLoopMount(t)
     // Recompute next run whenever schedule/enabled changed.
     t.nextRunAt = t.enabled ? (computeNextRun(t.schedule, Date.now()) ?? undefined) : undefined
     await write(f)
