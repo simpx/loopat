@@ -117,12 +117,6 @@ export type ProviderConfigDisk = {
   /** Provider-level context-window override. */
   maxContextTokens?: number
   enabled?: boolean       // provider-level toggle, default true
-  /** Per-tier model. Written → passed as ANTHROPIC_DEFAULT_*_MODEL; absent → CC native. */
-  opus_model?: string
-  sonnet_model?: string
-  haiku_model?: string
-  /** Subagent model → CLAUDE_CODE_SUBAGENT_MODEL. Absent → CC native. */
-  agent_model?: string
 }
 
 /** Runtime/resolved shape — apiKey is the actual string after resolution. */
@@ -146,10 +140,6 @@ export type ProviderConfig = {
    */
   maxContextTokens?: number
   enabled: boolean
-  opus_model?: string
-  sonnet_model?: string
-  haiku_model?: string
-  agent_model?: string
 }
 
 export type RemoteSpec = {
@@ -589,10 +579,6 @@ export async function loadPersonalConfig(
       enabled: p.enabled !== false,
       ...(p.authScheme === "bearer" ? { authScheme: "bearer" as const } : {}),
       ...(p.maxContextTokens ? { maxContextTokens: p.maxContextTokens } : {}),
-      ...(typeof p.opus_model === "string" && p.opus_model ? { opus_model: p.opus_model } : {}),
-      ...(typeof p.sonnet_model === "string" && p.sonnet_model ? { sonnet_model: p.sonnet_model } : {}),
-      ...(typeof p.haiku_model === "string" && p.haiku_model ? { haiku_model: p.haiku_model } : {}),
-      ...(typeof p.agent_model === "string" && p.agent_model ? { agent_model: p.agent_model } : {}),
     }
   }
 
@@ -805,11 +791,6 @@ export async function savePersonalDisk(
       if (p.authScheme !== undefined && p.authScheme !== "bearer") {
         return { ok: false, error: `provider "${name}" authScheme must be "bearer" if set` }
       }
-      for (const f of ["opus_model", "sonnet_model", "haiku_model", "agent_model"] as const) {
-        if (p[f] !== undefined && (typeof p[f] !== "string" || !p[f])) {
-          return { ok: false, error: `provider "${name}" ${f} must be a non-empty string` }
-        }
-      }
     }
     const defName = patch.providers.default
     if (typeof defName === "string" && defName) {
@@ -1018,7 +999,7 @@ async function readPersonalDisk(user: string): Promise<PersonalConfigDisk> {
  */
 export async function savePersonalConfig(user: string, cfg: {
   default?: string
-  providers?: Record<string, { model?: string; models?: ModelEntryDisk[]; baseUrl: string; apiKey?: string; authScheme?: "bearer"; maxContextTokens?: number; enabled?: boolean; opus_model?: string; sonnet_model?: string; haiku_model?: string; agent_model?: string }>
+  providers?: Record<string, { model?: string; models?: ModelEntryDisk[]; baseUrl: string; apiKey?: string; authScheme?: "bearer"; maxContextTokens?: number; enabled?: boolean }>
 }): Promise<void> {
   const disk = await readPersonalDisk(user)
   const existingDefault = typeof disk.providers.default === "string" ? disk.providers.default : ""
@@ -1061,10 +1042,6 @@ export async function savePersonalConfig(user: string, cfg: {
         ...(p.authScheme === "bearer" ? { authScheme: "bearer" as const } : {}),
         ...(p.maxContextTokens ? { maxContextTokens: p.maxContextTokens } : {}),
         ...(p.enabled === false ? { enabled: false } : {}),
-        ...(p.opus_model ? { opus_model: p.opus_model } : {}),
-        ...(p.sonnet_model ? { sonnet_model: p.sonnet_model } : {}),
-        ...(p.haiku_model ? { haiku_model: p.haiku_model } : {}),
-        ...(p.agent_model ? { agent_model: p.agent_model } : {}),
       }
     }
     disk.providers = rebuilt

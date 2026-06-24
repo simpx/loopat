@@ -438,34 +438,26 @@ export async function buildLoopEnv(opts: {
   if (resolved) {
     env.ANTHROPIC_API_KEY = resolved.provider.apiKey
     env.ANTHROPIC_BASE_URL = resolved.provider.baseUrl
-    // Per-tier / subagent models: written → pass native CC env; absent → CC defaults.
     const pv = resolved.provider
-    if (pv.opus_model) env.ANTHROPIC_DEFAULT_OPUS_MODEL = pv.opus_model
-    if (pv.sonnet_model) env.ANTHROPIC_DEFAULT_SONNET_MODEL = pv.sonnet_model
-    if (pv.haiku_model) env.ANTHROPIC_DEFAULT_HAIKU_MODEL = pv.haiku_model
-    if (pv.agent_model) env.CLAUDE_CODE_SUBAGENT_MODEL = pv.agent_model
 
-    // Default every CC model-tier env var (the four ANTHROPIC_DEFAULT_* tiers
-    // plus the subagent tier) to the user-selected provider+model. Most gateway
-    // providers serve only the picked model, so
-    // CC's built-in default tier names would 400/403 ("model not found" /
-    // "access denied"). Pinning every tier to the selected model keeps every
-    // CC request — including background/subagent ones — on a model the
-    // provider actually exposes.
+    // Resolve the single model every CC tier should default to. Most gateway
+    // providers serve only the picked model, so CC's built-in tier names
+    // (sonnet/opus/haiku/fable) and any subagent tier would 400/403 ("model not
+    // found" / "access denied"). We pin every tier env var to one resolved model
+    // so all CC requests — including background and subagent ones whose
+    // frontmatter omits a model — land on a model the provider actually exposes.
     //
     // Resolution mirrors session.ts: explicit loop modelId override → personal
     // default's modelId (when it points at this provider) → provider's first
     // model. The candidate is validated against the provider's model list so a
-    // stale or cross-provider override doesn't pin every tier to a model this
-    // provider can't serve (which would 400 every request); on mismatch we fall
-    // back to the provider's first model.
+    // stale or cross-provider override falls back to the provider's first model.
     //
     // Per-tier precedence (highest→lowest):
-    //   1. explicit per-tier provider config (opus_model / sonnet_model /
-    //      haiku_model / agent_model — set above; overwrites vault env when present)
-    //   2. user vault env (ANTHROPIC_DEFAULT_*_MODEL / CLAUDE_CODE_SUBAGENT_MODEL
-    //      spread into `env` above)
-    //   3. selected model (filled here only when the tier is still unset)
+    //   1. user vault env (ANTHROPIC_DEFAULT_*_MODEL / CLAUDE_CODE_SUBAGENT_MODEL):
+    //      seeded into `env` from pCfg.vaultEnvs above and preserved by the
+    //      `=== undefined` guard. A user who follows Claude's docs and sets a
+    //      tier env var keeps full control — it wins over the selected model.
+    //   2. selected model (resolved below): fills every tier the user left unset.
     const personalDefault = parseDefault(pCfg.default)
     let candidate = opts.modelIdOverride
     if (!candidate && personalDefault.modelId && personalDefault.providerName === resolved.name) {
@@ -480,24 +472,25 @@ export async function buildLoopEnv(opts: {
       `provider=${resolved.name} → final=${selectedModel ?? "(provider default)"}`,
     )
 
-    // Log user-explicitly-configured model tier env vars (from vaultEnvs only).
-    const USER_MODEL_VARS = [
+    const MODEL_TIER_VARS = [
       "ANTHROPIC_DEFAULT_SONNET_MODEL",
       "ANTHROPIC_DEFAULT_OPUS_MODEL",
       "ANTHROPIC_DEFAULT_HAIKU_MODEL",
       "ANTHROPIC_DEFAULT_FABLE_MODEL",
       "CLAUDE_CODE_SUBAGENT_MODEL",
     ] as const
-    const userConfigured = USER_MODEL_VARS.filter(k => pCfg.vaultEnvs[k] !== undefined)
+
+    // User-set tier env vars take precedence; log them so the override is visible.
+    const userConfigured = MODEL_TIER_VARS.filter(k => pCfg.vaultEnvs[k] !== undefined)
     if (userConfigured.length > 0) {
       console.log(
-        `[loop:${tag}] user-configured model vars: ` +
+        `[loop:${tag}] user-configured model vars (take precedence over selected): ` +
         userConfigured.map(k => `${k}=${pCfg.vaultEnvs[k]}`).join(" "),
       )
     }
 
     if (selectedModel) {
-      for (const k of USER_MODEL_VARS) {
+      for (const k of MODEL_TIER_VARS) {
         if (env[k] === undefined) env[k] = selectedModel
       }
     }

@@ -659,6 +659,26 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
           </div>
         </div>
       </div>
+      {/* Per-tier model override notice: by default every CC tier follows the
+          selected model; advanced users can pin tiers via env vars. */}
+      <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 flex items-start gap-2">
+        <AlertCircle size={16} className="text-gray-500 mt-0.5 shrink-0" />
+        <div className="text-[13px] text-gray-700 flex-1">
+          <div className="font-medium">Per-tier model overrides</div>
+          <div className="text-[12px] text-gray-600 mt-0.5">
+            By default, every Claude Code model tier (Opus, Sonnet, Haiku, and subagents) uses the model you select here. If you need to pin a specific tier to a different model, set the corresponding environment variable as described in the{" "}
+            <a
+              href="https://docs.claude.com/en/docs/claude-code/settings#environment-variables"
+              target="_blank"
+              rel="noreferrer"
+              className="underline"
+            >
+              Claude Code docs
+            </a>{" "}
+            (e.g. <code className="font-mono">ANTHROPIC_DEFAULT_SONNET_MODEL</code>, <code className="font-mono">CLAUDE_CODE_SUBAGENT_MODEL</code>). When such a model env var is present, it takes precedence over the selected model.
+          </div>
+        </div>
+      </div>
       <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
       <SortableContext items={names} strategy={verticalListSortingStrategy}>
       {names.map((name) => {
