@@ -41,7 +41,7 @@ import { AdminUsagePanel } from "../components/settings/AdminUsagePanel"
 import { getAdminPresets, normalizePresetModel, type ProviderPreset } from "../api"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
-import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, Bookmark, GripVertical, Clock } from "lucide-react"
+import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, Bookmark, GripVertical, Clock, ChevronDown, ChevronRight } from "lucide-react"
 import { DndContext, closestCenter, PointerSensor, TouchSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
 import { SortableContext, useSortable, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
@@ -405,6 +405,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   const [testError, setTestError] = useState<Record<string, string>>({})
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([])
   const [providerOrder, setProviderOrder] = useState<string[]>([])
+  const [tierHintOpen, setTierHintOpen] = useState(false)
   const dndSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
@@ -659,14 +660,24 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
           </div>
         </div>
       </div>
-      {/* Per-tier model override notice: by default every CC tier follows the
-          selected model; advanced users can pin tiers via env vars. */}
-      <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3 flex items-start gap-2">
-        <AlertCircle size={16} className="text-gray-500 mt-0.5 shrink-0" />
-        <div className="text-[13px] text-gray-700 flex-1">
-          <div className="font-medium">Per-tier model overrides</div>
-          <div className="text-[12px] text-gray-600 mt-0.5">
-            By default, every Claude Code model tier (Opus, Sonnet, Haiku, and subagents) uses the model you select here. If you need to pin a specific tier to a different model, set the corresponding environment variable as described in the{" "}
+      {/* Per-tier model override notice: collapsible, default collapsed. By
+          default every CC tier follows the composer-selected model; advanced
+          users can pin tiers via env vars. */}
+      <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
+        <button
+          type="button"
+          onClick={() => setTierHintOpen((o) => !o)}
+          className="flex items-center gap-2 w-full text-left"
+        >
+          <AlertCircle size={16} className="text-gray-500 shrink-0" />
+          <span className="text-[13px] font-medium text-gray-700 flex-1">Per-tier model overrides</span>
+          {tierHintOpen
+            ? <ChevronDown size={15} className="text-gray-400 shrink-0" />
+            : <ChevronRight size={15} className="text-gray-400 shrink-0" />}
+        </button>
+        {tierHintOpen && (
+          <div className="text-[12px] text-gray-600 mt-2 pl-6">
+            By default, every Claude Code model tier (Opus, Sonnet, Haiku, and subagents) uses the model you select in the composer. If you need to pin a specific tier to a different model, set the corresponding environment variable as described in the{" "}
             <a
               href="https://docs.claude.com/en/docs/claude-code/settings#environment-variables"
               target="_blank"
@@ -675,9 +686,9 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
             >
               Claude Code docs
             </a>{" "}
-            (e.g. <code className="font-mono">ANTHROPIC_DEFAULT_SONNET_MODEL</code>, <code className="font-mono">CLAUDE_CODE_SUBAGENT_MODEL</code>). When such a model env var is present, it takes precedence over the selected model.
+            (e.g. <code className="rounded bg-gray-200/70 px-1 py-0.5 font-mono text-[11px] text-gray-800">ANTHROPIC_DEFAULT_SONNET_MODEL</code>, <code className="rounded bg-gray-200/70 px-1 py-0.5 font-mono text-[11px] text-gray-800">CLAUDE_CODE_SUBAGENT_MODEL</code>). When such a model env var is present, it takes precedence over the selected model.
           </div>
-        </div>
+        )}
       </div>
       <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
       <SortableContext items={names} strategy={verticalListSortingStrategy}>
