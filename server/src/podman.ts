@@ -463,7 +463,12 @@ export async function buildLoopEnv(opts: {
     if (!candidate && personalDefault.modelId && personalDefault.providerName === resolved.name) {
       candidate = personalDefault.modelId
     }
-    const selectedModel = (candidate ? pv.models.find(m => m.id === candidate)?.id : undefined) ?? pv.models[0]?.id
+    // candidate is an explicit user choice — honor it even if disabled; the
+    // no-selection fallback prefers the first enabled model (never a disabled
+    // models[0]), mirroring getModelByTier.
+    const selectedModel = (candidate ? pv.models.find(m => m.id === candidate)?.id : undefined)
+      ?? pv.models.find(m => m.enabled !== false)?.id
+      ?? pv.models[0]?.id
 
     const tag = opts.loopId.slice(0, 8)
     console.log(
