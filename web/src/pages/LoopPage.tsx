@@ -746,7 +746,7 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
         }
       >
         {isPublic ? <Globe size={11} /> : <Lock size={11} />}
-        {isPublic ? "public" : "private"}
+        {isPublic ? i18nT("auto.pages.LoopPage.public") : i18nT("auto.pages.LoopPage.private")}
       </span>
     )
   }
@@ -761,7 +761,7 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
           className="inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[11px] text-gray-600 hover:bg-gray-100"
         >
           {copied ? <Check size={11} /> : <Copy size={11} />}
-          <span className="hidden md:inline">{copied ? "copied" : i18nT("auto.pages.LoopPage.copy_link")}</span>
+          <span className="hidden md:inline">{copied ? i18nT("auto.pages.LoopPage.copied") : i18nT("auto.pages.LoopPage.copy_link")}</span>
         </button>
       )}
       <button

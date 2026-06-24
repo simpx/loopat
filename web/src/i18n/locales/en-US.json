@@ -1385,7 +1385,9 @@
         "copied": "Copied",
         "copy_loopid": "Copy LoopId",
         "share": "share",
-        "shared": "shared"
+        "shared": "shared",
+        "public": "public",
+        "private": "private"
       },
       "MePage": {
         "not_logged_in": "not logged in",

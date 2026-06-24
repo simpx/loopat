@@ -1385,7 +1385,9 @@
         "copied": "已复制",
         "copy_loopid": "复制 LoopId",
         "share": "分享",
-        "shared": "已分享"
+        "shared": "已分享",
+        "public": "公开",
+        "private": "私有"
       },
       "MePage": {
         "not_logged_in": "未登录",
