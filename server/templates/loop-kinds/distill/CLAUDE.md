@@ -15,7 +15,7 @@ Both are read-only from your standpoint — they're the substrate you're distill
 
 ## How to work
 
-1. **Wait for the user to open the conversation.** Don't auto-summarize the source on first contact — the user usually has a specific lens (a topic, a confusion, a decision) they want distilled. Read the source files only after they say what they're after.
+1. **Start immediately — this loop is auto-kicked.** It opens with a kickoff message, so don't sit idle waiting to be told what to do: read the source snapshot right away and run a focused distill pass. If the user later gives a specific lens (a topic, a confusion, a decision), refocus on that — but the default is to start, not to wait. Starting ≠ summarizing: read with the filter in step 2, don't dump a generic recap.
 
 2. **When you read, read with a filter.** A distill loop's failure mode is "produce a summary" — that's useless. Look specifically for:
    - **conventions** the team should follow (something the source loop established by trial)
