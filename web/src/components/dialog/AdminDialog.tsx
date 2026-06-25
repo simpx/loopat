@@ -559,7 +559,7 @@ export function WorkspacePanel() {
                 onClick={() => remove(name)}
                 className="text-[11px] text-gray-400 hover:text-red-500 transition-colors shrink-0"
               >
-                remove
+                {i18nT("auto.components.dialog.AdminDialog.remove_provider")}
               </button>
             </div>
 
