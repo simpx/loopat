@@ -295,7 +295,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
               {p.remote && <span className="text-amber-600" title="proposal pushed from another machine">⇅ </span>}
               {p.branch.replace(/^loop\//, "").slice(0, 8)} · {p.subjects[0] ?? ""} {p.ahead > 1 ? `(+${p.ahead - 1})` : ""}
             </div>
-            <div className="flex items-center gap-1.5 flex-nowrap">
+            <div className="flex items-center gap-1.5 flex-nowrap min-w-0">
               <button
                 onClick={async () => {
                   setBusy({ branch: p.branch, action: "merge" }); setMsg(p.branch, null)
@@ -309,7 +309,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
                   else setMsg(p.branch, { ok: false, text: r.error ?? "merge failed" })
                 }}
                 disabled={busy !== null}
-                className="shrink-0 whitespace-nowrap px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
+                className="min-w-0 whitespace-nowrap overflow-hidden text-ellipsis px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
               >{busy?.branch === p.branch && busy.action === "merge" ? "merging…" : "merge"}</button>
               <button
                 onClick={async () => {
@@ -321,7 +321,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
                   else setMsg(p.branch, { ok: false, text: r.needsAuth ? `no access — ${r.error ?? "request access to the knowledge repo"}` : (r.error ?? "request failed") })
                 }}
                 disabled={busy !== null}
-                className="shrink-0 whitespace-nowrap px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40"
+                className="min-w-0 whitespace-nowrap overflow-hidden text-ellipsis px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40"
               >{busy?.branch === p.branch && busy.action === "review" ? "requesting…" : "request review"}</button>
               <button
                 onClick={async () => {
@@ -331,7 +331,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
                   if (!r.ok) setMsg(p.branch, { ok: false, text: r.needsAdmin ? "only an admin can discard a remote proposal" : (r.error ?? "discard failed") })
                 }}
                 disabled={busy !== null}
-                className="ml-auto shrink-0 whitespace-nowrap px-1.5 h-5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-40"
+                className="ml-auto min-w-0 whitespace-nowrap overflow-hidden text-ellipsis px-1.5 h-5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-40"
               >{busy?.branch === p.branch && busy.action === "discard" ? "discarding…" : "discard"}</button>
             </div>
             {m && (
