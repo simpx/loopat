@@ -275,18 +275,21 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
   const [proposals, setProposals] = useState<KnowledgeProposal[]>([])
   const [busy, setBusy] = useState<{ branch: string; action: string } | null>(null)
   const [msgs, setMsgs] = useState<Record<string, { ok: boolean; text: string; url?: string }>>({})
+  const [toast, setToast] = useState<string | null>(null)
   const setMsg = (branch: string, m: { ok: boolean; text: string; url?: string } | null) =>
     setMsgs((prev) => { const next = { ...prev }; if (m) next[branch] = m; else delete next[branch]; return next })
+  const flashToast = (text: string) => { setToast(text); setTimeout(() => setToast(null), 5000) }
 
   const refresh = useCallback(async () => {
     setProposals(await listKnowledgeProposals())
   }, [])
   useEffect(() => { void refresh() }, [refresh])
 
-  if (proposals.length === 0) return null
+  if (proposals.length === 0 && !toast) return null
   return (
     <div className="px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1.5 text-[11px]">
       <div className="text-gray-500 font-medium">proposals (review &amp; merge)</div>
+      {toast && <div className="text-emerald-600">{toast}</div>}
       {proposals.map((p) => {
         const m = msgs[p.branch]
         return (
@@ -295,18 +298,18 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
               {p.remote && <span className="text-amber-600" title="proposal pushed from another machine">⇅ </span>}
               {p.branch.replace(/^loop\//, "").slice(0, 8)} · {p.subjects[0] ?? ""} {p.ahead > 1 ? `(+${p.ahead - 1})` : ""}
             </div>
-            <div className="flex items-center gap-1.5">
+            <div className="flex items-center gap-1.5 flex-nowrap">
               <button
                 onClick={async () => {
                   setBusy({ branch: p.branch, action: "merge" }); setMsg(p.branch, null)
                   const r = await mergeKnowledgeProposal(p.branch)
                   setBusy(null)
-                  if (r.ok) { onMerged(); void refresh() }
+                  if (r.ok) { flashToast("merged successfully"); onMerged(); void refresh() }
                   else if (r.needsReview) setMsg(p.branch, { ok: false, text: 'no write access — use "request review"' })
                   else setMsg(p.branch, { ok: false, text: r.error ?? "merge failed" })
                 }}
                 disabled={busy !== null}
-                className="px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
+                className="shrink-0 whitespace-nowrap px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
               >{busy?.branch === p.branch && busy.action === "merge" ? "merging…" : "merge"}</button>
               <button
                 onClick={async () => {
@@ -318,7 +321,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
                   else setMsg(p.branch, { ok: false, text: r.needsAuth ? `no access — ${r.error ?? "request access to the knowledge repo"}` : (r.error ?? "request failed") })
                 }}
                 disabled={busy !== null}
-                className="px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40"
+                className="shrink-0 whitespace-nowrap px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40"
               >{busy?.branch === p.branch && busy.action === "review" ? "requesting…" : "request review"}</button>
               <button
                 onClick={async () => {
@@ -328,7 +331,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
                   if (!r.ok) setMsg(p.branch, { ok: false, text: r.needsAdmin ? "only an admin can discard a remote proposal" : (r.error ?? "discard failed") })
                 }}
                 disabled={busy !== null}
-                className="ml-auto px-1.5 h-5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-40"
+                className="ml-auto shrink-0 whitespace-nowrap px-1.5 h-5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-40"
               >{busy?.branch === p.branch && busy.action === "discard" ? "discarding…" : "discard"}</button>
             </div>
             {m && (
