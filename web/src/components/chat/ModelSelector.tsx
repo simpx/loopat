@@ -281,15 +281,15 @@ export default function ModelSelector() {
             <span className="flex items-center gap-1">
               <ArrowUp className="h-3 w-3" />
               <ArrowDown className="h-3 w-3" />
-              navigate
+              {i18nT("auto.components.chat.ModelSelector.navigate")}
             </span>
             <span className="flex items-center gap-1">
               <CornerDownLeft className="h-3 w-3" />
-              select
+              {i18nT("auto.components.chat.ModelSelector.select")}
             </span>
             <span className="flex items-center gap-1">
               <kbd className="px-1 py-0.5 rounded bg-gray-100 font-mono text-[9px]">esc</kbd>
-              close
+              {i18nT("auto.components.chat.ModelSelector.close")}
             </span>
           </div>
         </div>

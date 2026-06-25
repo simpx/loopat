@@ -750,7 +750,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                 onClick={() => remove(name)}
                 className="text-[11px] text-gray-400 hover:text-red-500 transition-colors shrink-0"
               >
-                remove
+                {i18nT("auto.pages.SettingsPage.remove_provider")}
               </button>
             </div>
 

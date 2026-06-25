@@ -75,7 +75,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
     // Edit: AppSecret may be blank (= unchanged); only name/AppKey required.
     const requireSecret = !form.id
     if (!form.name.trim() || !form.dingtalkClientId.trim() || (requireSecret && !form.dingtalkClientSecret.trim())) {
-      setNotice(requireSecret ? "name / AppKey / AppSecret are required" : "name / AppKey are required (leave AppSecret empty to keep it)")
+      setNotice(requireSecret ? i18nT("auto.components.settings.DingTalkBindingSection.name_appkey_appsecret_required") : i18nT("auto.components.settings.DingTalkBindingSection.name_appkey_required"))
       return
     }
     setBusy(true); setNotice(null)
@@ -90,7 +90,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
         }
         if (form.dingtalkClientSecret.trim()) patch.dingtalkClientSecret = form.dingtalkClientSecret
         const ok = await updateDingTalkBinding(form.id, patch)
-        setNotice(ok ? "Updated" : "Update failed")
+        setNotice(ok ? i18nT("auto.components.settings.DingTalkBindingSection.updated") : i18nT("auto.components.settings.DingTalkBindingSection.update_failed"))
       } else {
         const res = await createDingTalkBinding({
           name: form.name.trim(),
@@ -101,14 +101,15 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
           loopatVault: form.vault || undefined,
         })
         if (res.binding) {
-          setNotice("Created")
+          setNotice(i18nT("auto.components.settings.DingTalkBindingSection.created"))
           onTokensChanged?.()   // refresh the token list above (auto-gen'd token)
         } else {
-          // Failure: a token may still have been auto-generated (tokenOrphaned) — surface it.
           const orphan = res.tokenOrphaned
-            ? ` (token "${res.orphanedTokenLabel ?? ""}" was kept — delete it in the API Tokens list above)`
+            ? i18nT("auto.components.settings.DingTalkBindingSection.token_orphaned", { label: res.orphanedTokenLabel ?? "" })
             : ""
-          setNotice(res.error ? `Create failed: ${res.error}${orphan}` : `Create failed${orphan}`)
+          setNotice(res.error
+            ? i18nT("auto.components.settings.DingTalkBindingSection.create_failed", { error: res.error, orphan })
+            : i18nT("auto.components.settings.DingTalkBindingSection.create_failed_short", { orphan }))
           if (orphan) onTokensChanged?.()
         }
       }
@@ -185,7 +186,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
 
       {/* list */}
       {loading ? (
-        <div className="text-[11px] text-gray-400">loading…</div>
+        <div className="text-[11px] text-gray-400">{i18nT("auto.components.settings.DingTalkBindingSection.loading")}</div>
       ) : bindings.length === 0 ? (
         <div className="text-[11px] text-gray-400 italic">{i18nT("auto.components.settings.DingTalkBindingSection.no_connections_yet")}</div>
       ) : (
@@ -195,28 +196,28 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
               <div className="flex items-center gap-2">
                 <span className="text-[12px] font-medium text-gray-800 flex-1 truncate">{b.name}</span>
                 <span className={`text-[10px] px-1.5 py-0.5 rounded ${b.enabled ? "bg-green-100 text-green-700" : "bg-gray-100 text-gray-500"}`}>
-                  {b.enabled ? "enabled" : "disabled"}
+                  {b.enabled ? i18nT("auto.components.settings.DingTalkBindingSection.status_enabled") : i18nT("auto.components.settings.DingTalkBindingSection.status_disabled")}
                 </span>
               </div>
               <div className="text-[10px] text-gray-500 flex flex-wrap gap-x-3 gap-y-0.5">
-                <span>AppKey: <code className="bg-gray-50 px-1 rounded">{b.dingtalkClientId || "—"}</code></span>
-                <span>Token: <code className="bg-gray-50 px-1 rounded">{b.loopatToken || "—"}</code></span>
+                <span>{i18nT("auto.components.settings.DingTalkBindingSection.appkey_label")} <code className="bg-gray-50 px-1 rounded">{b.dingtalkClientId || "—"}</code></span>
+                <span>{i18nT("auto.components.settings.DingTalkBindingSection.token_label")} <code className="bg-gray-50 px-1 rounded">{b.loopatToken || "—"}</code></span>
                 {parseProfiles(b.loopatProfiles).length > 0 && (
-                  <span>profiles: {parseProfiles(b.loopatProfiles).join(", ")}</span>
+                  <span>{i18nT("auto.components.settings.DingTalkBindingSection.profiles_label")} {parseProfiles(b.loopatProfiles).join(", ")}</span>
                 )}
-                {b.loopatVault && <span>vault: {b.loopatVault}</span>}
+                {b.loopatVault && <span>{i18nT("auto.components.settings.DingTalkBindingSection.vault_label")} {b.loopatVault}</span>}
               </div>
               <div className="flex flex-wrap gap-1.5 pt-1">
-                <button onClick={() => onTest(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-50">test</button>
-                <button onClick={() => onToggle(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-50">{b.enabled ? "disable" : "enable"}</button>
-                <button onClick={() => onEdit(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-50">edit</button>
+                <button onClick={() => onTest(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-50">{i18nT("auto.components.settings.DingTalkBindingSection.test")}</button>
+                <button onClick={() => onToggle(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-50">{b.enabled ? i18nT("auto.components.settings.DingTalkBindingSection.disable") : i18nT("auto.components.settings.DingTalkBindingSection.enable")}</button>
+                <button onClick={() => onEdit(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-gray-300 hover:bg-gray-50 disabled:opacity-50">{i18nT("auto.components.settings.DingTalkBindingSection.edit")}</button>
                 {deleteConfirm === b.id ? (
                   <>
-                    <button onClick={() => onDelete(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded text-red-600 hover:text-red-800 font-medium disabled:opacity-50">confirm</button>
-                    <button onClick={() => setDeleteConfirm(null)} disabled={busy} className="text-[11px] h-6 px-2 rounded text-gray-400 hover:text-gray-600 disabled:opacity-50">cancel</button>
+                    <button onClick={() => onDelete(b)} disabled={busy} className="text-[11px] h-6 px-2 rounded text-red-600 hover:text-red-800 font-medium disabled:opacity-50">{i18nT("auto.components.settings.DingTalkBindingSection.confirm")}</button>
+                    <button onClick={() => setDeleteConfirm(null)} disabled={busy} className="text-[11px] h-6 px-2 rounded text-gray-400 hover:text-gray-600 disabled:opacity-50">{i18nT("auto.components.settings.DingTalkBindingSection.cancel_delete")}</button>
                   </>
                 ) : (
-                  <button onClick={() => setDeleteConfirm(b.id)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50">delete</button>
+                  <button onClick={() => setDeleteConfirm(b.id)} disabled={busy} className="text-[11px] h-6 px-2 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-50">{i18nT("auto.components.settings.DingTalkBindingSection.delete")}</button>
                 )}
               </div>
             </div>
@@ -226,7 +227,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
 
       {/* create / edit form */}
       <div className="border-t border-gray-100 pt-3 space-y-2">
-        <div className="text-[11px] font-medium text-gray-600">{form.id ? `Edit #${form.id}` : i18nT("auto.components.settings.DingTalkBindingSection.new_connection")}</div>
+        <div className="text-[11px] font-medium text-gray-600">{form.id ? i18nT("auto.components.settings.DingTalkBindingSection.edit_id", { id: form.id }) : i18nT("auto.components.settings.DingTalkBindingSection.new_connection")}</div>
         <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={i18nT("auto.components.settings.DingTalkBindingSection.name_e_g_frontend_bot")}
           className="w-full h-8 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500" />
         <input value={form.dingtalkClientId} onChange={(e) => setForm({ ...form, dingtalkClientId: e.target.value })} placeholder={i18nT("auto.components.settings.DingTalkBindingSection.dingtalk_appkey_robotcode_auto_equals_it")}
@@ -256,7 +257,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
           <span className="text-[11px] text-gray-500">{i18nT("auto.components.settings.DingTalkBindingSection.vault")}</span>
           <select value={form.vault} onChange={(e) => setForm({ ...form, vault: e.target.value })}
             className="h-7 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500">
-            <option value="">default</option>
+            <option value="">{i18nT("auto.components.settings.DingTalkBindingSection.default_vault")}</option>
             {availVaults.filter((v) => v !== "default").map((v) => <option key={v} value={v}>{v}</option>)}
           </select>
         </div>
