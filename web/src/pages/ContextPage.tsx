@@ -1451,7 +1451,11 @@ function ReposPane() {
     })
     setSaving(false)
     if (r.ok) {
-      setMsg({ ok: true, text: "Saved." })
+      if (r.pushed === false) {
+        setMsg({ ok: false, text: `Saved locally, but push failed: ${r.pushError ?? "unknown"}. Use the Push button under Personal to sync.` })
+      } else {
+        setMsg({ ok: true, text: "Saved and promoted." })
+      }
       await load()
     } else {
       setMsg({ ok: false, text: "Save failed: " + (r.error ?? "") })

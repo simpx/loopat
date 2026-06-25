@@ -3006,9 +3006,26 @@ app.put("/api/context/repos", requireAuth, async (c) => {
   // ② 保存到 personal config
   const sp = await savePersonalDisk(u, { repos, knowledge })
   if (!sp.ok) return c.json({ error: sp.error }, 400)
-  // ③ 立即触发 ensureUserContext，对比 URL 并执行 set-url 或 rm+clone
+  // ③ push 到 personal 远程仓——UI 按钮叫 "Save + promote"，本地保存后
+  // 必须 push 才算 promote。best-effort：本地写已成功，push 失败仅日志告警，
+  // 用户可在 Context/Personal 侧边栏手动 push。
+  let pushed = true
+  let pushError: string | undefined
+  try {
+    const pr = await pushPersonalToRemote(u)
+    if (!pr.ok) {
+      pushed = false
+      pushError = pr.error
+      console.warn(`[loopat] context/repos push after save (${u}): ${pr.error}`)
+    }
+  } catch (e: any) {
+    pushed = false
+    pushError = e?.message ?? String(e)
+    console.warn(`[loopat] context/repos push after save (${u}): ${pushError}`)
+  }
+  // ④ 立即触发 ensureUserContext，对比 URL 并执行 set-url 或 rm+clone
   await ensureUserContext(u).catch(() => {})
-  return c.json({ ok: true, repos, knowledge })
+  return c.json({ ok: true, repos, knowledge, pushed, pushError })
 })
 
 // ── topics ──
