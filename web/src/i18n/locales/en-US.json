@@ -445,9 +445,6 @@
           "no_messages_yet": "No messages yet"
         },
         "ModelSelector": {
-          "fail_signature_validation": "fail signature validation.\n\n",
-          "click_ok_to_remove_them_from_the_ai_s_cont": "Click OK to remove them from the AI's context (chat history stays). ",
-          "cancel_to_keep_the_current_provider": "Cancel to keep the current provider.",
           "arrowdown": "ArrowDown",
           "arrowup": "ArrowUp",
           "enter": "Enter",
@@ -1880,5 +1877,9 @@
         "description": "Paths to trust (comma-separated)"
       }
     }
+  },
+  "modelSelector": {
+    "switchThinkingWarning_one": "Switching between Claude and non-Claude models makes the {{count}} existing thinking block in this conversation fail signature validation.\n\nClick OK to remove them from the AI's context (chat history stays). Cancel to keep the current provider.",
+    "switchThinkingWarning_other": "Switching between Claude and non-Claude models makes the {{count}} existing thinking blocks in this conversation fail signature validation.\n\nClick OK to remove them from the AI's context (chat history stays). Cancel to keep the current provider."
   }
 }

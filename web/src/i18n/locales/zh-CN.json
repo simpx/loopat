@@ -444,9 +444,6 @@
           "no_messages_yet": "暂无消息"
         },
         "ModelSelector": {
-          "fail_signature_validation": "签名校验失败。\n\n",
-          "click_ok_to_remove_them_from_the_ai_s_cont": "点击 OK 将它们从 AI 上下文中移除（聊天历史会保留）。 ",
-          "cancel_to_keep_the_current_provider": "取消以保留当前 provider。",
           "arrowdown": "ArrowDown",
           "arrowup": "ArrowUp",
           "enter": "Enter",
@@ -1879,5 +1876,9 @@
         "description": "可信路径（逗号分隔）"
       }
     }
+  },
+  "modelSelector": {
+    "switchThinkingWarning_one": "在 Claude 与非 Claude 模型之间切换，会使本对话中已有的 {{count}} 个思考块签名校验失败。\n\n点击 OK 将它们从 AI 上下文中移除（聊天历史会保留）。取消以保留当前 provider。",
+    "switchThinkingWarning_other": "在 Claude 与非 Claude 模型之间切换，会使本对话中已有的 {{count}} 个思考块签名校验失败。\n\n点击 OK 将它们从 AI 上下文中移除（聊天历史会保留）。取消以保留当前 provider。"
   }
 }

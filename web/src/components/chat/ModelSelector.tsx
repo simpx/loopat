@@ -119,12 +119,7 @@ export default function ModelSelector() {
     if (item.provName === currentName && item.modelId === currentModel) return;
     const crossClaudeBoundary = isClaudeModel(currentModel) !== isClaudeModel(item.modelId);
     if (crossClaudeBoundary && thinkingBlockCount > 0 && loopId) {
-      const msg =
-        `Switching between Claude and non-Claude models makes the ${thinkingBlockCount} ` +
-        `existing thinking block${thinkingBlockCount === 1 ? "" : "s"} in this conversation ` +
-        i18nT("auto.components.chat.ModelSelector.fail_signature_validation") +
-        i18nT("auto.components.chat.ModelSelector.click_ok_to_remove_them_from_the_ai_s_cont") +
-        i18nT("auto.components.chat.ModelSelector.cancel_to_keep_the_current_provider");
+      const msg = i18nT("modelSelector.switchThinkingWarning", { count: thinkingBlockCount });
       if (!window.confirm(msg)) return;
       await stripThinkingBlocks(loopId);
     }
