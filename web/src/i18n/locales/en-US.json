@@ -1313,6 +1313,7 @@
         "review_opened": "review opened",
         "branch_pushed_open_a_pr_mr_by_hand": "branch pushed — open a PR/MR by hand",
         "request_review": "request review",
+        "merged_successfully": "Merged successfully.",
         "new_file": "New file",
         "new_folder": "New folder",
         "delete": "Delete",
