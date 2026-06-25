@@ -93,6 +93,10 @@
     "refreshFromRemote": "从 knowledge 远程拉取最新 profiles",
     "refreshFailed": "刷新失败",
     "pulledLatest": "已拉取最新 (+{{count}})",
+    "pulledLatestNoCount": "已拉取最新",
+    "enterApiKeyFirst": "请先填写 API Key",
+    "unknownError": "未知错误",
+    "connectionFailed": "连接失败",
     "upToDate": "已是最新"
   },
   "a2a": {
@@ -196,6 +200,7 @@
         "git_changes": "Git 变更",
         "commit_message": "提交信息...",
         "commit": "提交",
+        "committing": "提交中...",
         "filter_files": "筛选文件...",
         "loading_git_status": "正在加载 Git 状态...",
         "no_changes": "无变更",
@@ -344,6 +349,7 @@
           "json": "JSON 数据",
           "thinking": "思考中",
           "used": "已使用",
+          "usedTools_other": "已使用 {{count}} 个工具",
           "running": "运行中",
           "unknown": "未知",
           "retry": "重试",
@@ -420,8 +426,7 @@
           "copied": "已复制",
           "copy": "复制",
           "show_more": "显示更多",
-          "show_less": "显示更少",
-          "whitespace_pre_wrap_break_words": "whitespace-pre-wrap break-words"
+          "show_less": "显示更少"
         },
         "MermaidBlock": {
           "preview": "预览",

@@ -150,7 +150,7 @@ export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string
             className="flex-1 flex items-center justify-center gap-1 px-2 py-1 text-[11px] rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <GitCommit size={12} />
-            {committing ? "Committing..." : i18nT("auto.components.GitDiffSidebar.commit")}
+            {committing ? i18nT("auto.components.GitDiffSidebar.committing") : i18nT("auto.components.GitDiffSidebar.commit")}
           </button>
           {status && status.staged.length > 0 && (
             <span className="text-[10px] text-gray-400">{status.staged.length} staged</span>

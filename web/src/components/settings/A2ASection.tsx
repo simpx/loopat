@@ -30,7 +30,6 @@ function CopyRow({ label, value }: { label: string; value: string }) {
 
 export function A2ASection() {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const [a2a, setA2A] = useState<A2ASettings | null>(null)
   const [name, setName] = useState("")
   const [description, setDescription] = useState("")
@@ -126,12 +125,12 @@ export function A2ASection() {
 
         {/* Skills editor */}
         <div className="flex items-center justify-between pt-1">
-          <span className="text-[11px] text-gray-500">{i18nT("auto.components.settings.A2ASection.skills")}<span className="text-gray-400">{t("a2a.skillsHint")}</span>
+          <span className="text-[11px] text-gray-500">{i18nT("auto.components.settings.A2ASection.skills")}<span className="text-gray-400">{i18nT("a2a.skillsHint")}</span>
           </span>
           <button onClick={addSkill} className="text-[11px] px-2 h-6 rounded border border-gray-300 text-gray-700 hover:bg-gray-50">{i18nT("auto.components.settings.A2ASection.skill")}</button>
         </div>
         {skills.length === 0 ? (
-          <div className="text-[11px] text-gray-400 italic">{t("a2a.noCustomSkills")}</div>
+          <div className="text-[11px] text-gray-400 italic">{i18nT("a2a.noCustomSkills")}</div>
         ) : (
           <div className="space-y-1.5">
             {skills.map((sk, i) => (
@@ -275,7 +274,6 @@ function TokenManager({
   onChanged: () => void
 }) {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const [newLabel, setNewLabel] = useState("")
   const [busy, setBusy] = useState(false)
   const [revealed, setRevealed] = useState<{ label: string; token: string } | null>(null)
@@ -290,7 +288,7 @@ function TokenManager({
 
   return (
     <div className="border-t border-gray-100 pt-3 space-y-2">
-      <div className="text-[11px] font-medium text-gray-600">{i18nT("auto.components.settings.A2ASection.per_token_profiles")}<span className="ml-1 font-normal text-gray-400">{t("a2a.tokenProfilesHint")}</span>
+      <div className="text-[11px] font-medium text-gray-600">{i18nT("auto.components.settings.A2ASection.per_token_profiles")}<span className="ml-1 font-normal text-gray-400">{i18nT("a2a.tokenProfilesHint")}</span>
       </div>
 
       <div className="flex gap-2">
@@ -340,7 +338,6 @@ function TokenRow({
   onChanged: () => void
 }) {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const [open, setOpen] = useState(false)
   const [profiles, setProfiles] = useState<string[]>(token.profiles ?? [])
   const [vault, setVault] = useState(token.vault ?? "")
@@ -380,8 +377,8 @@ function TokenRow({
           <span className="text-[10px] text-gray-400 truncate">{summary}</span>
         </span>
         <span className="flex items-center gap-2 shrink-0">
-          {dirty && <span className="text-[10px] text-amber-600">{t("common.unsaved")}</span>}
-          <span className="text-[10px] text-gray-400">{open ? t("common.collapse") : t("common.configure")}</span>
+          {dirty && <span className="text-[10px] text-amber-600">{i18nT("common.unsaved")}</span>}
+          <span className="text-[10px] text-gray-400">{open ? i18nT("common.collapse") : i18nT("common.configure")}</span>
         </span>
       </button>
 
@@ -409,7 +406,7 @@ function TokenRow({
                 <option value="">(default)</option>
                 {availableVaults.map((v) => <option key={v} value={v}>{v}</option>)}
               </select>
-              <span className="text-[10px] text-gray-400">{profiles.length === 0 ? t("a2a.useDefaultProfile") : t("a2a.profileCount", { count: profiles.length })}</span>
+              <span className="text-[10px] text-gray-400">{profiles.length === 0 ? i18nT("a2a.useDefaultProfile") : i18nT("a2a.profileCount", { count: profiles.length })}</span>
             </div>
             <div className="flex items-center gap-2">
               {dirty && <button onClick={save} disabled={busy} className="text-[11px] px-2 h-6 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{busy ? "..." : "save"}</button>}

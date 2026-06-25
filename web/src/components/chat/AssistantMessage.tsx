@@ -333,7 +333,7 @@ function ToolCallGroup({ count, hasRunning, isRunning, runningToolName, children
         className="my-0.5 inline-flex items-center gap-1 rounded-full border border-gray-100 bg-gray-50/50 px-2 py-0.5 text-[11px] text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-500 select-none"
       >
         <WrenchIcon className="h-2.5 w-2.5 shrink-0" />
-        <span>{i18nT("auto.components.chat.AssistantMessage.used")}{count} tool{count !== 1 ? "s" : ""}</span>
+        <span>{i18nT("auto.components.chat.AssistantMessage.usedTools", { count })}</span>
         <ChevronDownIcon className="h-2.5 w-2.5 shrink-0" />
       </button>
     );
@@ -358,8 +358,7 @@ function ToolCallGroup({ count, hasRunning, isRunning, runningToolName, children
             <span className="text-gray-300"> &middot; {count} tools</span>
           </span>
         ) : (
-          <span className="text-gray-400">{i18nT("auto.components.chat.AssistantMessage.used")}{count} tool{count !== 1 ? "s" : ""}
-          </span>
+          <span className="text-gray-400">{i18nT("auto.components.chat.AssistantMessage.usedTools", { count })}</span>
         )}
         <ChevronDownIcon
           className={cn(

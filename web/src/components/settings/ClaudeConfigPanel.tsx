@@ -61,7 +61,6 @@ function managedBadge(managedBy: string) {
 
 export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boolean }) {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const ws = useWorkspace()
   const isAdmin = ws.currentUser?.role === "admin"
 
@@ -98,13 +97,13 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
     await refresh()
     setSyncing(false)
     setSyncNote(
-      !r ? t("settings.refreshFailed")
-        : !r.ok ? r.error ?? t("settings.refreshFailed")
-        : r.message === "already up to date" ? t("settings.upToDate")
-        : r.message ?? t("settings.pulledLatest", { count: 0 }),
+      !r ? i18nT("settings.refreshFailed")
+        : !r.ok ? r.error ?? i18nT("settings.refreshFailed")
+        : r.message === "already up to date" ? i18nT("settings.upToDate")
+        : r.message ?? i18nT("settings.pulledLatestNoCount"),
     )
     setTimeout(() => setSyncNote(null), 3000)
-  }, [refresh, t])
+  }, [refresh, i18nT])
 
   useEffect(() => { refreshTiers().then(() => refresh()) }, [refresh])
 
@@ -150,7 +149,7 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
           </div>
           <div className="flex-1" />
           {syncNote && <span className="text-[11px] text-gray-400">{syncNote}</span>}
-          <button onClick={refreshFromRemote} disabled={loading || syncing} title={t("settings.refreshFromRemote")} className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-700 transition-colors">
+          <button onClick={refreshFromRemote} disabled={loading || syncing} title={i18nT("settings.refreshFromRemote")} className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-700 transition-colors">
             <RefreshCw size={13} className={(loading || syncing) ? "animate-spin" : ""} />
           </button>
         </div>

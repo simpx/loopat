@@ -86,7 +86,6 @@ export default function UserMessage() {
           <MessagePrimitive.Parts
             components={{
               Text: (props) => {
-  const { t: i18nT } = useTranslation()
                 const raw = (props as any).text ?? ""
                 const blocks = parseFileBlocks(raw)
                 const cleaned = stripFileBlocks(raw)

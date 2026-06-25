@@ -10,7 +10,6 @@ const ARCHIVE_FILE = "archived.md"
 
 export function KanbanPage() {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const { board = "default" } = useParams<{ board: string }>()
   const navigate = useNavigate()
   const [selected, setSelected] = useState<{ card: KanbanCard; filename: string } | null>(null)
@@ -48,10 +47,10 @@ export function KanbanPage() {
     const r = await saveNotes()
     setSyncing(false)
     if (!r.ok) {
-      if (r.conflict) alert(t("kanban.conflictAlert", { files: (r.files ?? []).join(", ") }))
-      else alert(t("kanban.pushFailed", { error: r.error ?? "unknown" }))
+      if (r.conflict) alert(i18nT("kanban.conflictAlert", { files: (r.files ?? []).join(", ") }))
+      else alert(i18nT("kanban.pushFailed", { error: r.error ?? "unknown" }))
     }
-  }, [t])
+  }, [i18nT])
 
   useEffect(() => {
     listBoards().then(setBoards)
@@ -147,17 +146,17 @@ export function KanbanPage() {
         <div className="flex-1" />
         <button onClick={doSave} disabled={syncing}
           className="shrink-0 text-[11px] px-2 py-0.5 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50 transition-colors"
-          title={t("kanban.saveAndPush")}>
-          {syncing ? t("common.syncing") : t("common.save")}
+          title={i18nT("kanban.saveAndPush")}>
+          {syncing ? i18nT("common.syncing") : i18nT("common.save")}
         </button>
         {behind > 0 && (
-          <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800" title={t("kanban.remoteUpdates")}>
-            {t("kanban.remotePlus", { count: behind })}
+          <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800" title={i18nT("kanban.remoteUpdates")}>
+            {i18nT("kanban.remotePlus", { count: behind })}
           </span>
         )}
         <button onClick={doRefresh} disabled={syncing}
           className="shrink-0 text-[11px] px-2 py-0.5 rounded border border-gray-200 text-gray-500 hover:text-gray-700 transition-colors disabled:opacity-50"
-          title={t("kanban.pullAndRefresh")}>
+          title={i18nT("kanban.pullAndRefresh")}>
           ↻
         </button>
         <button onClick={() => setShowArchived((v) => !v)}

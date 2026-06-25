@@ -32,7 +32,6 @@ function fmtBytes(n: number): string {
 
 export function Editor({ loopId, path, onSelectionChange }: { loopId: string; path: string | null; onSelectionChange?: (sel: { from: number; to: number } | null) => void }) {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const [original, setOriginal] = useState("")
   const [draft, setDraft] = useState("")
   const [loading, setLoading] = useState(false)
@@ -119,7 +118,7 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
   if (!path) {
     return (
       <div className="flex-1 min-h-0 flex items-center justify-center text-[13px] text-gray-500 px-8 text-center">
-        {t("editor.noFileOpen")}
+        {i18nT("editor.noFileOpen")}
       </div>
     )
   }
@@ -153,7 +152,7 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
         {isPartial && (
           <>
             <span className="text-amber-600">
-              {t("editor.largeFilePartial", { loaded: fmtBytes(loadedBytes), total: fmtBytes(fileSize) })}
+              {i18nT("editor.largeFilePartial", { loaded: fmtBytes(loadedBytes), total: fmtBytes(fileSize) })}
             </span>
             <button
               onClick={loadMore}
@@ -167,9 +166,9 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
               onClick={jumpToEnd}
               disabled={loadingMore}
               className="text-blue-600 hover:underline disabled:text-gray-400"
-              title={t("editor.jumpToEndTitle")}
+              title={i18nT("editor.jumpToEndTitle")}
             >
-              {t("editor.jumpToEnd")}
+              {i18nT("editor.jumpToEnd")}
             </button>
           </>
         )}

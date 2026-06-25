@@ -93,6 +93,10 @@
     "refreshFromRemote": "Pull latest profiles from knowledge remote",
     "refreshFailed": "Refresh failed",
     "pulledLatest": "Pulled latest (+{{count}})",
+    "pulledLatestNoCount": "Pulled latest",
+    "enterApiKeyFirst": "enter an API key first",
+    "unknownError": "unknown error",
+    "connectionFailed": "connection failed",
     "upToDate": "Up to date"
   },
   "a2a": {
@@ -196,6 +200,7 @@
         "git_changes": "Git Changes",
         "commit_message": "Commit message...",
         "commit": "Commit",
+        "committing": "Committing...",
         "filter_files": "Filter files...",
         "loading_git_status": "loading git status...",
         "no_changes": "no changes",
@@ -344,6 +349,8 @@
           "json": "JSON",
           "thinking": "Thinking",
           "used": "Used",
+          "usedTools_one": "Used {{count}} tool",
+          "usedTools_other": "Used {{count}} tools",
           "running": "Running",
           "unknown": "Unknown",
           "retry": "Retry",
@@ -420,8 +427,7 @@
           "copied": "Copied",
           "copy": "Copy",
           "show_more": "Show more",
-          "show_less": "Show less",
-          "whitespace_pre_wrap_break_words": "whitespace-pre-wrap break-words"
+          "show_less": "Show less"
         },
         "MermaidBlock": {
           "preview": "Preview",

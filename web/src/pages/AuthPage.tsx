@@ -14,7 +14,6 @@ type Mode = "login" | "register"
  */
 export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const ws = useWorkspace()
   const [mode, setMode] = useState<Mode>("login")
   const [username, setUsername] = useState("")
@@ -52,7 +51,7 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
       // Pending account: no session was issued — show a notice and bounce
       // back to the login tab. They can't proceed until an admin activates.
       if (r.user && r.user.status === "pending") {
-        setPendingNotice(t("auth.accountPending", { id: r.user.id }))
+        setPendingNotice(i18nT("auth.accountPending", { id: r.user.id }))
         setMode("login")
         setPassword("")
         return

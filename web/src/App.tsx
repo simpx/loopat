@@ -57,7 +57,6 @@ function Layout() {
 
 function Shell({ ws }: { ws: WorkspaceState }) {
   const { t: i18nT, i18n } = useTranslation()
-  const { t } = useTranslation()
   const navigate = useNavigate()
   const location = useLocation()
   const isMobile = useIsMobile()
@@ -253,7 +252,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
               }
             >
               <span className="opacity-70">{tab.icon}</span>
-              <span className="hidden md:inline">{t(tab.labelKey)}</span>
+              <span className="hidden md:inline">{i18nT(tab.labelKey)}</span>
             </NavLink>
           ))}
         </nav>
@@ -410,7 +409,7 @@ function Shell({ ws }: { ws: WorkspaceState }) {
               } catch {}
               setShowUpdateBanner(false)
             }}
-            aria-label={t("common.close")}
+            aria-label={i18nT("common.close")}
           >
             <X className="w-4 h-4" />
           </button>

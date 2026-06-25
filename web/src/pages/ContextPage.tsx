@@ -345,7 +345,6 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
 // behind origin you are (every 5s — a hint, never an auto-refresh) and offers a
 // manual Refresh (ff-pull). On open it pulls once to start from the latest.
 function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
-  const { t } = useTranslation()
   const [behind, setBehind] = useState(0)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
@@ -357,9 +356,9 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
     const r = await refreshNotes()
     setBusy(false)
     if (r.ok) { setBehind(0); onRefreshedRef.current() }
-    else if (r.diverged) setMsg(t("context.unsavedBeforeRefresh"))
-    else setMsg(r.error ?? t("common.refreshFailed"))
-  }, [t])
+    else if (r.diverged) setMsg(i18nT("context.unsavedBeforeRefresh"))
+    else setMsg(r.error ?? i18nT("common.refreshFailed"))
+  }, [i18nT])
 
   // On open: pull once to start from the latest.
   useEffect(() => { void doRefresh() }, [doRefresh])
@@ -376,26 +375,26 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
     <div className="px-3 py-2 border-t border-gray-200 flex flex-col gap-1.5 text-[11px]">
       {behind > 0 ? (
         <div className="flex items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded px-2 py-1 text-amber-800">
-          <span>{t("context.remoteUpdated", { count: behind })}</span>
+          <span>{i18nT("context.remoteUpdated", { count: behind })}</span>
           <button
             type="button"
             onClick={doRefresh}
             disabled={busy}
             className="px-2 py-0.5 rounded bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
           >
-            {busy ? t("common.refreshing") : t("common.refresh")}
+            {busy ? i18nT("common.refreshing") : i18nT("common.refresh")}
           </button>
         </div>
       ) : (
         <div className="flex items-center justify-between gap-2 text-gray-400">
-          <span>{t("common.upToDate")}</span>
+          <span>{i18nT("common.upToDate")}</span>
           <button
             type="button"
             onClick={doRefresh}
             disabled={busy}
             className="text-gray-500 hover:text-gray-900 underline disabled:opacity-50"
           >
-            {busy ? t("common.refreshing") : t("common.refresh")}
+            {busy ? i18nT("common.refreshing") : i18nT("common.refresh")}
           </button>
         </div>
       )}
@@ -406,7 +405,6 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
 
 function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; initialFile?: string; initialEditing?: boolean }) {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [flat, setFlat] = useState<VaultEntry[]>([])
   // knowledge/notes per-user clone failure (e.g. SSH key lacks repo read access)
@@ -699,7 +697,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
             />
             {tree.length === 0 && cloneError && (
               <div className="mx-3 my-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900">
-                <div className="font-semibold mb-1">{t("context.cloneFailedTitle")}</div>
+                <div className="font-semibold mb-1">{i18nT("context.cloneFailedTitle")}</div>
                 <div className="text-amber-800 break-all mb-2 font-mono text-[11px]">{cloneError}</div>
                 <div className="text-amber-800 leading-relaxed">
                   <Trans i18nKey="context.cloneFailedHint" components={{ b: <b /> }} />
@@ -710,7 +708,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
             )}
             {tree.length === 0 && !cloneError && (
               <div className="px-3 py-4 text-[12px] text-gray-400 italic">
-                {t("context.emptyCreateFirst")}
+                {i18nT("context.emptyCreateFirst")}
               </div>
             )}
           </>
@@ -765,7 +763,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
           />
         ) : (
           <div className="flex-1 flex items-center justify-center text-[13px] text-gray-400 italic">
-            {t("context.pickOrCreate")}
+            {i18nT("context.pickOrCreate")}
           </div>
         )}
       </main>

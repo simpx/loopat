@@ -280,7 +280,6 @@ type WorkspaceDraft = {
 
 export function WorkspacePanel() {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const [loading, setLoading] = useState(true)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -432,7 +431,7 @@ export function WorkspacePanel() {
       return { ...d, default: newDefault, providers: { ...rest, [newName]: renamed } }
     })
     if (warnReEnterKey) {
-      setErr(t("settings.providerRenamed", { oldName, newName }))
+      setErr(i18nT("settings.providerRenamed", { oldName, newName }))
     }
     setEditingProvName(null)
   }
@@ -457,7 +456,7 @@ export function WorkspacePanel() {
     // Client-side guard: refuse to save OpenAI-compat URLs. (Enterprise: Anthropic-only.)
     for (const [name, p] of Object.entries(draft.providers)) {
       if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
-        setErr(`${name}: ${t("settings.openaiCompatWarn")}`)
+        setErr(`${name}: ${i18nT("settings.openaiCompatWarn")}`)
         return
       }
     }
@@ -508,9 +507,9 @@ export function WorkspacePanel() {
       <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2">
         <AlertCircle size={16} className="text-amber-700 mt-0.5 shrink-0" />
         <div className="text-[13px] text-amber-900 flex-1">
-          <div className="font-medium">{t("settings.anthropicOnlyTitle")}</div>
+          <div className="font-medium">{i18nT("settings.anthropicOnlyTitle")}</div>
           <div className="text-[12px] text-amber-800/90 mt-0.5">
-            {t("settings.anthropicOnlyDesc")}
+            {i18nT("settings.anthropicOnlyDesc")}
           </div>
         </div>
       </div>
@@ -577,7 +576,7 @@ export function WorkspacePanel() {
                   {OPENAI_COMPAT_URL_RE.test(p.baseUrl) && (
                     <div className="mt-1 text-[11px] text-amber-700 flex items-start gap-1">
                       <AlertCircle size={11} className="mt-0.5 shrink-0" />
-                      <span>{t("settings.openaiCompatWarn")}</span>
+                      <span>{i18nT("settings.openaiCompatWarn")}</span>
                     </div>
                   )}
                 </Labeled>
@@ -709,7 +708,7 @@ export function WorkspacePanel() {
                           const tk = `${name}::${m.id}`
                           if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((prev) => ({ ...prev, [tk]: t("settings.openaiCompatWarn") }))
+                            setTestError((prev) => ({ ...prev, [tk]: i18nT("settings.openaiCompatWarn") }))
                             setTimeout(() => {
                               setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
                               setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })

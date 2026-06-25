@@ -164,7 +164,6 @@ function ServerRow({
   onParseSetup: (pastedUrl: string) => Promise<string | null>
 }) {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const isHttp = server.type === "http" || server.type === "sse"
   // Connect is offered only when OAuth via DCR is feasible AND we know which
   // env to write. Servers without a Bearer template don't get a button.
@@ -270,17 +269,17 @@ function ServerRow({
     {setupOpen && hasSetup && (
       <div className="px-3 pb-2.5 pt-0.5 bg-gray-50/60">
         <div className="text-[11px] text-gray-500 mb-1.5">
-          {t("mcp.setupIntro")}{" "}
+          {i18nT("mcp.setupIntro")}{" "}
           <a
             href={server.setupResource}
             target="_blank"
             rel="noreferrer"
             className="text-blue-600 hover:text-blue-800 inline-flex items-center gap-0.5"
           >
-            {t("mcp.setupPage")} <ExternalLink size={9} />
+            {i18nT("mcp.setupPage")} <ExternalLink size={9} />
           </a>{" "}
-          {t("mcp.setupPaste", {
-            envs: (server.requiredEnvs ?? []).join("、") || t("mcp.requiredKeys"),
+          {i18nT("mcp.setupPaste", {
+            envs: (server.requiredEnvs ?? []).join("、") || i18nT("mcp.requiredKeys"),
           })}
         </div>
         <textarea
@@ -298,13 +297,13 @@ function ServerRow({
             disabled={!paste.trim() || saving}
             className="text-[11px] px-2.5 h-6 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
           >
-            {saving ? t("mcp.parsing") : t("mcp.parseAndSave")}
+            {saving ? i18nT("mcp.parsing") : i18nT("mcp.parseAndSave")}
           </button>
           <button
             onClick={() => { setSetupOpen(false); setPaste(""); setSetupErr(null) }}
             className="text-[11px] text-gray-500 hover:text-gray-800"
           >
-            {t("common.cancel")}
+            {i18nT("common.cancel")}
           </button>
         </div>
       </div>

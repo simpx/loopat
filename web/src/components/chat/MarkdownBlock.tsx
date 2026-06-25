@@ -296,7 +296,6 @@ const CodeBlockCode = ({
   children,
   ...props
 }: React.ComponentProps<"code">) => {
-  const { t: i18nT } = useTranslation()
   const isCodeBlock = useIsMarkdownCodeBlock();
   const text = typeof children === "string" ? children : "";
   const { wrap } = useCodeBlockUi(text);
@@ -325,7 +324,7 @@ const CodeBlockCode = ({
   }
 
   const gutterWidth = `${String(lines.length).length + 1}ch`;
-  const lineWhitespace = wrap ? i18nT("auto.components.chat.MarkdownBlock.whitespace_pre_wrap_break_words") : "whitespace-pre";
+  const lineWhitespace = wrap ? "whitespace-pre-wrap break-words" : "whitespace-pre";
 
   return (
     <code

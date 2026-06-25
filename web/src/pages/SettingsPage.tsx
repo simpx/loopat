@@ -397,7 +397,6 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   disabled?: boolean
 }) {
   const { t: i18nT } = useTranslation()
-  const { t } = useTranslation()
   const [draft, setDraft] = useState<ProvidersDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -582,7 +581,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
     for (const n of providerOrder) {
       const p = draft.providers[n]
       if (p && OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
-        setErr(`${n}: ${t("settings.openaiCompatWarn")}`)
+        setErr(`${n}: ${i18nT("settings.openaiCompatWarn")}`)
         return
       }
     }
@@ -662,9 +661,9 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2">
         <AlertCircle size={16} className="text-amber-700 mt-0.5 shrink-0" />
         <div className="text-[13px] text-amber-900 flex-1">
-          <div className="font-medium">{t("settings.anthropicOnlyTitle")}</div>
+          <div className="font-medium">{i18nT("settings.anthropicOnlyTitle")}</div>
           <div className="text-[12px] text-amber-800/90 mt-0.5">
-            {t("settings.anthropicOnlyDesc")}
+            {i18nT("settings.anthropicOnlyDesc")}
           </div>
         </div>
       </div>
@@ -737,7 +736,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                   {OPENAI_COMPAT_URL_RE.test(p.baseUrl) && (
                     <div className="mt-1 text-[11px] text-amber-700 flex items-start gap-1">
                       <AlertCircle size={11} className="mt-0.5 shrink-0" />
-                      <span>{t("settings.openaiCompatWarn")}</span>
+                      <span>{i18nT("settings.openaiCompatWarn")}</span>
                     </div>
                   )}
                 </Labeled>
@@ -879,7 +878,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                           const tk = `${name}::${m.id}`
                           if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((prev) => ({ ...prev, [tk]: t("settings.openaiCompatWarn") }))
+                            setTestError((prev) => ({ ...prev, [tk]: i18nT("settings.openaiCompatWarn") }))
                             setTimeout(() => {
                               setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
                               setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
@@ -888,7 +887,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                           }
                           if (!newKey && !p.apiKeyStored) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: "enter an API key first" }))
+                            setTestError((t) => ({ ...t, [tk]: i18nT("settings.enterApiKeyFirst") }))
                             setTimeout(() => {
                               setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
                               setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
@@ -902,10 +901,10 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                               ? await testProviderConnection(p.baseUrl, newKey, m.id)
                               : await testProviderConnection(p.baseUrl, "", m.id, name, "personal")
                             setTestingModel((t) => ({ ...t, [tk]: result.ok ? "ok" : "error" }))
-                            if (!result.ok) setTestError((t) => ({ ...t, [tk]: result.error ?? "unknown error" }))
+                            if (!result.ok) setTestError((t) => ({ ...t, [tk]: result.error ?? i18nT("settings.unknownError") }))
                           } catch (e: any) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: e?.message ?? "connection failed" }))
+                            setTestError((t) => ({ ...t, [tk]: e?.message ?? i18nT("settings.connectionFailed") }))
                           }
                           setTimeout(() => {
                             setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
