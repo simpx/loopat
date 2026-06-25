@@ -13,8 +13,8 @@ function detectLocale(): Locale {
     const stored = localStorage.getItem(STORAGE_KEY)
     if (stored === "en-US" || stored === "zh-CN") return stored
   } catch {}
-  // Default to English; users opt into Chinese via the language toggle (persisted).
-  return "en-US"
+  // Default to Chinese; users opt into English via the language toggle (persisted).
+  return "zh-CN"
 }
 
 export function getStoredLocale(): Locale {
