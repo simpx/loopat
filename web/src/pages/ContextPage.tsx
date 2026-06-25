@@ -302,7 +302,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
                   const r = await mergeKnowledgeProposal(p.branch)
                   setBusy(null)
                   if (r.ok) {
-                    setMsg(p.branch, { ok: true, text: "merged" }); onMerged()
+                    setMsg(p.branch, { ok: true, text: "Merged successfully." }); onMerged()
                     setTimeout(() => { setProposals((prev) => prev.filter((q) => q.branch !== p.branch)); setMsg(p.branch, null) }, 5000)
                   }
                   else if (r.needsReview) setMsg(p.branch, { ok: false, text: 'no write access — use "request review"' })
