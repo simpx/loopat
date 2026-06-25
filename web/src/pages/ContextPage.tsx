@@ -285,56 +285,56 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
 
   if (proposals.length === 0) return null
   return (
-    <div className=”px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1.5 text-[11px]”>
-      <div className=”text-gray-500 font-medium”>proposals (review &amp; merge)</div>
+    <div className="px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1.5 text-[11px]">
+      <div className="text-gray-500 font-medium">proposals (review &amp; merge)</div>
       {proposals.map((p) => {
         const m = msgs[p.branch]
         return (
-          <div key={p.branch} className=”flex flex-col gap-0.5 rounded border border-gray-100 px-2 py-1.5”>
-            <div className=”text-gray-700 break-words”>
-              {p.remote && <span className=”text-amber-600” title=”proposal pushed from another machine”>⇅ </span>}
-              {p.branch.replace(/^loop\//, “”).slice(0, 8)} · {p.subjects[0] ?? “”} {p.ahead > 1 ? `(+${p.ahead - 1})` : “”}
+          <div key={p.branch} className="flex flex-col gap-0.5 rounded border border-gray-100 px-2 py-1.5">
+            <div className="text-gray-700 break-words">
+              {p.remote && <span className="text-amber-600" title="proposal pushed from another machine">⇅ </span>}
+              {p.branch.replace(/^loop\//, "").slice(0, 8)} · {p.subjects[0] ?? ""} {p.ahead > 1 ? `(+${p.ahead - 1})` : ""}
             </div>
-            <div className=”flex items-center gap-1.5”>
+            <div className="flex items-center gap-1.5">
               <button
                 onClick={async () => {
-                  setBusy({ branch: p.branch, action: “merge” }); setMsg(p.branch, null)
+                  setBusy({ branch: p.branch, action: "merge" }); setMsg(p.branch, null)
                   const r = await mergeKnowledgeProposal(p.branch)
                   setBusy(null)
                   if (r.ok) { onMerged(); void refresh() }
-                  else if (r.needsReview) setMsg(p.branch, { ok: false, text: “no write access — use “request review”” })
-                  else setMsg(p.branch, { ok: false, text: r.error ?? “merge failed” })
+                  else if (r.needsReview) setMsg(p.branch, { ok: false, text: 'no write access — use "request review"' })
+                  else setMsg(p.branch, { ok: false, text: r.error ?? "merge failed" })
                 }}
                 disabled={busy !== null}
-                className=”px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40”
-              >{busy?.branch === p.branch && busy.action === “merge” ? “merging…” : “merge”}</button>
+                className="px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
+              >{busy?.branch === p.branch && busy.action === "merge" ? "merging…" : "merge"}</button>
               <button
                 onClick={async () => {
-                  setBusy({ branch: p.branch, action: “review” }); setMsg(p.branch, null)
+                  setBusy({ branch: p.branch, action: "review" }); setMsg(p.branch, null)
                   const r = await requestKnowledgeReview(p.branch)
                   setBusy(null); void refresh()
-                  if (r.ok && r.url) setMsg(p.branch, { ok: true, text: “review opened”, url: r.url })
-                  else if (r.ok) setMsg(p.branch, { ok: true, text: “branch pushed — open a PR/MR by hand” })
-                  else setMsg(p.branch, { ok: false, text: r.needsAuth ? `no access — ${r.error ?? “request access to the knowledge repo”}` : (r.error ?? “request failed”) })
+                  if (r.ok && r.url) setMsg(p.branch, { ok: true, text: "review opened", url: r.url })
+                  else if (r.ok) setMsg(p.branch, { ok: true, text: "branch pushed — open a PR/MR by hand" })
+                  else setMsg(p.branch, { ok: false, text: r.needsAuth ? `no access — ${r.error ?? "request access to the knowledge repo"}` : (r.error ?? "request failed") })
                 }}
                 disabled={busy !== null}
-                className=”px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40”
-              >{busy?.branch === p.branch && busy.action === “review” ? “requesting…” : “request review”}</button>
+                className="px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40"
+              >{busy?.branch === p.branch && busy.action === "review" ? "requesting…" : "request review"}</button>
               <button
                 onClick={async () => {
-                  setBusy({ branch: p.branch, action: “discard” }); setMsg(p.branch, null)
+                  setBusy({ branch: p.branch, action: "discard" }); setMsg(p.branch, null)
                   const r = await discardKnowledgeProposal(p.branch)
                   setBusy(null); void refresh()
-                  if (!r.ok) setMsg(p.branch, { ok: false, text: r.needsAdmin ? “only an admin can discard a remote proposal” : (r.error ?? “discard failed”) })
+                  if (!r.ok) setMsg(p.branch, { ok: false, text: r.needsAdmin ? "only an admin can discard a remote proposal" : (r.error ?? "discard failed") })
                 }}
                 disabled={busy !== null}
-                className=”ml-auto px-1.5 h-5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-40”
-              >{busy?.branch === p.branch && busy.action === “discard” ? “discarding…” : “discard”}</button>
+                className="ml-auto px-1.5 h-5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-40"
+              >{busy?.branch === p.branch && busy.action === "discard" ? "discarding…" : "discard"}</button>
             </div>
             {m && (
-              <div className={`break-words ${m.ok ? “text-emerald-600” : “text-red-600”}`}>
+              <div className={`break-words ${m.ok ? "text-emerald-600" : "text-red-600"}`}>
                 {m.text}
-                {m.url && <> · <a href={m.url} target=”_blank” rel=”noreferrer” className=”underline”>open</a></>}
+                {m.url && <> · <a href={m.url} target="_blank" rel="noreferrer" className="underline">open</a></>}
               </div>
             )}
           </div>
