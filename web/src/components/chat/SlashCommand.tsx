@@ -5,6 +5,7 @@ import { Brain, Zap, Sparkles, Route, Eraser, BarChart3, Terminal, Puzzle, Netwo
 import { useLoopRuntimeExtra } from "@/useLoopRuntime";
 import { McpStatusPanel } from "../McpStatusPanel";
 import type { PermissionMode } from "./PlanModeToggle";
+import { useTranslation } from "react-i18next"
 
 /**
  * One group of commands in the dropdown. Rendered with a small header.
@@ -14,8 +15,10 @@ type GroupId = "quick" | "plugin" | "skill";
 
 interface SlashCommand {
   id: string;
-  name: string;
-  description: string;
+  name?: string;
+  nameKey?: string;
+  description?: string;
+  descriptionKey?: string;
   icon: React.ElementType;
   /** Which visual section this row belongs to. */
   group: GroupId;
@@ -40,8 +43,8 @@ interface SlashCommand {
 const COMMANDS: SlashCommand[] = [
   {
     id: "think",
-    name: "Think",
-    description: "Extended thinking (16k token budget)",
+    nameKey: "slashCommand.think.name",
+    descriptionKey: "slashCommand.think.description",
     icon: Brain,
     group: "quick",
     action: "command",
@@ -51,8 +54,8 @@ const COMMANDS: SlashCommand[] = [
   },
   {
     id: "think-hard",
-    name: "Think Hard",
-    description: "Deep thinking (32k token budget)",
+    nameKey: "slashCommand.thinkHard.name",
+    descriptionKey: "slashCommand.thinkHard.description",
     icon: Zap,
     group: "quick",
     action: "command",
@@ -62,8 +65,8 @@ const COMMANDS: SlashCommand[] = [
   },
   {
     id: "ultrathink",
-    name: "Ultrathink",
-    description: "Maximum thinking (no budget limit)",
+    nameKey: "slashCommand.ultrathink.name",
+    descriptionKey: "slashCommand.ultrathink.description",
     icon: Sparkles,
     group: "quick",
     action: "command",
@@ -73,8 +76,8 @@ const COMMANDS: SlashCommand[] = [
   },
   {
     id: "plan",
-    name: "Permission",
-    description: "Cycle permission mode",
+    nameKey: "slashCommand.permission.name",
+    descriptionKey: "slashCommand.permission.description",
     icon: Route,
     group: "quick",
     action: "toggle",
@@ -83,8 +86,8 @@ const COMMANDS: SlashCommand[] = [
   },
   {
     id: "goal",
-    name: "Goal",
-    description: "Set goal (/goal <text>), mark done (/goal done), clear (/goal clear)",
+    nameKey: "slashCommand.goal.name",
+    descriptionKey: "slashCommand.goal.description",
     icon: Target,
     group: "quick",
     action: "agent",
@@ -92,8 +95,8 @@ const COMMANDS: SlashCommand[] = [
   },
   {
     id: "usage",
-    name: "Context Usage",
-    description: "Show context window token usage",
+    nameKey: "slashCommand.contextUsage.name",
+    descriptionKey: "slashCommand.contextUsage.description",
     icon: BarChart3,
     group: "quick",
     action: "command",
@@ -102,8 +105,8 @@ const COMMANDS: SlashCommand[] = [
   },
   {
     id: "clear",
-    name: "Clear Context",
-    description: "Reset AI conversation (history kept)",
+    nameKey: "slashCommand.clearContext.name",
+    descriptionKey: "slashCommand.clearContext.description",
     icon: Eraser,
     group: "quick",
     action: "command",
@@ -112,8 +115,8 @@ const COMMANDS: SlashCommand[] = [
   },
   {
     id: "mcp",
-    name: "MCP Servers",
-    description: "Show MCP servers + tools available to this loop",
+    nameKey: "slashCommand.mcpServers.name",
+    descriptionKey: "slashCommand.mcpServers.description",
     icon: Network,
     group: "quick",
     action: "command",
@@ -123,10 +126,10 @@ const COMMANDS: SlashCommand[] = [
 ];
 
 /** Header text + sort order for each group. Groups missing rows are hidden. */
-const GROUPS: { id: GroupId; label: string }[] = [
-  { id: "quick", label: "Quick actions" },
-  { id: "plugin", label: "Plugin commands" },
-  { id: "skill", label: "Skills" },
+const GROUPS: { id: GroupId; labelKey: string }[] = [
+  { id: "quick", labelKey: "slashCommand.groups.quick" },
+  { id: "plugin", labelKey: "slashCommand.groups.plugin" },
+  { id: "skill", labelKey: "slashCommand.groups.skill" },
 ];
 
 /** Local-only command ids — when filtering against CC's reported list, these
@@ -134,6 +137,7 @@ const GROUPS: { id: GroupId; label: string }[] = [
 const LOCAL_IDS = new Set(COMMANDS.map((c) => c.id));
 
 export default function SlashCommand() {
+  const { t: i18nT } = useTranslation()
   const text = useAuiState((s) => s.composer.text);
   const composerRuntime = useComposerRuntime();
   const {
@@ -178,6 +182,8 @@ export default function SlashCommand() {
       });
     return [...COMMANDS, ...fromAgent];
   }, [availableSlashCommands]);
+  const commandLabel = useCallback((cmd: SlashCommand) => cmd.nameKey ? i18nT(cmd.nameKey) : (cmd.name ?? cmd.id), [i18nT]);
+  const commandDescription = useCallback((cmd: SlashCommand) => cmd.descriptionKey ? i18nT(cmd.descriptionKey) : (cmd.description ?? ""), [i18nT]);
 
   const textTrimmed = typeof text === "string" ? text.trimStart() : text;
   let showDropdown =
@@ -200,9 +206,10 @@ export default function SlashCommand() {
         (c) =>
           !query ||
           c.id.toLowerCase().includes(query) ||
-          c.name.toLowerCase().includes(query),
+          commandLabel(c).toLowerCase().includes(query) ||
+          commandDescription(c).toLowerCase().includes(query),
       ),
-    [allCommands, query],
+    [allCommands, commandDescription, commandLabel, query],
   );
 
   /** Order rows for keyboard nav: by group order, then plugin grouping, then alpha. */
@@ -340,7 +347,7 @@ export default function SlashCommand() {
               <div key={g.id}>
                 <div className="px-3 pt-2 pb-1">
                   <p className="text-[10px] font-medium text-gray-400 uppercase tracking-wider">
-                    {g.label}
+                    {i18nT(g.labelKey)}
                   </p>
                 </div>
                 {rows.map((cmd) => {
@@ -377,12 +384,10 @@ export default function SlashCommand() {
                             /{cmd.id}
                           </span>
                           {cmd.action === "toggle" && isActive && (
-                            <span className="rounded bg-blue-100 px-1 py-0.5 text-[9px] text-blue-600">
-                              ON
-                            </span>
+                            <span className="rounded bg-blue-100 px-1 py-0.5 text-[9px] text-blue-600">{i18nT("auto.components.chat.SlashCommand.on")}</span>
                           )}
                         </div>
-                        <p className="text-xs text-gray-500 truncate">{cmd.description}</p>
+                        <p className="text-xs text-gray-500 truncate">{commandDescription(cmd)}</p>
                       </div>
                     </button>
                   );

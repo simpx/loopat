@@ -7,6 +7,7 @@ import {
   TooltipTrigger,
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
+import { useTranslation } from "react-i18next"
 
 interface Props {
   /** Wrapper that contains the rendered message DOM. Used to build the rich-text (text/html) clipboard payload. */
@@ -51,6 +52,7 @@ export default function MessageCopyButton({
   alwaysVisible,
   className,
 }: Props) {
+  const { t: i18nT } = useTranslation()
   const [copied, setCopied] = useState(false);
 
   const onClick = async () => {
@@ -75,7 +77,7 @@ export default function MessageCopyButton({
             type="button"
             onClick={onClick}
             data-copy-ignore=""
-            aria-label={copied ? "Copied" : "Copy message"}
+            aria-label={copied ? i18nT("auto.components.chat.MessageCopyButton.copied") : i18nT("auto.components.chat.MessageCopyButton.copy_message")}
             className={cn(
               "inline-flex h-5 w-5 items-center justify-center rounded text-gray-400 transition-all hover:bg-gray-100 hover:text-gray-600 select-none",
               !alwaysVisible &&
@@ -91,7 +93,7 @@ export default function MessageCopyButton({
           </button>
         </TooltipTrigger>
         <TooltipContent side="top">
-          {copied ? "Copied" : "Copy message"}
+          {copied ? i18nT("auto.components.chat.MessageCopyButton.copied") : i18nT("auto.components.chat.MessageCopyButton.copy_message")}
         </TooltipContent>
       </Tooltip>
     </TooltipProvider>

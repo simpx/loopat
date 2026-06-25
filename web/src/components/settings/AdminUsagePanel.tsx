@@ -1,6 +1,7 @@
 import { useState, useEffect, useMemo, Fragment } from "react"
 import { ChevronDown, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react"
 import { getMemberTokenUsage, type MemberTokenUsage } from "@/api"
+import { useTranslation } from "react-i18next"
 
 type TimeRange = "today" | "7d" | "30d" | "all"
 type SortField = "total" | "input" | "output" | "loops"
@@ -8,11 +9,11 @@ type SortDir = "asc" | "desc"
 
 const TAG_COLORS = ["#6366f1", "#10b981", "#8b5cf6", "#3b82f6", "#14b8a6", "#ec4899", "#f59e0b", "#ef4444"]
 
-const TIME_RANGES: { id: TimeRange; label: string }[] = [
-  { id: "today", label: "Today" },
-  { id: "7d", label: "7 days" },
-  { id: "30d", label: "30 days" },
-  { id: "all", label: "All time" },
+const TIME_RANGES: { id: TimeRange; labelKey: string }[] = [
+  { id: "today", labelKey: "timeRange.today" },
+  { id: "7d", labelKey: "timeRange.7d" },
+  { id: "30d", labelKey: "timeRange.30d" },
+  { id: "all", labelKey: "timeRange.all" },
 ]
 
 function formatTokens(n: number): string {
@@ -103,10 +104,11 @@ function squarify(items: TreemapItem[], x: number, y: number, w: number, h: numb
 }
 
 function TagTreemap({ items, width = 680, height = 220 }: { items: TreemapItem[]; width?: number; height?: number }) {
+  const { t: i18nT } = useTranslation()
   const rects = useMemo(() => squarify(items, 0, 0, width, height), [items, width, height])
   const total = items.reduce((s, it) => s + it.tokens, 0)
 
-  if (rects.length === 0) return <div className="text-[12px] text-gray-400 py-8 text-center">No tag data</div>
+  if (rects.length === 0) return <div className="text-[12px] text-gray-400 py-8 text-center">{i18nT("auto.components.settings.AdminUsagePanel.no_tag_data")}</div>
 
   return (
     <svg width="100%" height={height} className="rounded-lg overflow-hidden block" viewBox={`0 0 ${width} ${height}`} preserveAspectRatio="xMidYMid meet">
@@ -138,6 +140,7 @@ function TagTreemap({ items, width = 680, height = 220 }: { items: TreemapItem[]
 // ── Main Panel ──
 
 export function AdminUsagePanel() {
+  const { t: i18nT } = useTranslation()
   const [memberUsage, setMemberUsage] = useState<MemberTokenUsage[]>([])
   const [loading, setLoading] = useState(true)
   const [timeRange, setTimeRange] = useState<TimeRange>("30d")
@@ -225,7 +228,7 @@ export function AdminUsagePanel() {
   }
 
   if (loading) {
-    return <div className="text-center py-12 text-gray-400 text-[13px]">Loading usage data...</div>
+    return <div className="text-center py-12 text-gray-400 text-[13px]">{i18nT("auto.components.settings.AdminUsagePanel.loading_usage_data")}</div>
   }
 
   return (
@@ -243,7 +246,7 @@ export function AdminUsagePanel() {
                 : "text-gray-500 hover:text-gray-700"
             }`}
           >
-            {tr.label}
+            {i18nT(tr.labelKey)}
           </button>
         ))}
       </div>
@@ -251,22 +254,22 @@ export function AdminUsagePanel() {
       {/* Summary cards */}
       <div className="grid grid-cols-3 gap-3">
         <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
-          <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">Total Tokens</div>
+          <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">{i18nT("auto.components.settings.AdminUsagePanel.total_tokens")}</div>
           <div className="text-xl font-semibold text-gray-900 tabular-nums">{formatTokens(grandTotal)}</div>
         </div>
         <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
-          <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">Active Members</div>
+          <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">{i18nT("auto.components.settings.AdminUsagePanel.active_members")}</div>
           <div className="text-xl font-semibold text-gray-900 tabular-nums">{filtered.length}</div>
         </div>
         <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
-          <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">Total Loops</div>
+          <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">{i18nT("auto.components.settings.AdminUsagePanel.total_loops")}</div>
           <div className="text-xl font-semibold text-gray-900 tabular-nums">{totalLoops}</div>
         </div>
       </div>
 
       {/* Tag Treemap */}
       <div className="bg-white border border-gray-200 rounded-lg p-4">
-        <div className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider mb-3">Focus Areas</div>
+        <div className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider mb-3">{i18nT("auto.components.settings.AdminUsagePanel.focus_areas")}</div>
         <TagTreemap items={treemapItems} />
         <div className="mt-3 flex flex-wrap gap-2">
           {treemapItems.slice(0, 8).map((it, i) => (
@@ -284,21 +287,21 @@ export function AdminUsagePanel() {
           <thead>
             <tr className="border-b border-gray-200 bg-gray-50/50">
               <th className="w-6" />
-              <th className="text-left px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Member</th>
+              <th className="text-left px-4 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">{i18nT("auto.components.settings.AdminUsagePanel.member")}</th>
               <th className="text-right px-3 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider cursor-pointer select-none" onClick={() => toggleSort("total")}>
-                <span className="inline-flex items-center gap-1">Total <SortIcon field="total" /></span>
+                <span className="inline-flex items-center gap-1">{i18nT("auto.components.settings.AdminUsagePanel.total")}<SortIcon field="total" /></span>
               </th>
               <th className="text-right px-3 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider cursor-pointer select-none" onClick={() => toggleSort("input")}>
-                <span className="inline-flex items-center gap-1">Input <SortIcon field="input" /></span>
+                <span className="inline-flex items-center gap-1">{i18nT("auto.components.settings.AdminUsagePanel.input")}<SortIcon field="input" /></span>
               </th>
               <th className="text-right px-3 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider cursor-pointer select-none" onClick={() => toggleSort("output")}>
-                <span className="inline-flex items-center gap-1">Output <SortIcon field="output" /></span>
+                <span className="inline-flex items-center gap-1">{i18nT("auto.components.settings.AdminUsagePanel.output")}<SortIcon field="output" /></span>
               </th>
               <th className="text-right px-3 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider cursor-pointer select-none" onClick={() => toggleSort("loops")}>
-                <span className="inline-flex items-center gap-1">Loops <SortIcon field="loops" /></span>
+                <span className="inline-flex items-center gap-1">{i18nT("auto.components.settings.AdminUsagePanel.loops")}<SortIcon field="loops" /></span>
               </th>
               <th className="text-right px-3 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">%</th>
-              <th className="text-left px-3 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">Tags</th>
+              <th className="text-left px-3 py-2.5 text-[11px] font-semibold text-gray-500 uppercase tracking-wider">{i18nT("auto.components.settings.AdminUsagePanel.tags")}</th>
             </tr>
           </thead>
           <tbody>
@@ -346,7 +349,7 @@ export function AdminUsagePanel() {
                       <td colSpan={8} className="px-8 py-4">
                         <div className="grid grid-cols-2 gap-6">
                           <div>
-                            <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-2">Tag Breakdown</div>
+                            <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-2">{i18nT("auto.components.settings.AdminUsagePanel.tag_breakdown")}</div>
                             <div className="space-y-1.5">
                               {tagEntries.slice(0, 10).map(([tag, count], i) => (
                                 <div key={tag} className="flex items-center gap-2">
@@ -359,7 +362,7 @@ export function AdminUsagePanel() {
                             </div>
                           </div>
                           <div>
-                            <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-2">Top Loops</div>
+                            <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-2">{i18nT("auto.components.settings.AdminUsagePanel.top_loops")}</div>
                             <div className="space-y-1.5">
                               {m.loops
                                 .sort((a, b) => (b.tokens.input + b.tokens.output) - (a.tokens.input + a.tokens.output))
@@ -387,7 +390,7 @@ export function AdminUsagePanel() {
             })}
             {sorted.length === 0 && (
               <tr>
-                <td colSpan={8} className="px-4 py-8 text-center text-[12px] text-gray-400 italic">No member usage data for this time range</td>
+                <td colSpan={8} className="px-4 py-8 text-center text-[12px] text-gray-400 italic">{i18nT("auto.components.settings.AdminUsagePanel.no_member_usage_data_for_this_time_range")}</td>
               </tr>
             )}
           </tbody>

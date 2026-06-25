@@ -25,6 +25,7 @@ import {
   type ChatWorkspaceUser,
 } from "../api"
 import { useChatWebSocket, type ChatWsEvent } from "../useChatWebSocket"
+import { useTranslation } from "react-i18next"
 
 const LS_CONV = "loopat:floating-dm-conv"
 // Bumped to -v2 when the anchor switched from {bottom,right} to {bottom,left};
@@ -43,6 +44,7 @@ function formatTime(ts: number): string {
 }
 
 export function FloatingDm({ me }: { me: string }) {
+  const { t: i18nT } = useTranslation()
   const navigate = useNavigate()
   const isMobile = useIsMobile()
   // Intentionally NOT persisted — a page refresh should always dismiss the
@@ -289,7 +291,7 @@ export function FloatingDm({ me }: { me: string }) {
                 ? "cursor-grab bg-gray-700 text-white opacity-100 animate-pulse"
                 : "cursor-grab bg-gray-700 text-white opacity-40 hover:opacity-100")
           }
-          title="direct messages"
+          title={i18nT("auto.components.FloatingDm.direct_messages")}
         >
           <MessageCircle size={20} />
           {totalUnread > 0 && (
@@ -308,12 +310,12 @@ export function FloatingDm({ me }: { me: string }) {
                 type="button"
                 onClick={() => setActiveConvId(null)}
                 className="w-7 h-7 flex items-center justify-center rounded text-gray-500 hover:text-gray-900 hover:bg-gray-100"
-                title="back to DMs"
+                title={i18nT("auto.components.FloatingDm.back_to_dms")}
               >
                 <ArrowLeft size={14} />
               </button>
             ) : (
-              <span className="px-2 text-[13px] font-medium text-gray-900">Direct messages</span>
+              <span className="px-2 text-[13px] font-medium text-gray-900">{i18nT("auto.components.FloatingDm.direct_messages_2")}</span>
             )}
             {active && (
               <div className="flex-1 min-w-0 flex items-center gap-1.5">
@@ -329,7 +331,7 @@ export function FloatingDm({ me }: { me: string }) {
                 type="button"
                 onClick={() => setShowPicker(true)}
                 className="w-7 h-7 flex items-center justify-center rounded text-gray-500 hover:text-gray-900 hover:bg-gray-100"
-                title="new DM"
+                title={i18nT("auto.components.FloatingDm.new_dm")}
               >
                 <Plus size={14} />
               </button>
@@ -339,7 +341,7 @@ export function FloatingDm({ me }: { me: string }) {
                 type="button"
                 onClick={openFullChat}
                 className="w-7 h-7 flex items-center justify-center rounded text-gray-500 hover:text-gray-900 hover:bg-gray-100"
-                title="open in chat tab"
+                title={i18nT("auto.components.FloatingDm.open_in_chat_tab")}
               >
                 <ExternalLink size={13} />
               </button>
@@ -358,9 +360,7 @@ export function FloatingDm({ me }: { me: string }) {
             <>
               <div className="flex-1 min-h-0 overflow-auto px-3 py-2 flex flex-col gap-2">
                 {messages.length === 0 && (
-                  <div className="text-[12px] text-gray-400 italic py-4 text-center">
-                    no messages yet — say hi
-                  </div>
+                  <div className="text-[12px] text-gray-400 italic py-4 text-center">{i18nT("auto.components.FloatingDm.no_messages_yet_say_hi")}</div>
                 )}
                 {messages.map((m) => (
                   <MiniMessage key={m.id} message={m} isMe={m.author === me} />
@@ -397,16 +397,14 @@ export function FloatingDm({ me }: { me: string }) {
           ) : (
             <div className="flex-1 min-h-0 overflow-auto">
               {dms.length === 0 ? (
-                <div className="px-4 py-6 text-center text-[12px] text-gray-400">
-                  no DMs yet
-                  <div className="mt-2">
+                <div className="px-4 py-6 text-center text-[12px] text-gray-400">{i18nT("auto.components.FloatingDm.no_dms_yet")}<div className="mt-2">
                     <button
                       type="button"
                       onClick={() => setShowPicker(true)}
                       className="px-2 py-1 rounded border border-gray-200 text-[12px] text-gray-700 hover:bg-gray-50 inline-flex items-center gap-1"
                     >
                       <Plus size={12} />
-                      <span>new DM</span>
+                      <span>{i18nT("auto.components.FloatingDm.new_dm")}</span>
                     </button>
                   </div>
                 </div>
@@ -493,6 +491,7 @@ function DmPicker({
   onClose: () => void
   onPick: (userId: string) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const [q, setQ] = useState("")
   const filtered = users
     .filter((u) => !u.isMe)
@@ -500,12 +499,12 @@ function DmPicker({
   return (
     <div className="fixed inset-0 z-40 bg-black/30 flex items-center justify-center" onClick={onClose}>
       <div className="bg-white rounded-md shadow-lg w-80 p-3 flex flex-col gap-2" onClick={(e) => e.stopPropagation()}>
-        <div className="text-sm font-medium text-gray-900">New DM</div>
+        <div className="text-sm font-medium text-gray-900">{i18nT("auto.components.FloatingDm.new_dm_2")}</div>
         <input
           autoFocus
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="search users…"
+          placeholder={i18nT("auto.components.FloatingDm.search_users")}
           className="px-2 py-1.5 text-sm rounded border border-gray-200 outline-none focus:border-gray-400"
         />
         <div className="max-h-64 overflow-auto flex flex-col gap-0.5">
@@ -523,7 +522,7 @@ function DmPicker({
             </button>
           ))}
           {filtered.length === 0 && (
-            <div className="text-xs text-gray-400 px-2 py-2">no users match</div>
+            <div className="text-xs text-gray-400 px-2 py-2">{i18nT("auto.components.FloatingDm.no_users_match")}</div>
           )}
         </div>
       </div>

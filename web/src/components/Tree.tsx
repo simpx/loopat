@@ -7,6 +7,7 @@
 import { useEffect, useState, useRef, useCallback, type ReactNode } from "react"
 import { createPortal } from "react-dom"
 import { Folder, FolderOpen, File, Upload, Trash2, Eye, FilePlus, FolderPlus, Plus } from "lucide-react"
+import { useTranslation } from "react-i18next"
 
 const EXPANDED_PREFIX = "loopat:tree:expanded:"
 
@@ -142,6 +143,7 @@ function TreeNode({
   reloadKey?: number
   onAddInDir?: (node: TreeNodeData) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const [open, setOpen] = useState(() => getExpanded(treeId).has(entry.path))
   const [children, setChildren] = useState<TreeNodeData[] | null>(null)
   const [loading, setLoading] = useState(false)
@@ -247,8 +249,8 @@ function TreeNode({
               onClick={(e) => { e.stopPropagation(); e.preventDefault(); onAddInDir(entry) }}
               onMouseDown={(e) => e.stopPropagation()}
               className="absolute right-0.5 top-1/2 -translate-y-1/2 opacity-100 [@media(hover:hover)]:opacity-0 group-hover/treerow:opacity-100 focus:opacity-100 p-1 rounded text-gray-500 hover:text-gray-900 hover:bg-gray-200 transition-opacity"
-              title="new file in this directory"
-              aria-label="new file in this directory"
+              title={i18nT("auto.components.Tree.new_file_in_this_directory")}
+              aria-label={i18nT("auto.components.Tree.new_file_in_this_directory")}
             >
               <Plus size={14} />
             </button>

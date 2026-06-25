@@ -1,4 +1,5 @@
 import { useState, useCallback, useRef, useEffect } from "react"
+import { useTranslation } from "react-i18next"
 import { useNavigate, useParams } from "react-router-dom"
 import { KanbanBoard, type KanbanBoardHandle } from "../components/kanban/KanbanBoard"
 import { CardDetailDialog } from "../components/kanban/CardDetailDialog"
@@ -8,6 +9,7 @@ type UndoState = { cid: string; card: KanbanCard; fromFile: string; toFile: stri
 const ARCHIVE_FILE = "archived.md"
 
 export function KanbanPage() {
+  const { t: i18nT } = useTranslation()
   const { board = "default" } = useParams<{ board: string }>()
   const navigate = useNavigate()
   const [selected, setSelected] = useState<{ card: KanbanCard; filename: string } | null>(null)
@@ -45,10 +47,10 @@ export function KanbanPage() {
     const r = await saveNotes()
     setSyncing(false)
     if (!r.ok) {
-      if (r.conflict) alert(`保存了本地，但和远端冲突 (${(r.files ?? []).join(", ")})。本地保留——去 Notes 里 take remote 或手动解决。`)
-      else alert(`推送到远端失败：${r.error ?? "unknown"}`)
+      if (r.conflict) alert(i18nT("kanban.conflictAlert", { files: (r.files ?? []).join(", ") }))
+      else alert(i18nT("kanban.pushFailed", { error: r.error ?? "unknown" }))
     }
-  }, [])
+  }, [i18nT])
 
   useEffect(() => {
     listBoards().then(setBoards)
@@ -116,7 +118,7 @@ export function KanbanPage() {
               <button
                 onClick={(e) => { e.stopPropagation(); setRenamingBoard(b); setRenameValue(b) }}
                 className="absolute -top-0.5 -right-1 w-4 h-4 rounded-full bg-white border border-gray-300 text-[9px] text-gray-400 hover:text-gray-700 hidden group-hover:flex items-center justify-center shadow-sm"
-                title="Rename board"
+                title={i18nT("auto.pages.KanbanPage.rename_board")}
               >✎</button>
             )}
           </div>
@@ -131,40 +133,40 @@ export function KanbanPage() {
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) handleCreateBoard(); if (e.key === "Escape") { setShowNewBoard(false); setNewBoardName("") } }}
               onBlur={() => { if (!newBoardName.trim()) { setShowNewBoard(false); setNewBoardName("") } }}
               className="w-24 h-7 px-2 text-[12px] border border-gray-300 rounded outline-none focus:border-gray-500"
-              placeholder="board name"
+              placeholder={i18nT("auto.pages.KanbanPage.board_name")}
             />
           </span>
         ) : (
           <button
             onClick={() => setShowNewBoard(true)}
             className="shrink-0 h-7 px-2 rounded text-[12px] text-gray-400 hover:text-gray-600 hover:bg-gray-100 ml-1"
-            title="New board"
+            title={i18nT("auto.pages.KanbanPage.new_board")}
           >+</button>
         )}
         <div className="flex-1" />
         <button onClick={doSave} disabled={syncing}
           className="shrink-0 text-[11px] px-2 py-0.5 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50 transition-colors"
-          title="保存并推送到远端">
-          {syncing ? "…" : "保存"}
+          title={i18nT("kanban.saveAndPush")}>
+          {syncing ? i18nT("common.syncing") : i18nT("common.save")}
         </button>
         {behind > 0 && (
-          <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800" title="远端有更新，点 ↻ 拉取">
-            远端 +{behind}
+          <span className="shrink-0 text-[11px] px-1.5 py-0.5 rounded bg-amber-100 text-amber-800" title={i18nT("kanban.remoteUpdates")}>
+            {i18nT("kanban.remotePlus", { count: behind })}
           </span>
         )}
         <button onClick={doRefresh} disabled={syncing}
           className="shrink-0 text-[11px] px-2 py-0.5 rounded border border-gray-200 text-gray-500 hover:text-gray-700 transition-colors disabled:opacity-50"
-          title="拉取远端最新并刷新">
+          title={i18nT("kanban.pullAndRefresh")}>
           ↻
         </button>
         <button onClick={() => setShowArchived((v) => !v)}
           className={`text-[11px] px-2 py-0.5 rounded border transition-colors shrink-0 ${showArchived ? "border-gray-400 bg-gray-200 text-gray-700" : "border-gray-200 text-gray-500 hover:text-gray-700"}`}>
-          {showArchived ? "Hide archived" : "Archived"}
+          {showArchived ? i18nT("auto.pages.KanbanPage.hide_archived") : i18nT("auto.pages.KanbanPage.archived")}
         </button>
         <button
           onClick={() => navigate(`/context/notes?file=focus/boards/${encodeURIComponent(board)}`)}
           className="shrink-0 text-[11px] text-gray-500 hover:text-gray-900 ml-2"
-          title="edit files in notes/focus/"
+          title={i18nT("auto.pages.KanbanPage.edit_files_in_notes_focus")}
         >
           <code className="text-gray-700">notes/focus/boards/{board}/</code>
           <span> ↗</span>
@@ -176,7 +178,7 @@ export function KanbanPage() {
         <div className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center" onClick={() => setRenamingBoard("")}>
           <div className="bg-white rounded-md shadow-xl border border-gray-200 w-full max-w-xs mx-4" onClick={(e) => e.stopPropagation()}>
             <div className="px-4 py-3 border-b border-gray-100">
-              <span className="text-sm font-medium text-gray-900">Rename board</span>
+              <span className="text-sm font-medium text-gray-900">{i18nT("auto.pages.KanbanPage.rename_board")}</span>
             </div>
             <div className="px-4 py-3 space-y-3">
               <input
@@ -189,9 +191,9 @@ export function KanbanPage() {
               />
               <div className="flex items-center gap-2">
                 <button onClick={() => handleRename(renamingBoard)} disabled={!renameValue.trim()}
-                  className="px-2.5 h-7 rounded text-[11px] bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">Rename</button>
+                  className="px-2.5 h-7 rounded text-[11px] bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{i18nT("auto.pages.KanbanPage.rename")}</button>
                 <button onClick={() => setRenamingBoard("")}
-                  className="px-2.5 h-7 rounded text-[11px] text-gray-500 hover:bg-gray-200">Cancel</button>
+                  className="px-2.5 h-7 rounded text-[11px] text-gray-500 hover:bg-gray-200">{i18nT("auto.pages.KanbanPage.cancel")}</button>
               </div>
             </div>
           </div>
@@ -221,8 +223,8 @@ export function KanbanPage() {
 
       {undo && (
         <div className="fixed bottom-4 left-4 z-50 bg-white border border-gray-300 rounded-lg shadow-lg px-4 py-2.5 flex items-center gap-3">
-          <span className="text-[12px] text-gray-600">Card archived</span>
-          <button onClick={handleUndo} className="text-[12px] text-blue-600 hover:text-blue-800 font-medium">Undo</button>
+          <span className="text-[12px] text-gray-600">{i18nT("auto.pages.KanbanPage.card_archived")}</span>
+          <button onClick={handleUndo} className="text-[12px] text-blue-600 hover:text-blue-800 font-medium">{i18nT("auto.pages.KanbanPage.undo")}</button>
           <button onClick={clearUndo} className="text-gray-400 hover:text-gray-600 text-sm">✕</button>
         </div>
       )}

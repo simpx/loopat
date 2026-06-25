@@ -57,6 +57,7 @@ import { FencedSvg, SvgRenderer } from "./SvgRenderer";
 import { MermaidBlock } from "./MermaidBlock";
 import { PlantUMLBlock } from "./PlantUMLBlock";
 import { GraphvizBlock } from "./GraphvizBlock";
+import { useTranslation } from "react-i18next"
 
 /** Vertical height (px) past which a code block is offered collapsed. */
 const COLLAPSE_THRESHOLD_PX = 400;
@@ -119,6 +120,7 @@ export const MarkdownBlock = memo(MarkdownTextImpl);
 /* ─── Code header with language label and copy button ─── */
 
 const CodeHeader: React.FC<CodeHeaderProps> = ({ language, code }) => {
+  const { t: i18nT } = useTranslation()
   const key = code ?? "";
   const { wrap } = useCodeBlockUi(key);
   const { isCopied, copyToClipboard } = useClipboard();
@@ -137,14 +139,14 @@ const CodeHeader: React.FC<CodeHeaderProps> = ({ language, code }) => {
           type="button"
           onClick={() => toggleWrap(key)}
           aria-pressed={wrap}
-          title="Toggle soft wrap"
+          title={i18nT("auto.components.chat.MarkdownBlock.toggle_soft_wrap")}
           className={cn(
             "flex items-center gap-1 rounded px-1.5 py-0.5 text-gray-400 transition-colors hover:bg-gray-700 hover:text-gray-200",
             wrap && "text-gray-200",
           )}
         >
           <WrapTextIcon className="h-3 w-3" />
-          <span className="text-[10px]">Wrap</span>
+          <span className="text-[10px]">{i18nT("auto.components.chat.MarkdownBlock.wrap")}</span>
         </button>
         <button
           type="button"
@@ -156,7 +158,7 @@ const CodeHeader: React.FC<CodeHeaderProps> = ({ language, code }) => {
           ) : (
             <CopyIcon className="h-3 w-3" />
           )}
-          <span className="text-[10px]">{isCopied ? "Copied" : "Copy"}</span>
+          <span className="text-[10px]">{isCopied ? i18nT("auto.components.chat.MarkdownBlock.copied") : i18nT("auto.components.chat.MarkdownBlock.copy")}</span>
         </button>
       </div>
     </div>
@@ -228,6 +230,7 @@ const CodeBlockPre = ({
   children,
   ...props
 }: React.ComponentProps<"pre">) => {
+  const { t: i18nT } = useTranslation()
   const key = readCodeText(children);
   const { wrap, collapsed, tall } = useCodeBlockUi(key);
   const scrollerRef = useRef<HTMLPreElement>(null);
@@ -280,7 +283,7 @@ const CodeBlockPre = ({
             ) : (
               <ChevronsDownUpIcon className="h-3 w-3" />
             )}
-            {collapsed ? "Show more" : "Show less"}
+            {collapsed ? i18nT("auto.components.chat.MarkdownBlock.show_more") : i18nT("auto.components.chat.MarkdownBlock.show_less")}
           </button>
         </div>
       )}

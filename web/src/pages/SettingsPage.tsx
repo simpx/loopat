@@ -11,6 +11,7 @@
  * can complete setup in place.
  */
 import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useTranslation } from "react-i18next"
 import { useNavigate, useParams } from "react-router-dom"
 import {
   getPersonalStatus,
@@ -59,7 +60,6 @@ const inputClassSm = "w-full px-2 py-1 border border-gray-300 rounded text-[11px
 // fail both the connection test and at runtime. Block client-side before
 // any fetch fires. (Enterprise: Anthropic-only enforcement.)
 const OPENAI_COMPAT_URL_RE = /\/compatible-mode\/v\d+/
-const OPENAI_COMPAT_WARN = "URL 看起来是 OpenAI 兼容端点,loopat 只支持 Anthropic Messages API"
 
 /** Mirror of server `providerEnvVarName` — keep the two in sync.
  *  "Anthropic" → "ANTHROPIC_API_KEY"; "DeepSeek" → "DEEPSEEK_API_KEY". */
@@ -70,20 +70,20 @@ function providerEnvVarName(providerName: string): string {
 
 type TabId = "personal-repo" | "providers" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "schedules" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-presets" | "admin-usage"
 
-const TABS: { id: TabId; label: string; gated: boolean; description: string; icon: typeof User }[] = [
-  { id: "personal-repo", label: "Personal Repo",          gated: false, description: "Your private repo carrying credentials + dotfiles.", icon: User },
-  { id: "providers",     label: "AI Providers",           gated: true,  description: "Models, base URLs, API keys. Pick a default.",     icon: Cpu },
-  { id: "claude-config", label: "Claude Config",          gated: true,  description: "Compose your .claude/ tiers — plugins, MCP servers, settings per tier.", icon: Layers },
-  { id: "mise-config",   label: "Mise Config",            gated: true,  description: "Configure mise toolchain tools per tier — mise.toml for each tier.", icon: Wrench },
-  { id: "token-usage",   label: "Token Usage",            gated: false, description: "Token consumption across models, loops, and time.",icon: BarChart3 },
-  { id: "api-tokens",     label: "API Tokens",            gated: false, description: "Bearer tokens for external programs to drive your loops via the Loop API. See API docs below.", icon: KeyRound },
-  { id: "schedules",      label: "定时任务",                gated: false, description: "按计划自动在 loop 里跑 prompt（once / 每隔 / 每天 / cron）。", icon: Clock },
-  { id: "admin-users",    label: "Users",                 gated: false, description: "Manage workspace members — activate, promote, remove.", icon: Users },
-  { id: "admin-workspace",label: "Workspace AI Providers", gated: false, description: "Shared workspace provider configuration.", icon: Globe },
-  { id: "admin-serve",    label: "Share Artifact Serve",   gated: false, description: "Public share domain and HTTPS settings.",   icon: Share2 },
-  { id: "admin-presets",  label: "Presets",                gated: false, description: "Manage preset defaults — AI providers and Mise tool suggestions.", icon: Bookmark },
+const TABS: { id: TabId; labelKey: string; gated: boolean; descriptionKey: string; icon: typeof User }[] = [
+  { id: "personal-repo", labelKey: "settingsPage.tabs.personalRepo.label",          gated: false, descriptionKey: "settingsPage.tabs.personalRepo.description", icon: User },
+  { id: "providers",     labelKey: "settingsPage.tabs.providers.label",           gated: true,  descriptionKey: "settingsPage.tabs.providers.description",     icon: Cpu },
+  { id: "claude-config", labelKey: "settingsPage.tabs.claudeConfig.label",          gated: true,  descriptionKey: "settingsPage.tabs.claudeConfig.description", icon: Layers },
+  { id: "mise-config",   labelKey: "settingsPage.tabs.miseConfig.label",            gated: true,  descriptionKey: "settingsPage.tabs.miseConfig.description", icon: Wrench },
+  { id: "token-usage",   labelKey: "settingsPage.tabs.tokenUsage.label",            gated: false, descriptionKey: "settingsPage.tabs.tokenUsage.description",icon: BarChart3 },
+  { id: "api-tokens",     labelKey: "settingsPage.tabs.apiTokens.label",            gated: false, descriptionKey: "settingsPage.tabs.apiTokens.description", icon: KeyRound },
+  { id: "schedules",      labelKey: "settingsPage.tabs.schedules.label",                gated: false, descriptionKey: "settingsPage.tabs.schedules.description", icon: Clock },
+  { id: "admin-users",    labelKey: "settingsPage.tabs.users.label",                 gated: false, descriptionKey: "settingsPage.tabs.users.description", icon: Users },
+  { id: "admin-workspace",labelKey: "settingsPage.tabs.workspaceProviders.label", gated: false, descriptionKey: "settingsPage.tabs.workspaceProviders.description", icon: Globe },
+  { id: "admin-serve",    labelKey: "settingsPage.tabs.shareArtifactServe.label",   gated: false, descriptionKey: "settingsPage.tabs.shareArtifactServe.description",   icon: Share2 },
+  { id: "admin-presets",  labelKey: "settingsPage.tabs.presets.label",                gated: false, descriptionKey: "settingsPage.tabs.presets.description", icon: Bookmark },
   // Enterprise: token/member aggregate usage overview.
-  { id: "admin-usage",    label: "Usage Overview",          gated: false, description: "Token consumption and focus areas by member.",   icon: BarChart3 },
+  { id: "admin-usage",    labelKey: "settingsPage.tabs.usageOverview.label",          gated: false, descriptionKey: "settingsPage.tabs.usageOverview.description",   icon: BarChart3 },
 ]
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -91,11 +91,12 @@ const TABS: { id: TabId; label: string; gated: boolean; description: string; ico
 // ────────────────────────────────────────────────────────────────────────────
 
 export function SettingsPage() {
+  const { t: i18nT } = useTranslation()
   const navigate = useNavigate()
   const ws = useWorkspace()
   const isAdmin = ws.currentUser?.role === "admin"
   const { tab } = useParams<{ tab: string }>()
-  const active = (TABS.some((t) => t.id === tab) ? tab : "personal-repo") as TabId
+  const active = (TABS.some((tabItem) => tabItem.id === tab) ? tab : "personal-repo") as TabId
 
   const [loading, setLoading] = useState(true)
   const [statusReady, setStatusReady] = useState(false)
@@ -110,9 +111,9 @@ export function SettingsPage() {
     setStatusReady(ready)
     setStatusReason(
       !status || !status.personalRepo
-        ? "no personal repo configured"
+        ? i18nT("auto.pages.SettingsPage.no_personal_repo_configured")
         : !status.imported
-          ? "personal repo not imported yet"
+          ? i18nT("auto.pages.SettingsPage.personal_repo_not_imported_yet")
           : "",
     )
     if (diskRes) {
@@ -131,28 +132,29 @@ export function SettingsPage() {
   // If the active tab is gated and personal repo isn't ready, bounce to the
   // personal-repo tab so users see the unlock path instead of a dead pane.
   useEffect(() => {
-    if (!loading && !statusReady && TABS.find((t) => t.id === active)?.gated && !active.startsWith("admin-")) {
+    if (!loading && !statusReady && TABS.find((tabItem) => tabItem.id === active)?.gated && !active.startsWith("admin-")) {
       navigate(`/settings/personal-repo`, { replace: true })
     }
   }, [loading, statusReady, active, navigate])
 
-  const activeMeta = TABS.find((t) => t.id === active) ?? TABS[0]
+  const activeMeta = TABS.find((tabItem) => tabItem.id === active) ?? TABS[0]
   const isGatedAndLocked = activeMeta.gated && !statusReady && !active.startsWith("admin-")
+  const ActiveIcon = activeMeta.icon
 
   const [search, setSearch] = useState("")
-  const visibleTabs = TABS.filter((t) => {
-    if (t.id.startsWith("admin-") && !isAdmin) return false
+  const visibleTabs = TABS.filter((tabItem) => {
+    if (tabItem.id.startsWith("admin-") && !isAdmin) return false
     return true
   })
-  const regularTabs = visibleTabs.filter((t) => !t.id.startsWith("admin-"))
-  const adminTabs = visibleTabs.filter((t) => t.id.startsWith("admin-"))
+  const regularTabs = visibleTabs.filter((tabItem) => !tabItem.id.startsWith("admin-"))
+  const adminTabs = visibleTabs.filter((tabItem) => tabItem.id.startsWith("admin-"))
 
   const filteredTabs = search.trim() === ""
     ? visibleTabs
-    : visibleTabs.filter((t) =>
-        t.label.toLowerCase().includes(search.toLowerCase()) ||
-        t.description.toLowerCase().includes(search.toLowerCase()) ||
-        t.id.toLowerCase().includes(search.toLowerCase()),
+    : visibleTabs.filter((tabItem) =>
+        i18nT(tabItem.labelKey).toLowerCase().includes(search.toLowerCase()) ||
+        i18nT(tabItem.descriptionKey).toLowerCase().includes(search.toLowerCase()) ||
+        tabItem.id.toLowerCase().includes(search.toLowerCase())
       )
 
   return (
@@ -166,16 +168,16 @@ export function SettingsPage() {
         >
           <ArrowLeft size={16} />
         </button>
-        <h1 className="text-[15px] font-semibold text-gray-900">Settings</h1>
+        <h1 className="text-[15px] font-semibold text-gray-900">{i18nT("auto.pages.SettingsPage.settings")}</h1>
         <div className="flex-1" />
         <button
           type="button"
           onClick={() => navigate("/context/personal?file=.loopat/config.json&edit=1")}
           className="h-7 px-2.5 rounded text-xs border border-gray-200 hover:bg-gray-100 text-gray-700 flex items-center gap-1.5"
-          title="open raw config.json in Context tab"
+          title={i18nT("auto.pages.SettingsPage.open_raw_config_json_in_context_tab")}
         >
           <FileCode2 size={12} />
-          <span className="hidden sm:inline">edit raw config.json</span>
+          <span className="hidden sm:inline">{i18nT("auto.pages.SettingsPage.edit_raw_config_json")}</span>
         </button>
         <button
           type="button"
@@ -199,28 +201,29 @@ export function SettingsPage() {
               <input
                 value={search}
                 onChange={(e) => setSearch(e.target.value)}
-                placeholder="search settings"
+                placeholder={i18nT("auto.pages.SettingsPage.search_settings")}
                 className="w-full pl-7 pr-2 py-1.5 text-[12px] border border-gray-200 rounded outline-none focus:border-gray-400 bg-gray-50 focus:bg-white"
               />
             </div>
           </div>
           <ul className="flex sm:flex-col gap-0.5 sm:gap-0 p-2 sm:py-2 overflow-x-auto sm:overflow-x-visible">
             {search.trim()
-              ? filteredTabs.map((t) => {
-                  const isActive = t.id === active
-                  const locked = t.gated && !loading && !statusReady
+              ? filteredTabs.map((tabItem) => {
+                  const isActive = tabItem.id === active
+                  const locked = tabItem.gated && !loading && !statusReady
+                  const Icon = tabItem.icon
                   return (
-                    <li key={t.id} className="shrink-0 sm:px-1">
+                    <li key={tabItem.id} className="shrink-0 sm:px-1">
                       <button
                         type="button"
-                        onClick={() => navigate(`/settings/${t.id}`)}
+                        onClick={() => navigate(`/settings/${tabItem.id}`)}
                         className={
                           "w-full text-left px-2.5 py-1.5 rounded text-[13px] flex items-center gap-2 transition-colors whitespace-nowrap " +
                           (isActive ? "bg-gray-100 text-gray-900 font-medium" : "text-gray-600 hover:bg-gray-50 hover:text-gray-900")
                         }
                       >
-                        <t.icon size={14} className={`shrink-0 ${isActive ? "text-gray-600" : "text-gray-400"}`} />
-                        <span className="flex-1 truncate">{t.label}</span>
+                        <Icon size={14} className={`shrink-0 ${isActive ? "text-gray-600" : "text-gray-400"}`} />
+                        <span className="flex-1 truncate">{i18nT(tabItem.labelKey)}</span>
                         {locked && <span title="locked"><Lock size={11} className="text-gray-400 shrink-0" /></span>}
                       </button>
                     </li>
@@ -228,21 +231,22 @@ export function SettingsPage() {
                 })
               : (
                 <>
-                  {regularTabs.map((t) => {
-                    const isActive = t.id === active
-                    const locked = t.gated && !loading && !statusReady
+                  {regularTabs.map((tabItem) => {
+                    const isActive = tabItem.id === active
+                    const locked = tabItem.gated && !loading && !statusReady
+                    const Icon = tabItem.icon
                     return (
-                      <li key={t.id} className="shrink-0 sm:px-1">
+                      <li key={tabItem.id} className="shrink-0 sm:px-1">
                         <button
                           type="button"
-                          onClick={() => navigate(`/settings/${t.id}`)}
+                          onClick={() => navigate(`/settings/${tabItem.id}`)}
                           className={
                             "w-full text-left px-2.5 py-1.5 rounded text-[13px] flex items-center gap-2 transition-colors whitespace-nowrap " +
                             (isActive ? "bg-gray-100 text-gray-900 font-medium" : "text-gray-600 hover:bg-gray-50 hover:text-gray-900")
                           }
                         >
-                          <t.icon size={14} className={`shrink-0 ${isActive ? "text-gray-600" : "text-gray-400"}`} />
-                          <span className="flex-1 truncate">{t.label}</span>
+                          <Icon size={14} className={`shrink-0 ${isActive ? "text-gray-600" : "text-gray-400"}`} />
+                          <span className="flex-1 truncate">{i18nT(tabItem.labelKey)}</span>
                           {locked && <span title="locked"><Lock size={11} className="text-gray-400 shrink-0" /></span>}
                         </button>
                       </li>
@@ -251,22 +255,23 @@ export function SettingsPage() {
                   {adminTabs.length > 0 && (
                     <>
                       <li className="px-3 pt-3 pb-1 text-[10px] font-semibold text-gray-400 uppercase tracking-wider">
-                        Admin Settings
+                        {i18nT("auto.pages.SettingsPage.admin_settings")}
                       </li>
-                      {adminTabs.map((t) => {
-                        const isActive = t.id === active
+                      {adminTabs.map((tabItem) => {
+                        const isActive = tabItem.id === active
+                        const Icon = tabItem.icon
                         return (
-                          <li key={t.id} className="shrink-0 sm:px-1">
+                          <li key={tabItem.id} className="shrink-0 sm:px-1">
                             <button
                               type="button"
-                              onClick={() => navigate(`/settings/${t.id}`)}
+                              onClick={() => navigate(`/settings/${tabItem.id}`)}
                               className={
                                 "w-full text-left px-2.5 py-1.5 rounded text-[13px] flex items-center gap-2 transition-colors whitespace-nowrap " +
                                 (isActive ? "bg-gray-100 text-gray-900 font-medium" : "text-gray-600 hover:bg-gray-50 hover:text-gray-900")
                               }
                             >
-                              <t.icon size={14} className={`shrink-0 ${isActive ? "text-gray-600" : "text-gray-400"}`} />
-                              <span className="flex-1 truncate">{t.label}</span>
+                              <Icon size={14} className={`shrink-0 ${isActive ? "text-gray-600" : "text-gray-400"}`} />
+                              <span className="flex-1 truncate">{i18nT(tabItem.labelKey)}</span>
                             </button>
                           </li>
                         )
@@ -277,7 +282,7 @@ export function SettingsPage() {
               )
             }
             {filteredTabs.length === 0 && (
-              <li className="px-3 py-2 text-[11px] text-gray-400 italic">no match</li>
+              <li className="px-3 py-2 text-[11px] text-gray-400 italic">{i18nT("auto.pages.SettingsPage.no_match")}</li>
             )}
           </ul>
         </nav>
@@ -291,20 +296,21 @@ export function SettingsPage() {
               <>
                 <div className="mb-4">
                   <h2 className="text-base font-semibold text-gray-900 flex items-center gap-2">
-                    <activeMeta.icon size={18} className="text-gray-400" />
-                    {activeMeta.label}
+                    <ActiveIcon size={18} className="text-gray-400" />
+                    {i18nT(activeMeta.labelKey)}
                   </h2>
-                  <p className="text-xs text-gray-500 mt-0.5">{activeMeta.description}</p>
+                  <p className="text-xs text-gray-500 mt-0.5">{i18nT(activeMeta.descriptionKey)}</p>
                 </div>
 
                 {isGatedAndLocked && (
                   <div className="mb-4 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2">
                     <AlertCircle size={16} className="text-amber-700 mt-0.5 shrink-0" />
                     <div className="text-[13px] text-amber-900 flex-1">
-                      <div className="font-medium">Set up your personal repo first</div>
+                      <div className="font-medium">{i18nT("auto.pages.SettingsPage.set_up_your_personal_repo_first")}</div>
                       <div className="text-[12px] text-amber-800/90 mt-0.5">
-                        These settings live in your personal repo. Complete setup in
-                        the <button onClick={() => navigate("/settings/personal-repo")} className="underline">Personal Repo</button> tab; this section will unlock automatically.
+                        {i18nT("auto.pages.SettingsPage.these_settings_live_in_your_personal_repo")}
+                        <button onClick={() => navigate("/settings/personal-repo")} className="underline">{i18nT("auto.pages.SettingsPage.personal_repo")}</button>
+                        {i18nT("auto.pages.SettingsPage.tab_this_section_will_unlock_automaticall")}
                         <span className="text-amber-700/70"> ({statusReason})</span>
                       </div>
                     </div>
@@ -315,7 +321,7 @@ export function SettingsPage() {
                   {isGatedAndLocked && (
                     <div className="absolute inset-0 z-10 flex flex-col items-center justify-center gap-2 bg-white/60 backdrop-blur-[1px] rounded-lg">
                       <Lock size={24} className="text-gray-300" />
-                      <span className="text-[13px] text-gray-500 font-medium">Set up your personal repo first</span>
+                      <span className="text-[13px] text-gray-500 font-medium">{i18nT("auto.pages.SettingsPage.set_up_your_personal_repo_first")}</span>
                     </div>
                   )}
                   <div className={isGatedAndLocked ? "opacity-30" : ""}>
@@ -390,6 +396,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   onChanged: () => void
   disabled?: boolean
 }) {
+  const { t: i18nT } = useTranslation()
   const [draft, setDraft] = useState<ProvidersDraft | null>(null)
   const [saving, setSaving] = useState(false)
   const [err, setErr] = useState<string | null>(null)
@@ -554,7 +561,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   const addProvider = () => {
     const n = newName.trim()
     if (!n) return
-    if (n === "default") { setErr("'default' is reserved"); return }
+    if (n === "default") { setErr(i18nT("auto.pages.SettingsPage.default_is_reserved")); return }
     setDraft((d) => {
       if (!d) return d
       if (d.providers[n]) return d
@@ -575,7 +582,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
     for (const n of providerOrder) {
       const p = draft.providers[n]
       if (p && OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
-        setErr(`${n}: ${OPENAI_COMPAT_WARN}`)
+        setErr(`${n}: ${i18nT("settings.openaiCompatWarn")}`)
         return
       }
     }
@@ -655,9 +662,9 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2">
         <AlertCircle size={16} className="text-amber-700 mt-0.5 shrink-0" />
         <div className="text-[13px] text-amber-900 flex-1">
-          <div className="font-medium">只支持 Anthropic 协议</div>
+          <div className="font-medium">{i18nT("settings.anthropicOnlyTitle")}</div>
           <div className="text-[12px] text-amber-800/90 mt-0.5">
-            请求按 Messages API 发出(POST <code className="font-mono">/v1/messages</code>,带 <code className="font-mono">x-api-key</code> + <code className="font-mono">anthropic-version</code> 头)。OpenAI 兼容端点(如百炼 <code className="font-mono">/compatible-mode/v1</code>)连接测试和 runtime 都会失败。
+            {i18nT("settings.anthropicOnlyDesc")}
           </div>
         </div>
       </div>
@@ -702,7 +709,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
             {(dragHandleProps) => (<>
             {/* Provider header */}
             <div className="flex items-center gap-3 px-4 py-2.5 bg-gray-50/50 border-b border-gray-100">
-              <button type="button" className="shrink-0 cursor-grab text-gray-300 hover:text-gray-500 active:cursor-grabbing touch-none" {...dragHandleProps} title="drag to reorder">
+              <button type="button" className="shrink-0 cursor-grab text-gray-300 hover:text-gray-500 active:cursor-grabbing touch-none" {...dragHandleProps} title={i18nT("auto.pages.SettingsPage.drag_to_reorder")}>
                 <GripVertical size={14} />
               </button>
               <label className="flex items-center gap-2.5 flex-1 min-w-0 select-none">
@@ -729,7 +736,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                     type="button"
                     onClick={() => { setEditingProvName(name); setProvRenameValue(name) }}
                     className={`text-[13px] font-semibold truncate text-left hover:underline ${p.enabled ? "text-gray-900" : "text-gray-400"}`}
-                    title="click to rename"
+                    title={i18nT("auto.pages.SettingsPage.click_to_rename")}
                   >
                     {name}
                   </button>
@@ -750,7 +757,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
             {/* Fields */}
             <div className="p-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                <Labeled label="Base URL">
+                <Labeled label={i18nT("auto.pages.SettingsPage.base_url")}>
                   <input
                     value={p.baseUrl}
                     onChange={(e) => updateProv(name, { baseUrl: e.target.value })}
@@ -760,11 +767,11 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                   {OPENAI_COMPAT_URL_RE.test(p.baseUrl) && (
                     <div className="mt-1 text-[11px] text-amber-700 flex items-start gap-1">
                       <AlertCircle size={11} className="mt-0.5 shrink-0" />
-                      <span>{OPENAI_COMPAT_WARN}</span>
+                      <span>{i18nT("settings.openaiCompatWarn")}</span>
                     </div>
                   )}
                 </Labeled>
-                <Labeled label="Max context tokens">
+                <Labeled label={i18nT("auto.pages.SettingsPage.max_context_tokens")}>
                   <input
                     type="number"
                     value={p.maxContextTokens}
@@ -773,12 +780,12 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                     className={inputClass}
                   />
                 </Labeled>
-                <Labeled label={p.apiKeyStored ? "API key (set — type to overwrite)" : "API key"} className="sm:col-span-2">
+                <Labeled label={p.apiKeyStored ? i18nT("auto.pages.SettingsPage.api_key_set_type_to_overwrite") : i18nT("auto.pages.SettingsPage.api_key")} className="sm:col-span-2">
                   <input
                     type="password"
                     value={p.apiKeyNewValue}
                     onChange={(e) => updateProv(name, { apiKeyNewValue: e.target.value })}
-                    placeholder={p.apiKeyStored ? "•••••• stored encrypted in vault" : "paste API key"}
+                    placeholder={p.apiKeyStored ? i18nT("auto.pages.SettingsPage.stored_encrypted_in_vault") : i18nT("auto.pages.SettingsPage.paste_api_key")}
                     className={inputClass}
                     autoComplete="new-password"
                     data-1p-ignore
@@ -786,14 +793,14 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                     data-form-type="other"
                   />
                 </Labeled>
-                <Labeled label="Auth header" className="sm:col-span-2">
+                <Labeled label={i18nT("auto.pages.SettingsPage.auth_header")} className="sm:col-span-2">
                   <label className="flex items-center gap-2 select-none text-[12px] text-gray-600">
                     <Switch
                       checked={p.bearerAuth}
                       onCheckedChange={(v) => updateProv(name, { bearerAuth: v })}
                       size="sm"
                     />
-                    Send key as <code className="text-[11px]">Authorization: Bearer</code> (for Anthropic-compatible gateways)
+                    {i18nT("auto.pages.SettingsPage.send_key_as")}<code className="text-[11px]">{i18nT("auto.pages.SettingsPage.authorization_bearer")}</code>{i18nT("auto.pages.SettingsPage.for_anthropic_compatible_gateways")}
                   </label>
                 </Labeled>
               </div>
@@ -802,14 +809,14 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
               <div className="border-t border-gray-100 pt-3">
                 <div className="flex items-center justify-between mb-2">
                   <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
-                    Models ({p.models.length})
+                    {i18nT("auto.pages.SettingsPage.models")}{p.models.length})
                   </span>
                   <button
                     type="button"
                     onClick={() => setAddingModel((a) => ({ ...a, [name]: !isAddingModel }))}
                     className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors"
                   >
-                    <Plus size={11} /> add model
+                    <Plus size={11} />{i18nT("auto.pages.SettingsPage.add_model")}
                   </button>
                 </div>
 
@@ -820,7 +827,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                       value={newModelName[name] ?? ""}
                       onChange={(e) => setNewModelName((a) => ({ ...a, [name]: e.target.value }))}
                       onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addModel(name); if (e.key === "Escape") setAddingModel((a) => ({ ...a, [name]: false })) }}
-                      placeholder="model ID (e.g. claude-sonnet-4-20250514)"
+                      placeholder={i18nT("auto.pages.SettingsPage.model_id_e_g_claude_sonnet_4_20250514")}
                       className={cn(inputClass, "flex-1 text-[11px]")}
                     />
                     <Button size="xs" onClick={() => addModel(name)}>add</Button>
@@ -829,7 +836,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                 )}
 
                 {p.models.length === 0 && !isAddingModel && (
-                  <div className="text-[11px] text-gray-400 italic py-2">no models — add one above</div>
+                  <div className="text-[11px] text-gray-400 italic py-2">{i18nT("auto.pages.SettingsPage.no_models_add_one_above")}</div>
                 )}
                 <div className="-mx-1">
                   {p.models.map((m) => {
@@ -845,7 +852,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                         type="button"
                         onClick={() => setDraft((d) => d ? { ...d, default: isDefaultModel ? "" : `${name}/${m.id}` } : d)}
                         className={`shrink-0 text-[13px] leading-none transition-colors ${isDefaultModel ? "text-amber-500" : "text-gray-200 hover:text-amber-400"}`}
-                        title={isDefaultModel ? "current default model" : "set as default model"}
+                        title={isDefaultModel ? i18nT("auto.pages.SettingsPage.current_default_model") : i18nT("auto.pages.SettingsPage.set_as_default_model")}
                       >
                         ★
                       </button>
@@ -877,7 +884,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                               m.enabled !== false ? "text-gray-700" : "text-gray-300 line-through"
                             }`}
                             onClick={() => { setEditingModelKey(editKey); setNewModelIdValue(m.id) }}
-                            title="click to edit model ID"
+                            title={i18nT("auto.pages.SettingsPage.click_to_edit_model_id")}
                           >
                             {m.id}
                           </code>
@@ -892,7 +899,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                         onChange={(e) => updateModel(name, m.id, { maxContextTokens: e.target.value ? Number(e.target.value) : undefined })}
                         placeholder="auto"
                         className={`w-24 px-1.5 py-0.5 border border-gray-200 rounded text-[10px] outline-none focus:border-gray-400 shrink-0 ${m.maxContextTokens ? "" : "opacity-0 group-hover:opacity-100 transition-opacity"}`}
-                        title="max context tokens (empty = auto)"
+                        title={i18nT("auto.pages.SettingsPage.max_context_tokens_empty_auto")}
                       />
                       {/* Test button */}
                       <button
@@ -902,7 +909,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                           const tk = `${name}::${m.id}`
                           if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: OPENAI_COMPAT_WARN }))
+                            setTestError((prev) => ({ ...prev, [tk]: i18nT("settings.openaiCompatWarn") }))
                             setTimeout(() => {
                               setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
                               setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
@@ -911,7 +918,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                           }
                           if (!newKey && !p.apiKeyStored) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: "enter an API key first" }))
+                            setTestError((t) => ({ ...t, [tk]: i18nT("settings.enterApiKeyFirst") }))
                             setTimeout(() => {
                               setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
                               setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
@@ -925,10 +932,10 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                               ? await testProviderConnection(p.baseUrl, newKey, m.id)
                               : await testProviderConnection(p.baseUrl, "", m.id, name, "personal")
                             setTestingModel((t) => ({ ...t, [tk]: result.ok ? "ok" : "error" }))
-                            if (!result.ok) setTestError((t) => ({ ...t, [tk]: result.error ?? "unknown error" }))
+                            if (!result.ok) setTestError((t) => ({ ...t, [tk]: result.error ?? i18nT("settings.unknownError") }))
                           } catch (e: any) {
                             setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: e?.message ?? "connection failed" }))
+                            setTestError((t) => ({ ...t, [tk]: e?.message ?? i18nT("settings.connectionFailed") }))
                           }
                           setTimeout(() => {
                             setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
@@ -943,15 +950,15 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
                           tmState === "testing" ? "bg-gray-100 text-gray-400 animate-pulse" :
                           "text-gray-400 hover:text-gray-700 opacity-0 group-hover:opacity-100"
                         }`}
-                        title={tmErr || (p.apiKeyNewValue.trim() ? "test connection" : p.apiKeyStored ? "test connection" : "enter an API key first")}
+                        title={tmErr || (p.apiKeyNewValue.trim() ? i18nT("auto.pages.SettingsPage.test_connection") : p.apiKeyStored ? i18nT("auto.pages.SettingsPage.test_connection") : i18nT("auto.pages.SettingsPage.enter_an_api_key_first"))}
                       >
-                        {tmState === "ok" ? "OK" : tmState === "error" ? "FAIL" : tmState === "testing" ? "..." : "test"}
+                        {tmState === "ok" ? i18nT("auto.pages.SettingsPage.ok") : tmState === "error" ? i18nT("auto.pages.SettingsPage.fail") : tmState === "testing" ? "..." : "test"}
                       </button>
                       <button
                         type="button"
                         onClick={() => removeModel(name, m.id)}
                         className="text-gray-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                        title="remove model"
+                        title={i18nT("auto.pages.SettingsPage.remove_model")}
                       >
                         <Trash2 size={11} />
                       </button>
@@ -972,7 +979,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
       {names.length > 1 && (
         <div className="text-[11px] text-gray-400 px-1 flex items-center gap-1">
           <GripVertical size={10} className="inline shrink-0" />
-          Drag to reorder — when a provider is unavailable, the next enabled one is used as fallback.
+          {i18nT("auto.pages.SettingsPage.drag_to_reorder_when_a_provider_is_unava")}
         </div>
       )}
 
@@ -1018,7 +1025,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
             value={newName}
             onChange={(e) => setNewName(e.target.value)}
             onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addProvider(); if (e.key === "Escape") setAdding(false) }}
-            placeholder="provider name"
+            placeholder={i18nT("auto.pages.SettingsPage.provider_name")}
             className={cn(inputClass, "flex-1")}
           />
           <Button size="sm" onClick={addProvider}>add</Button>
@@ -1029,7 +1036,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
           onClick={() => setAdding(true)}
           className="self-start text-xs text-gray-500 hover:text-gray-900 inline-flex items-center gap-1"
         >
-          <Plus size={12} /> add custom provider
+          <Plus size={12} />{i18nT("auto.pages.SettingsPage.add_custom_provider")}
         </button>
       )}
 
@@ -1037,7 +1044,7 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
         {err && <span className="text-xs text-red-600">{err}</span>}
         {saved && !err && <span className="text-xs text-emerald-700 flex items-center gap-1"><Check size={12} /> saved</span>}
         <Button size="sm" onClick={save} disabled={saving || disabled}>
-          {saving ? "saving…" : "save providers"}
+          {saving ? "saving…" : i18nT("auto.pages.SettingsPage.save_providers")}
         </Button>
       </div>
 
@@ -1073,13 +1080,14 @@ function Labeled({ label, children, className }: { label: string; children: Reac
 // Shell
 // ────────────────────────────────────────────────────────────────────────────
 
-const SHELL_PRESETS: Array<{ value: string; label: string; description: string }> = [
-  { value: "",                  label: "Default (bash)",      description: "POSIX-guaranteed; works everywhere" },
-  { value: "fish",              label: "fish",                description: "Friendly interactive shell with autosuggestions" },
-  { value: "zsh",               label: "zsh",                 description: "Common default on macOS-style setups" },
+const SHELL_PRESETS: Array<{ value: string; labelKey: string; descriptionKey: string }> = [
+  { value: "",                  labelKey: "settingsPage.shell.default.label",      descriptionKey: "settingsPage.shell.default.description" },
+  { value: "fish",              labelKey: "settingsPage.shell.fish.label",                descriptionKey: "settingsPage.shell.fish.description" },
+  { value: "zsh",               labelKey: "settingsPage.shell.zsh.label",                 descriptionKey: "settingsPage.shell.zsh.description" },
 ]
 
 function ApiTokensSection() {
+  const { t: i18nT } = useTranslation()
   const [tokens, setTokens] = useState<ApiTokenEntry[]>([])
   const [loading, setLoading] = useState(true)
   const [label, setLabel] = useState("")
@@ -1110,7 +1118,7 @@ function ApiTokensSection() {
       setLabel("")
       refresh()
     } else {
-      setError("Failed to create token")
+      setError(i18nT("auto.pages.SettingsPage.failed_to_create_token"))
     }
   }
 
@@ -1119,7 +1127,7 @@ function ApiTokensSection() {
     const ok = await revokeApiToken(tokenId)
     setDeleteConfirm(null)
     if (ok) refresh()
-    else setError("Failed to revoke token")
+    else setError(i18nT("auto.pages.SettingsPage.failed_to_revoke_token"))
   }
 
   const handleCopy = () => {
@@ -1140,7 +1148,7 @@ function ApiTokensSection() {
         <div className="rounded-lg border border-emerald-200 bg-emerald-50 p-4">
           <div className="flex items-center gap-2 mb-2">
             <Check size={14} className="text-emerald-600" />
-            <span className="text-[13px] font-medium text-emerald-900">Token created — copy it now, it won't be shown again</span>
+            <span className="text-[13px] font-medium text-emerald-900">{i18nT("auto.pages.SettingsPage.token_created_copy_it_now_it_won_t_be_s")}</span>
           </div>
           <div className="flex items-center gap-2">
             <code className="flex-1 text-[12px] bg-white border border-emerald-200 rounded px-3 py-2 font-mono text-gray-800 select-all break-all">
@@ -1168,9 +1176,9 @@ function ApiTokensSection() {
       {/* docs link */}
       <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 flex items-center justify-between">
         <div>
-          <h3 className="text-[13px] font-medium text-gray-900">Loop API documentation</h3>
+          <h3 className="text-[13px] font-medium text-gray-900">{i18nT("auto.pages.SettingsPage.loop_api_documentation")}</h3>
           <p className="text-[11px] text-gray-500 mt-0.5">
-            Interactive reference for the endpoints these tokens authenticate against.
+            {i18nT("auto.pages.SettingsPage.interactive_reference_for_the_endpoints_th")}
           </p>
         </div>
         <a
@@ -1179,16 +1187,16 @@ function ApiTokensSection() {
           rel="noopener noreferrer"
           className="shrink-0 inline-flex items-center gap-1.5 h-8 px-3 rounded text-[12px] border border-gray-300 hover:bg-gray-50 text-gray-700"
         >
-          Open docs →
+          {i18nT("auto.pages.SettingsPage.open_docs")}
         </a>
       </div>
 
       {/* token list */}
       <div className="rounded-lg border border-gray-200 bg-white">
         <div className="px-4 py-3 border-b border-gray-100">
-          <h3 className="text-[13px] font-medium text-gray-900">Your tokens</h3>
+          <h3 className="text-[13px] font-medium text-gray-900">{i18nT("auto.pages.SettingsPage.your_tokens")}</h3>
           <p className="text-[11px] text-gray-500 mt-0.5">
-            External programs use these tokens to call loopat under your identity — your providers, API keys, and vault.
+            {i18nT("auto.pages.SettingsPage.external_programs_use_these_tokens_to_call")}
           </p>
         </div>
 
@@ -1196,15 +1204,15 @@ function ApiTokensSection() {
           <div className="px-4 py-8 text-center text-[12px] text-gray-400 italic">loading…</div>
         ) : tokens.length === 0 ? (
           <div className="px-4 py-8 text-center text-[12px] text-gray-400">
-            No API tokens yet. Create one below.
+            {i18nT("auto.pages.SettingsPage.no_api_tokens_yet_create_one_below")}
           </div>
         ) : (
           <table className="w-full text-[13px]">
             <thead>
               <tr className="border-b border-gray-100 text-left text-[11px] text-gray-500 uppercase tracking-wider">
-                <th className="px-4 py-2 font-medium">Label</th>
-                <th className="px-4 py-2 font-medium">Token</th>
-                <th className="px-4 py-2 font-medium">Created</th>
+                <th className="px-4 py-2 font-medium">{i18nT("auto.pages.SettingsPage.label")}</th>
+                <th className="px-4 py-2 font-medium">{i18nT("auto.pages.SettingsPage.token")}</th>
+                <th className="px-4 py-2 font-medium">{i18nT("auto.pages.SettingsPage.created")}</th>
                 <th className="px-4 py-2 font-medium w-10"></th>
               </tr>
             </thead>
@@ -1237,7 +1245,7 @@ function ApiTokensSection() {
                         type="button"
                         onClick={() => setDeleteConfirm(t.tokenId)}
                         className="w-7 h-7 flex items-center justify-center rounded text-gray-400 hover:text-red-600 hover:bg-red-50"
-                        title="revoke token"
+                        title={i18nT("auto.pages.SettingsPage.revoke_token")}
                       >
                         <Trash2 size={13} />
                       </button>
@@ -1252,12 +1260,12 @@ function ApiTokensSection() {
 
       {/* create form */}
       <div className="rounded-lg border border-gray-200 bg-white p-4">
-        <h3 className="text-[13px] font-medium text-gray-900 mb-2">Create new token</h3>
+        <h3 className="text-[13px] font-medium text-gray-900 mb-2">{i18nT("auto.pages.SettingsPage.create_new_token")}</h3>
         <div className="flex items-center gap-2">
           <input
             value={label}
             onChange={(e) => setLabel(e.target.value)}
-            placeholder="label (e.g. dingtalk-bot)"
+            placeholder={i18nT("auto.pages.SettingsPage.label_e_g_dingtalk_bot")}
             className="flex-1 px-2.5 py-1.5 border border-gray-300 rounded text-[13px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900"
             onKeyDown={(e) => e.key === "Enter" && handleCreate()}
           />
@@ -1268,7 +1276,7 @@ function ApiTokensSection() {
             className="h-8 px-3 rounded text-xs bg-gray-900 hover:bg-gray-800 text-white flex items-center gap-1.5 disabled:opacity-50"
           >
             <Plus size={12} />
-            {creating ? "creating…" : "create token"}
+            {creating ? "creating…" : i18nT("auto.pages.SettingsPage.create_token")}
           </button>
         </div>
       </div>
@@ -1276,11 +1284,11 @@ function ApiTokensSection() {
       {/* usage hint */}
       <div className="rounded-lg border border-gray-100 bg-gray-50 px-4 py-3">
         <p className="text-[11px] text-gray-500 leading-relaxed">
-          <strong className="text-gray-700">Usage:</strong> pass the token as{" "}
-          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">Authorization: Bearer &lt;token&gt;</code>{" "}
-          when calling{" "}
-          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">POST /api/runtime/v1/turn/stream</code>.
-          The request will run under your identity with your configured providers and API keys.
+          <strong className="text-gray-700">Usage:</strong>{i18nT("auto.pages.SettingsPage.pass_the_token_as")}{" "}
+          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">{i18nT("auto.pages.SettingsPage.authorization_bearer_lt_token_gt")}</code>{" "}
+          {i18nT("auto.pages.SettingsPage.when_calling")}{" "}
+          <code className="bg-white border border-gray-200 rounded px-1 py-0.5 text-[10px]">{i18nT("auto.pages.SettingsPage.post_api_runtime_v1_turn_stream")}</code>
+          {i18nT("auto.pages.SettingsPage.the_request_will_run_under_your_identity")}
         </p>
       </div>
 

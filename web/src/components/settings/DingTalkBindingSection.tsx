@@ -13,6 +13,7 @@ import {
   listProfiles, getA2A,
   type DingTalkBinding,
 } from "../../api"
+import { useTranslation } from "react-i18next"
 
 /** Parse the stored JSON-array string '["default"]' → string[]. */
 function parseProfiles(raw: string | null): string[] {
@@ -41,6 +42,7 @@ const EMPTY_FORM: FormState = {
 }
 
 export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: () => void }) {
+  const { t: i18nT } = useTranslation()
   const [bindings, setBindings] = useState<DingTalkBinding[]>([])
   const [loading, setLoading] = useState(true)
   const [availProfiles, setAvailProfiles] = useState<string[]>([])
@@ -135,13 +137,13 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
     try {
       const res = await deleteDingTalkBinding(b.id, false)
       if (!res.ok) {
-        setNotice("Delete failed")
+        setNotice(i18nT("auto.components.settings.DingTalkBindingSection.delete_failed"))
       } else if (res.revokeStatus === "no_mapping") {
-        setNotice("Deleted (no token mapping found for this connection — nothing to revoke)")
+        setNotice(i18nT("auto.components.settings.DingTalkBindingSection.deleted_no_token_mapping_found_for_this_c"))
       } else if (res.revokeStatus === "revoke_failed") {
-        setNotice("Deleted, but the auto-generated API Token failed to revoke — check the API Tokens list above.")
+        setNotice(i18nT("auto.components.settings.DingTalkBindingSection.deleted_but_the_auto_generated_api_token"))
       } else {
-        setNotice("Deleted (its API Token was revoked)")
+        setNotice(i18nT("auto.components.settings.DingTalkBindingSection.deleted_its_api_token_was_revoked"))
       }
       onTokensChanged?.()   // refresh the token list above (revoked token)
       setDeleteConfirm(null)
@@ -155,7 +157,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
     setBusy(true); setNotice(null)
     try {
       const r = await testDingTalkBinding(b.id)
-      if (!r) { setNotice("Test failed"); return }
+      if (!r) { setNotice(i18nT("auto.components.settings.DingTalkBindingSection.test_failed")); return }
       const parts: string[] = []
       parts.push(`Loopat: ${r.loopatOk ? "✓" : "✗"} ${r.loopatDetail}`)
       if (r.dingtalkOk !== null) parts.push(`DingTalk: ${r.dingtalkOk ? "✓" : "✗"} ${r.dingtalkDetail}`)
@@ -169,7 +171,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
     setBusy(true)
     try {
       const ok = await setDingTalkBindingEnabled(b.id, !b.enabled)
-      setNotice(ok ? (b.enabled ? "Disabled" : "Enabled") : "Operation failed")
+      setNotice(ok ? (b.enabled ? i18nT("auto.components.settings.DingTalkBindingSection.disabled") : i18nT("auto.components.settings.DingTalkBindingSection.enabled")) : i18nT("auto.components.settings.DingTalkBindingSection.operation_failed"))
       await load()
     } finally {
       setBusy(false)
@@ -178,17 +180,14 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
 
   return (
     <div className="rounded-lg border border-gray-200 bg-white px-4 py-3 space-y-3">
-      <div className="text-[13px] font-medium text-gray-800">DingTalk Robot Connections</div>
-      <p className="text-[11px] text-gray-500 leading-relaxed">
-        Connect a DingTalk robot to your Loopat account. The robot's conversations are forwarded to Loopat by the configured agent gateway.
-        A Loopat API Token is auto-generated when you create a connection.
-      </p>
+      <div className="text-[13px] font-medium text-gray-800">{i18nT("auto.components.settings.DingTalkBindingSection.dingtalk_robot_connections")}</div>
+      <p className="text-[11px] text-gray-500 leading-relaxed">{i18nT("auto.components.settings.DingTalkBindingSection.connect_a_dingtalk_robot_to_your_loopat_ac")}</p>
 
       {/* list */}
       {loading ? (
         <div className="text-[11px] text-gray-400">loading…</div>
       ) : bindings.length === 0 ? (
-        <div className="text-[11px] text-gray-400 italic">No connections yet</div>
+        <div className="text-[11px] text-gray-400 italic">{i18nT("auto.components.settings.DingTalkBindingSection.no_connections_yet")}</div>
       ) : (
         <div className="space-y-2">
           {bindings.map((b) => (
@@ -227,20 +226,20 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
 
       {/* create / edit form */}
       <div className="border-t border-gray-100 pt-3 space-y-2">
-        <div className="text-[11px] font-medium text-gray-600">{form.id ? `Edit #${form.id}` : "New connection"}</div>
-        <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder="Name (e.g. Frontend bot)"
+        <div className="text-[11px] font-medium text-gray-600">{form.id ? `Edit #${form.id}` : i18nT("auto.components.settings.DingTalkBindingSection.new_connection")}</div>
+        <input value={form.name} onChange={(e) => setForm({ ...form, name: e.target.value })} placeholder={i18nT("auto.components.settings.DingTalkBindingSection.name_e_g_frontend_bot")}
           className="w-full h-8 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500" />
-        <input value={form.dingtalkClientId} onChange={(e) => setForm({ ...form, dingtalkClientId: e.target.value })} placeholder="DingTalk AppKey (robotCode auto-equals it)"
+        <input value={form.dingtalkClientId} onChange={(e) => setForm({ ...form, dingtalkClientId: e.target.value })} placeholder={i18nT("auto.components.settings.DingTalkBindingSection.dingtalk_appkey_robotcode_auto_equals_it")}
           className="w-full h-8 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500" />
-        <input value={form.dingtalkClientSecret} onChange={(e) => setForm({ ...form, dingtalkClientSecret: e.target.value })} placeholder={form.id ? "AppSecret (leave empty to keep)" : "DingTalk AppSecret"}
+        <input value={form.dingtalkClientSecret} onChange={(e) => setForm({ ...form, dingtalkClientSecret: e.target.value })} placeholder={form.id ? i18nT("auto.components.settings.DingTalkBindingSection.appsecret_leave_empty_to_keep") : i18nT("auto.components.settings.DingTalkBindingSection.dingtalk_appsecret")}
           className="w-full h-8 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500" />
-        <input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder="Description (optional, ≤100 chars)"
+        <input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} placeholder={i18nT("auto.components.settings.DingTalkBindingSection.description_optional_100_chars")}
           className="w-full h-8 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500" />
 
         <div className="space-y-1">
-          <div className="text-[11px] text-gray-500">Profiles</div>
+          <div className="text-[11px] text-gray-500">{i18nT("auto.components.settings.DingTalkBindingSection.profiles")}</div>
           {availProfiles.length === 0 ? (
-            <div className="text-[11px] text-gray-400 italic">no profiles in your knowledge repo</div>
+            <div className="text-[11px] text-gray-400 italic">{i18nT("auto.components.settings.DingTalkBindingSection.no_profiles_in_your_knowledge_repo")}</div>
           ) : (
             <div className="flex flex-wrap gap-1.5">
               {availProfiles.map((p) => (
@@ -254,7 +253,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
         </div>
 
         <div className="flex items-center gap-2">
-          <span className="text-[11px] text-gray-500">Vault</span>
+          <span className="text-[11px] text-gray-500">{i18nT("auto.components.settings.DingTalkBindingSection.vault")}</span>
           <select value={form.vault} onChange={(e) => setForm({ ...form, vault: e.target.value })}
             className="h-7 px-2 rounded border border-gray-300 text-[12px] focus:outline-none focus:border-gray-500">
             <option value="">default</option>
@@ -265,9 +264,9 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
         <div className="flex items-center gap-2">
           <button onClick={submit} disabled={busy}
             className="h-8 px-3 rounded text-xs bg-gray-900 hover:bg-gray-800 text-white disabled:opacity-50">
-            {busy ? "…" : form.id ? "Save" : "Create"}
+            {busy ? "…" : form.id ? i18nT("auto.components.settings.DingTalkBindingSection.save") : i18nT("auto.components.settings.DingTalkBindingSection.create")}
           </button>
-          {form.id && <button onClick={reset} className="text-[11px] text-gray-500 hover:text-gray-800">Cancel</button>}
+          {form.id && <button onClick={reset} className="text-[11px] text-gray-500 hover:text-gray-800">{i18nT("auto.components.settings.DingTalkBindingSection.cancel")}</button>}
         </div>
       </div>
 

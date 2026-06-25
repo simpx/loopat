@@ -1,4 +1,5 @@
 import { ShieldIcon, AlertTriangleIcon } from "lucide-react"
+import { useTranslation } from "react-i18next"
 
 interface PermissionPromptProps {
   toolName: string
@@ -15,6 +16,7 @@ export default function PermissionPrompt({
   onAllow,
   onDeny,
 }: PermissionPromptProps) {
+  const { t: i18nT } = useTranslation()
   return (
     <div className="rounded-lg border border-amber-200 bg-gradient-to-b from-amber-50/80 to-amber-50/30 p-3 space-y-2.5">
       {/* Header */}
@@ -24,7 +26,7 @@ export default function PermissionPrompt({
         </div>
         <div className="min-w-0">
           <p className="text-[12px] font-semibold text-amber-800 leading-snug">
-            {title || "Permission required"}
+            {title || i18nT("auto.components.chat.PermissionPrompt.permission_required")}
           </p>
           <p className="text-[11px] text-amber-600 mt-0.5 leading-relaxed">
             <span className="font-medium">{toolName}</span>
@@ -38,7 +40,7 @@ export default function PermissionPrompt({
       {/* Warning hint */}
       <div className="flex items-start gap-1.5 text-[10px] text-amber-500 bg-amber-100/50 rounded-md px-2.5 py-1.5">
         <AlertTriangleIcon className="h-3 w-3 shrink-0 mt-px" />
-        <span>This tool can modify your system. Only allow if you trust the action.</span>
+        <span>{i18nT("auto.components.chat.PermissionPrompt.this_tool_can_modify_your_system_only_all")}</span>
       </div>
 
       {/* Buttons */}
@@ -50,9 +52,7 @@ export default function PermissionPrompt({
         >
           <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-          </svg>
-          Allow
-        </button>
+          </svg>{i18nT("auto.components.chat.PermissionPrompt.allow")}</button>
         <button
           type="button"
           onClick={onDeny}
@@ -60,9 +60,7 @@ export default function PermissionPrompt({
         >
           <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
             <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
-          </svg>
-          Deny
-        </button>
+          </svg>{i18nT("auto.components.chat.PermissionPrompt.deny")}</button>
       </div>
     </div>
   )

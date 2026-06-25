@@ -12,6 +12,7 @@ import {
 } from "@/api"
 import { ArrowUp, ArrowDown, AlertTriangle, Check, X } from "lucide-react"
 import { useClipboard } from "@/lib/useClipboard"
+import { useTranslation } from "react-i18next"
 
 /**
  * Robust clipboard copy. navigator.clipboard is undefined in non-secure
@@ -61,6 +62,7 @@ async function copyText(text: string): Promise<boolean> {
  * the user has to fix outside loopat (rotate + fresh repo).
  */
 export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => void; initialToken?: string } = {}) {
+  const { t: i18nT } = useTranslation()
   const [status, setStatus] = useState<PersonalStatus | null>(null)
   const [loading, setLoading] = useState(true)
   const [repoUrl, setRepoUrl] = useState("")
@@ -145,7 +147,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
       const key = recoveryOpen && cryptKey.trim() ? cryptKey.trim() : undefined
       const r = await importPersonal(url, key)
       if (!r.ok) {
-        setError(r.error ?? "import failed")
+        setError(r.error ?? i18nT("auto.components.dialog.PersonalRepoPanel.import_failed"))
         if (r.notClean) setNotClean(true)
         if (r.secretsExposed) setExposedFiles(r.exposedFiles ?? [])
         return
@@ -175,9 +177,9 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
       if (!r.ok) {
         if (r.needsCryptKey) {
           setGhNeedsCryptKey(true)
-          setGhError("This repo already has a .loopat vault — paste its git-crypt key to unlock it.")
+          setGhError(i18nT("auto.components.dialog.PersonalRepoPanel.this_repo_already_has_a_loopat_vault_pa"))
         } else {
-          setGhError(r.error ?? "setup failed")
+          setGhError(r.error ?? i18nT("auto.components.dialog.PersonalRepoPanel.setup_failed"))
         }
         return
       }
@@ -202,7 +204,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
       if (!res.ok) {
         // bad token → stay on the token step and show the error, instead of
         // advancing to a misleading empty repo picker
-        setGhError(res.error ?? "invalid token")
+        setGhError(res.error ?? i18nT("auto.components.dialog.PersonalRepoPanel.invalid_token"))
         return
       }
       setGhRepos(res.repos)
@@ -214,7 +216,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
   }
 
   const ghProvider = status?.gitHost?.provider ?? "github"
-  const ghProviderLabel = ghProvider === "github" ? "GitHub" : ghProvider
+  const ghProviderLabel = ghProvider === "github" ? i18nT("auto.components.dialog.PersonalRepoPanel.github") : ghProvider
   const ghRepoExists = ghRepos.some((r) => r.name === ghRepoName.trim())
   const ghRepoWebUrl =
     ghLogin && ghRepoName.trim()
@@ -225,7 +227,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
     return <div className="text-sm text-gray-400 py-8 text-center">loading…</div>
   }
   if (!status) {
-    return <div className="text-sm text-red-600">failed to load status</div>
+    return <div className="text-sm text-red-600">{i18nT("auto.components.dialog.PersonalRepoPanel.failed_to_load_status")}</div>
   }
 
   // ── Backup screen (auto-init succeeded; force ack before closing) ──
@@ -236,15 +238,11 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
           <div className="flex items-center justify-center w-10 h-10 rounded-full bg-emerald-100">
             <Check size={20} className="text-emerald-600" />
           </div>
-          <div className="text-sm font-semibold text-gray-900">Your personal repo is ready 🎉</div>
+          <div className="text-sm font-semibold text-gray-900">{i18nT("auto.components.dialog.PersonalRepoPanel.your_personal_repo_is_ready")}</div>
         </div>
-        <div className="text-sm font-semibold text-gray-900">One last thing — back up your git-crypt key</div>
-        <div className="text-xs text-gray-600 leading-relaxed">
-          The symmetric key below decrypts everything under{" "}
-          <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/vaults/</code>. It's already
-          stored on this host, but <b>save your own copy</b> — if this host dies and you don't have
-          it, your secrets are unrecoverable.
-        </div>
+        <div className="text-sm font-semibold text-gray-900">{i18nT("auto.components.dialog.PersonalRepoPanel.one_last_thing_back_up_your_git_crypt_ke")}</div>
+        <div className="text-xs text-gray-600 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.the_symmetric_key_below_decrypts_everythin")}{" "}
+          <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/vaults/</code>{i18nT("auto.components.dialog.PersonalRepoPanel.it_s_already_stored_on_this_host_but")}<b>{i18nT("auto.components.dialog.PersonalRepoPanel.save_your_own_copy")}</b>{i18nT("auto.components.dialog.PersonalRepoPanel.if_this_host_dies_and_you_don_t_have_it")}</div>
         <div className="relative">
           <textarea
             readOnly
@@ -262,43 +260,29 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
           </button>
         </div>
         <div className="text-[11px] text-gray-500 leading-relaxed bg-gray-50 border border-gray-200 rounded p-2">
-          <b>Suggested:</b> stash this in your password manager (1Password / Bitwarden / Apple
-          Keychain). To later restore on a new host, paste this same value into the
-          Recovery field on the new host's Personal repo settings.
-        </div>
+          <b>Suggested:</b>{i18nT("auto.components.dialog.PersonalRepoPanel.stash_this_in_your_password_manager_1pass")}</div>
         <div className="text-[11px] text-gray-500 leading-relaxed bg-gray-50 border border-gray-200 rounded p-2">
-          <b>Sharing the vault across loopat accounts:</b> when this personal repo is
-          bound to additional loopat users — typically public or bot accounts that
-          share a common pool of secrets (e.g. multiple team support bots sharing the
-          same LLM API keys and internal credentials) — each of those accounts needs
-          this recovery key on import to decrypt or write anything under{" "}
-          <code className="text-[11px] bg-white px-1 rounded">.loopat/vaults/</code>.
-          The deploy/SSH key alone only grants git access; it does not decrypt the
-          vault.
-        </div>
+          <b>{i18nT("auto.components.dialog.PersonalRepoPanel.sharing_the_vault_across_loopat_accounts")}</b>{i18nT("auto.components.dialog.PersonalRepoPanel.when_this_personal_repo_is_bound_to_additi")}{" "}
+          <code className="text-[11px] bg-white px-1 rounded">.loopat/vaults/</code>{i18nT("auto.components.dialog.PersonalRepoPanel.the_deploy_ssh_key_alone_only_grants_git")}</div>
         {ghRepoWebUrl && (
           <a
             href={ghRepoWebUrl}
             target="_blank"
             rel="noreferrer"
             className="text-[11px] text-blue-600 hover:underline break-all w-fit"
-          >
-            Your personal repo: {ghRepoWebUrl} ↗
+          >{i18nT("auto.components.dialog.PersonalRepoPanel.your_personal_repo")}{ghRepoWebUrl} ↗
           </a>
         )}
         <div className="text-[11px] text-emerald-700 leading-relaxed bg-emerald-50 border border-emerald-200 rounded p-2">
-          <b>Next:</b> if your providers need API keys, add them in{" "}
-          <b>Settings → Providers</b> to start chatting.
-        </div>
+          <b>Next:</b>{i18nT("auto.components.dialog.PersonalRepoPanel.if_your_providers_need_api_keys_add_them")}{" "}
+          <b>{i18nT("auto.components.dialog.PersonalRepoPanel.settings_providers")}</b>{i18nT("auto.components.dialog.PersonalRepoPanel.to_start_chatting")}</div>
         <label className="flex items-center gap-2 text-xs text-gray-700">
           <input
             type="checkbox"
             checked={backupAck}
             onChange={(e) => setBackupAck(e.target.checked)}
             className="accent-gray-900"
-          />
-          I've saved this key somewhere safe.
-        </label>
+          />{i18nT("auto.components.dialog.PersonalRepoPanel.i_ve_saved_this_key_somewhere_safe")}</label>
         <button
           type="button"
           onClick={async () => {
@@ -313,9 +297,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
           }}
           disabled={!backupAck}
           className="self-end px-3 h-8 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
-        >
-          Done
-        </button>
+        >{i18nT("auto.components.dialog.PersonalRepoPanel.done")}</button>
       </div>
     )
   }
@@ -326,11 +308,8 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
 
   if (!status.publicKey) {
     return (
-      <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-2 leading-relaxed">
-        No deploy key available — the server is probably missing{" "}
-        <code className="text-[11px] bg-white px-1 rounded">openssh-client</code>.
-        Install it and reopen this panel.
-      </div>
+      <div className="text-sm text-amber-700 bg-amber-50 border border-amber-200 rounded px-2 py-2 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.no_deploy_key_available_the_server_is_pr")}{" "}
+        <code className="text-[11px] bg-white px-1 rounded">openssh-client</code>{i18nT("auto.components.dialog.PersonalRepoPanel.install_it_and_reopen_this_panel")}</div>
     )
   }
 
@@ -342,9 +321,9 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
       {/* wizard progress */}
       <div className="flex items-center gap-2 text-[11px] mb-1">
         {[
-          { k: "token", label: "Token" },
-          { k: "repo", label: "Repository" },
-          { k: "confirm", label: "Confirm" },
+          { k: "token", label: i18nT("auto.components.dialog.PersonalRepoPanel.token") },
+          { k: "repo", label: i18nT("auto.components.dialog.PersonalRepoPanel.repository") },
+          { k: "confirm", label: i18nT("auto.components.dialog.PersonalRepoPanel.confirm") },
         ].map((s, i) => (
           <div key={s.k} className="flex items-center gap-2">
             <span
@@ -372,17 +351,13 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
 
       {/* Device-flow hand-off: token prefilled, repos loading — skip the paste UI. */}
       {step === "token" && initialToken && (
-        <div className="text-sm text-gray-400 py-8 text-center">loading your repos…</div>
+        <div className="text-sm text-gray-400 py-8 text-center">{i18nT("auto.components.dialog.PersonalRepoPanel.loading_your_repos")}</div>
       )}
 
       {/* ── Step 1: token ── */}
       {step === "token" && !initialToken && (
         <div className="flex flex-col gap-3">
-          <div className="text-[11px] text-gray-500 leading-relaxed">
-            Paste your {ghProviderLabel} token. Loopat will list your repos so you can
-            pick one (or create a new one), then set everything up with git-crypt —
-            no manual repo creation or deploy-key pasting.
-          </div>
+          <div className="text-[11px] text-gray-500 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.paste_your")}{ghProviderLabel}{i18nT("auto.components.dialog.PersonalRepoPanel.token_loopat_will_list_your_repos_so_you")}</div>
           <input
             type="password"
             value={ghToken}
@@ -404,9 +379,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
                 target="_blank"
                 rel="noreferrer"
                 className="text-[11px] text-blue-600 hover:underline w-fit"
-              >
-                Where do I get a token? ↗
-              </a>
+              >{i18nT("auto.components.dialog.PersonalRepoPanel.where_do_i_get_a_token")}</a>
             ) : (
               <div className="text-[11px] text-gray-400 leading-relaxed">{status.gitHost.tokenHelp}</div>
             ))}
@@ -419,29 +392,24 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
             disabled={ghBusy || !ghToken.trim()}
             className="px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
           >
-            {ghBusy ? "loading repos…" : "Next"}
+            {ghBusy ? i18nT("auto.components.dialog.PersonalRepoPanel.loading_repos") : i18nT("auto.components.dialog.PersonalRepoPanel.next")}
           </button>
 
           {ghProvider === "github" && (
           <>
-          <div className="text-[11px] text-gray-400 text-center">— or set up a deploy key manually —</div>
+          <div className="text-[11px] text-gray-400 text-center">{i18nT("auto.components.dialog.PersonalRepoPanel.or_set_up_a_deploy_key_manually")}</div>
 
-      <div className="text-xs text-gray-600 leading-relaxed">
-        Three steps:
-        <ol className="list-decimal pl-5 mt-1 space-y-1 text-gray-600">
-          <li>
-            Create a <b>fresh, empty</b> private repo (no README, no{" "}
+      <div className="text-xs text-gray-600 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.three_steps")}<ol className="list-decimal pl-5 mt-1 space-y-1 text-gray-600">
+          <li>{i18nT("auto.components.dialog.PersonalRepoPanel.create_a")}<b>{i18nT("auto.components.dialog.PersonalRepoPanel.fresh_empty")}</b>{i18nT("auto.components.dialog.PersonalRepoPanel.private_repo_no_readme_no")}{" "}
             <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code>).
           </li>
-          <li>
-            Add the public key below to that repo:
-            <ul className="list-disc pl-5 mt-1 space-y-1 text-gray-500">
+          <li>{i18nT("auto.components.dialog.PersonalRepoPanel.add_the_public_key_below_to_that_repo")}<ul className="list-disc pl-5 mt-1 space-y-1 text-gray-500">
               <li>
-                <b className="text-gray-600">GitHub</b> — Settings → Deploy keys → Add deploy key, tick{" "}
-                <b>Allow write access</b>.
+                <b className="text-gray-600">{i18nT("auto.components.dialog.PersonalRepoPanel.github")}</b>{i18nT("auto.components.dialog.PersonalRepoPanel.settings_deploy_keys_add_deploy_key")}{" "}
+                <b>{i18nT("auto.components.dialog.PersonalRepoPanel.allow_write_access")}</b>.
               </li>
               <li>
-                <b className="text-gray-600">code.alibaba-inc.com (internal)</b> — add it as an SSH key at{" "}
+                <b className="text-gray-600">{i18nT("auto.components.dialog.PersonalRepoPanel.code_alibaba_inc_com_internal")}</b>{i18nT("auto.components.dialog.PersonalRepoPanel.add_it_as_an_ssh_key_at")}{" "}
                 <a
                   href="https://code.alibaba-inc.com/profile/keys"
                   target="_blank"
@@ -449,19 +417,12 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
                   className="text-gray-700 underline hover:text-gray-900"
                 >
                   code.alibaba-inc.com/profile/keys
-                </a>
-                . Aone's repo-level deploy keys are read-only, so loopat must use an
-                account-level SSH key to push.
-              </li>
+                </a>{i18nT("auto.components.dialog.PersonalRepoPanel.aone_s_repo_level_deploy_keys_are_read_o")}</li>
             </ul>
           </li>
-          <li>Put the repo URL here and Continue.</li>
+          <li>{i18nT("auto.components.dialog.PersonalRepoPanel.put_the_repo_url_here_and_continue")}</li>
         </ol>
-        <div className="mt-2 text-[11px] text-gray-500">
-          Loopat will run <code className="bg-gray-100 px-1 rounded">git-crypt init</code>{" "}
-          inside your repo for you and push the encrypted scaffold. You don't need
-          git-crypt installed locally.
-        </div>
+        <div className="mt-2 text-[11px] text-gray-500">{i18nT("auto.components.dialog.PersonalRepoPanel.loopat_will_run")}<code className="bg-gray-100 px-1 rounded">{i18nT("auto.components.dialog.PersonalRepoPanel.git_crypt_init")}</code>{" "}{i18nT("auto.components.dialog.PersonalRepoPanel.inside_your_repo_for_you_and_push_the_encr")}</div>
       </div>
 
       <div className="relative">
@@ -482,7 +443,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
       </div>
 
       <label className="flex flex-col gap-1">
-        <span className="text-xs text-gray-700 font-medium">Repo URL</span>
+        <span className="text-xs text-gray-700 font-medium">{i18nT("auto.components.dialog.PersonalRepoPanel.repo_url")}</span>
         <input
           type="text"
           value={repoUrl}
@@ -499,42 +460,29 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
           onClick={() => setRecoveryOpen((v) => !v)}
           className="w-full flex justify-between items-center px-2.5 py-1.5 text-[11px] text-gray-600 hover:bg-gray-50"
         >
-          <span>Recovery: I already have a git-crypt key for this repo</span>
+          <span>{i18nT("auto.components.dialog.PersonalRepoPanel.recovery_i_already_have_a_git_crypt_key_f")}</span>
           <span className="text-gray-400">{recoveryOpen ? "▾" : "▸"}</span>
         </button>
         {recoveryOpen && (
           <div className="px-2.5 pb-2.5 text-[11px] text-gray-600 leading-relaxed border-t border-gray-200">
-            <p className="mt-2">
-              Use this if you're re-importing an existing loopat repo onto a new
-              host (or this host lost its host-secrets). The repo must already
-              have git-crypt configured.
-            </p>
+            <p className="mt-2">{i18nT("auto.components.dialog.PersonalRepoPanel.use_this_if_you_re_re_importing_an_existin")}</p>
             <textarea
               value={cryptKey}
               onChange={(e) => setCryptKey(e.target.value)}
               rows={3}
-              placeholder="base64 git-crypt key"
+              placeholder={i18nT("auto.components.dialog.PersonalRepoPanel.base64_git_crypt_key")}
               className="mt-2 w-full px-2 py-1.5 text-[11px] font-mono border border-gray-300 rounded outline-none focus:border-gray-500 resize-none"
             />
-            <p className="mt-1 text-gray-500">
-              Paste the value you saved from "Back up your git-crypt key" on
-              another host (or the base64 of{" "}
-              <code className="bg-gray-100 px-1 rounded">git-crypt export-key</code>{" "}
-              if you originally set the repo up by hand).
-            </p>
+            <p className="mt-1 text-gray-500">{i18nT("auto.components.dialog.PersonalRepoPanel.paste_the_value_you_saved_from_back_up_yo")}{" "}
+              <code className="bg-gray-100 px-1 rounded">{i18nT("auto.components.dialog.PersonalRepoPanel.git_crypt_export_key")}</code>{" "}{i18nT("auto.components.dialog.PersonalRepoPanel.if_you_originally_set_the_repo_up_by_hand")}</p>
           </div>
         )}
       </div>
 
       {exposedFiles.length > 0 && (
         <div className="text-xs bg-red-50 border border-red-300 rounded p-2.5 leading-relaxed">
-          <div className="font-semibold text-red-700 mb-1">
-            ⚠️ Your secrets are exposed
-          </div>
-          <div className="text-red-700 mb-1.5">
-            The following files appear in git as <b>plaintext</b>. Anyone with repo
-            access can already read them:
-          </div>
+          <div className="font-semibold text-red-700 mb-1">{i18nT("auto.components.dialog.PersonalRepoPanel.your_secrets_are_exposed")}</div>
+          <div className="text-red-700 mb-1.5">{i18nT("auto.components.dialog.PersonalRepoPanel.the_following_files_appear_in_git_as")}<b>plaintext</b>{i18nT("auto.components.dialog.PersonalRepoPanel.anyone_with_repo_access_can_already_read")}</div>
           <ul className="font-mono text-[10.5px] text-red-800 bg-white/60 rounded p-1.5 max-h-24 overflow-auto">
             {exposedFiles.map((f) => (
               <li key={f}>{f}</li>
@@ -542,22 +490,17 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
           </ul>
           <ol className="list-decimal pl-4 text-red-700 space-y-0.5 mt-2">
             <li>
-              <b>Rotate</b> the leaked secrets immediately — the old ones are burned.
-            </li>
-            <li>Create a fresh empty repo and point loopat there instead.</li>
+              <b>{i18nT("auto.components.dialog.PersonalRepoPanel.rotate")}</b>{i18nT("auto.components.dialog.PersonalRepoPanel.the_leaked_secrets_immediately_the_old_o")}</li>
+            <li>{i18nT("auto.components.dialog.PersonalRepoPanel.create_a_fresh_empty_repo_and_point_loopat")}</li>
           </ol>
         </div>
       )}
 
       {notClean && exposedFiles.length === 0 && (
         <div className="text-xs bg-amber-50 border border-amber-300 rounded p-2.5 leading-relaxed text-amber-800">
-          <div className="font-semibold mb-0.5">This repo isn't a clean slate</div>
+          <div className="font-semibold mb-0.5">{i18nT("auto.components.dialog.PersonalRepoPanel.this_repo_isn_t_a_clean_slate")}</div>
           <div>{error}</div>
-          <div className="mt-1.5 text-amber-700">
-            Two options: point at a fresh empty repo, or — if it's your own
-            previous loopat repo — expand <i>Recovery</i> above and paste the
-            crypt key.
-          </div>
+          <div className="mt-1.5 text-amber-700">{i18nT("auto.components.dialog.PersonalRepoPanel.two_options_point_at_a_fresh_empty_repo")}<i>{i18nT("auto.components.dialog.PersonalRepoPanel.recovery")}</i>{i18nT("auto.components.dialog.PersonalRepoPanel.above_and_paste_the_crypt_key")}</div>
         </div>
       )}
 
@@ -578,7 +521,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
             ? recoveryOpen && cryptKey.trim()
               ? "unlocking…"
               : "initializing…"
-            : "Continue"}
+            : i18nT("auto.components.dialog.PersonalRepoPanel.continue")}
         </button>
       </div>
       </>
@@ -589,15 +532,10 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
       {/* ── Step 2: pick a repository ── */}
       {step === "repo" && (
         <div className="flex flex-col gap-3">
-          <div className="text-[11px] text-gray-500 leading-relaxed">
-            Pick one of your repos, or type a new name to create one. Repos with
-            "personal" in the name are listed first.
-          </div>
+          <div className="text-[11px] text-gray-500 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.pick_one_of_your_repos_or_type_a_new_name")}</div>
           <div className="flex flex-col gap-1 max-h-52 overflow-auto border border-gray-200 rounded p-1">
             {ghRepos.length === 0 && (
-              <div className="text-[11px] text-gray-400 px-2 py-4 text-center">
-                no existing repos found — type a name below to create one
-              </div>
+              <div className="text-[11px] text-gray-400 px-2 py-4 text-center">{i18nT("auto.components.dialog.PersonalRepoPanel.no_existing_repos_found_type_a_name_belo")}</div>
             )}
             {ghRepos.map((r) => {
               const sel = ghRepoName.trim() === r.name
@@ -631,7 +569,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
             })}
           </div>
           <label className="flex flex-col gap-1">
-            <span className="text-[11px] text-gray-500">or type a new repo name</span>
+            <span className="text-[11px] text-gray-500">{i18nT("auto.components.dialog.PersonalRepoPanel.or_type_a_new_repo_name")}</span>
             <div className="flex items-center gap-2">
               <input
                 type="text"
@@ -652,7 +590,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
                   ghRepoExists ? "text-gray-500" : "text-emerald-600"
                 }`}
               >
-                {ghRepoName.trim() ? (ghRepoExists ? "use existing" : "will create") : ""}
+                {ghRepoName.trim() ? (ghRepoExists ? i18nT("auto.components.dialog.PersonalRepoPanel.use_existing") : i18nT("auto.components.dialog.PersonalRepoPanel.will_create")) : ""}
               </span>
             </div>
           </label>
@@ -664,9 +602,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
                 setGhError(null)
               }}
               className="px-3 h-9 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
-            >
-              Back
-            </button>
+            >{i18nT("auto.components.dialog.PersonalRepoPanel.back")}</button>
             <button
               type="button"
               onClick={() => {
@@ -675,9 +611,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
               }}
               disabled={!ghRepoName.trim()}
               className="flex-1 px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
-            >
-              Next
-            </button>
+            >{i18nT("auto.components.dialog.PersonalRepoPanel.next")}</button>
           </div>
         </div>
       )}
@@ -688,32 +622,21 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
           <div className="border border-gray-200 rounded p-3 text-xs text-gray-700 leading-relaxed flex flex-col gap-2">
             {ghRepoExists ? (
               <>
-                <div className="font-semibold text-gray-900">Use existing repo</div>
-                <div>
-                  Loopat will use your existing repo{" "}
-                  <code className="text-[11px] bg-gray-100 px-1 rounded">{ghRepoName.trim()}</code> and
-                  create a git-crypt-encrypted{" "}
-                  <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code> vault inside it.
-                  The repo should be a clean slate — if it already has a{" "}
-                  <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat</code> vault you'll be
-                  asked for its git-crypt key.
-                </div>
+                <div className="font-semibold text-gray-900">{i18nT("auto.components.dialog.PersonalRepoPanel.use_existing_repo")}</div>
+                <div>{i18nT("auto.components.dialog.PersonalRepoPanel.loopat_will_use_your_existing_repo")}{" "}
+                  <code className="text-[11px] bg-gray-100 px-1 rounded">{ghRepoName.trim()}</code>{i18nT("auto.components.dialog.PersonalRepoPanel.and_create_a_git_crypt_encrypted")}{" "}
+                  <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code>{i18nT("auto.components.dialog.PersonalRepoPanel.vault_inside_it_the_repo_should_be_a_clea")}{" "}
+                  <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat</code>{i18nT("auto.components.dialog.PersonalRepoPanel.vault_you_ll_be_asked_for_its_git_crypt_ke")}</div>
               </>
             ) : (
               <>
-                <div className="font-semibold text-gray-900">Create new repo</div>
-                <div>
-                  Loopat will create a new private {ghProviderLabel} repo named{" "}
-                  <code className="text-[11px] bg-gray-100 px-1 rounded">{ghRepoName.trim()}</code>, then
-                  initialize a git-crypt-encrypted{" "}
-                  <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code> vault and push it.
-                  Your secrets stay encrypted in git.
-                </div>
+                <div className="font-semibold text-gray-900">{i18nT("auto.components.dialog.PersonalRepoPanel.create_new_repo")}</div>
+                <div>{i18nT("auto.components.dialog.PersonalRepoPanel.loopat_will_create_a_new_private")}{ghProviderLabel}{i18nT("auto.components.dialog.PersonalRepoPanel.repo_named")}{" "}
+                  <code className="text-[11px] bg-gray-100 px-1 rounded">{ghRepoName.trim()}</code>{i18nT("auto.components.dialog.PersonalRepoPanel.then_initialize_a_git_crypt_encrypted")}{" "}
+                  <code className="text-[11px] bg-gray-100 px-1 rounded">.loopat/</code>{i18nT("auto.components.dialog.PersonalRepoPanel.vault_and_push_it_your_secrets_stay_encry")}</div>
               </>
             )}
-            <div className="text-[11px] text-gray-500">
-              You'll get a one-time git-crypt key to back up right after.
-            </div>
+            <div className="text-[11px] text-gray-500">{i18nT("auto.components.dialog.PersonalRepoPanel.you_ll_get_a_one_time_git_crypt_key_to_bac")}</div>
             {ghRepoExists && ghRepoWebUrl && (
               <a
                 href={ghRepoWebUrl}
@@ -730,7 +653,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
               value={ghCryptKey}
               onChange={(e) => setGhCryptKey(e.target.value)}
               rows={3}
-              placeholder="git-crypt key — this repo already has a .loopat vault, paste its key to unlock"
+              placeholder={i18nT("auto.components.dialog.PersonalRepoPanel.git_crypt_key_this_repo_already_has_a_l")}
               className="w-full px-2 py-1.5 text-[11px] font-mono border border-gray-300 rounded outline-none focus:border-gray-500 resize-none"
             />
           )}
@@ -746,16 +669,14 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
               }}
               disabled={ghBusy}
               className="px-3 h-9 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50 disabled:opacity-50"
-            >
-              Back
-            </button>
+            >{i18nT("auto.components.dialog.PersonalRepoPanel.back")}</button>
             <button
               type="button"
               onClick={submitGithub}
               disabled={ghBusy}
               className="flex-1 px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
             >
-              {ghBusy ? "setting up…" : ghRepoExists ? "Use this repo" : "Create & set up"}
+              {ghBusy ? i18nT("auto.components.dialog.PersonalRepoPanel.setting_up") : ghRepoExists ? i18nT("auto.components.dialog.PersonalRepoPanel.use_this_repo") : i18nT("auto.components.dialog.PersonalRepoPanel.create_set_up")}
             </button>
           </div>
         </div>
@@ -775,6 +696,7 @@ export function PersonalRepoPanel({ onDone, initialToken }: { onDone?: () => voi
  *     three independent acknowledgements that data will be lost.
  */
 function ImportedPanel({ status }: { status: PersonalStatus }) {
+  const { t: i18nT } = useTranslation()
   type Action = null | "export" | "delete" | "pull" | "push" | "showkey"
   const [action, setAction] = useState<Action>(null)
   const [pullResult, setPullResult] = useState<{ ok: boolean; error?: string; conflict?: boolean; files?: string[]; conflicts?: string[]; needsStash?: boolean; message?: string } | null>(null)
@@ -819,16 +741,13 @@ function ImportedPanel({ status }: { status: PersonalStatus }) {
 
   return (
     <div className="flex flex-col gap-3">
-      <div className="text-sm text-gray-700">
-        Imported{" "}
+      <div className="text-sm text-gray-700">{i18nT("auto.components.dialog.PersonalRepoPanel.imported")}{" "}
         <code className="text-[11px] bg-gray-100 px-1 py-0.5 rounded">
-          {status.personalRepo ?? "(unknown remote)"}
+          {status.personalRepo ?? i18nT("auto.components.dialog.PersonalRepoPanel.unknown_remote")}
         </code>
         .
       </div>
-      <div className="text-[11px] text-gray-400 leading-relaxed">
-        Sync your personal vault with the remote repo.
-      </div>
+      <div className="text-[11px] text-gray-400 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.sync_your_personal_vault_with_the_remote_r")}</div>
 
       {action === "export" ? (
         <ExportKeyFlow onDone={() => setAction(null)} />
@@ -860,41 +779,31 @@ function ImportedPanel({ status }: { status: PersonalStatus }) {
               onClick={handlePull}
               className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] text-gray-700 border border-gray-200 rounded hover:bg-gray-50"
             >
-              <ArrowDown size={12} />
-              Pull
-            </button>
+              <ArrowDown size={12} />{i18nT("auto.components.dialog.PersonalRepoPanel.pull")}</button>
             <button
               type="button"
               onClick={handlePush}
               className="flex-1 flex items-center justify-center gap-1.5 px-2.5 py-1.5 text-[11px] text-gray-700 border border-gray-200 rounded hover:bg-gray-50"
             >
-              <ArrowUp size={12} />
-              Push
-            </button>
+              <ArrowUp size={12} />{i18nT("auto.components.dialog.PersonalRepoPanel.push")}</button>
           </div>
           {(status.vaultKeys?.length ?? 0) > 0 && (
             <button
               type="button"
               onClick={() => setAction("showkey")}
               className="w-full text-left px-2.5 py-1.5 text-[11px] text-gray-700 border border-gray-200 rounded hover:bg-gray-50"
-            >
-              Show vault SSH keys (for team repos)
-            </button>
+            >{i18nT("auto.components.dialog.PersonalRepoPanel.show_vault_ssh_keys_for_team_repos")}</button>
           )}
           <button
             type="button"
             onClick={() => setAction("export")}
             className="w-full text-left px-2.5 py-1.5 text-[11px] text-gray-700 border border-gray-200 rounded hover:bg-gray-50"
-          >
-            Show / export git-crypt key (requires password)
-          </button>
+          >{i18nT("auto.components.dialog.PersonalRepoPanel.show_export_git_crypt_key_requires_pass")}</button>
           <button
             type="button"
             onClick={() => setAction("delete")}
             className="w-full text-left px-2.5 py-1.5 text-[11px] text-red-700 border border-red-200 rounded hover:bg-red-50"
-          >
-            Delete personal vault (requires password)
-          </button>
+          >{i18nT("auto.components.dialog.PersonalRepoPanel.delete_personal_vault_requires_password")}</button>
         </div>
       )}
     </div>
@@ -902,6 +811,7 @@ function ImportedPanel({ status }: { status: PersonalStatus }) {
 }
 
 function ForcePullButton({ onRetry }: { onRetry: () => void }) {
+  const { t: i18nT } = useTranslation()
   const [confirming, setConfirming] = useState(false)
   const [forcePulling, setForcePulling] = useState(false)
 
@@ -918,9 +828,7 @@ function ForcePullButton({ onRetry }: { onRetry: () => void }) {
 
   if (forcePulling) {
     return (
-      <button disabled className="flex-1 px-3 h-8 text-sm rounded bg-red-700 text-white opacity-50">
-        Force pulling…
-      </button>
+      <button disabled className="flex-1 px-3 h-8 text-sm rounded bg-red-700 text-white opacity-50">{i18nT("auto.components.dialog.PersonalRepoPanel.force_pulling")}</button>
     )
   }
 
@@ -930,15 +838,11 @@ function ForcePullButton({ onRetry }: { onRetry: () => void }) {
         <button
           onClick={handleForcePull}
           className="flex-1 px-3 h-8 text-sm rounded bg-red-700 text-white hover:bg-red-800"
-        >
-          Confirm — discard all local changes
-        </button>
+        >{i18nT("auto.components.dialog.PersonalRepoPanel.confirm_discard_all_local_changes")}</button>
         <button
           onClick={() => setConfirming(false)}
           className="px-3 h-8 text-sm rounded border border-gray-200 text-gray-600 hover:bg-gray-100"
-        >
-          Cancel
-        </button>
+        >{i18nT("auto.components.dialog.PersonalRepoPanel.cancel")}</button>
       </div>
     )
   }
@@ -948,15 +852,11 @@ function ForcePullButton({ onRetry }: { onRetry: () => void }) {
       <button
         onClick={() => setConfirming(true)}
         className="flex-1 px-3 h-8 text-sm rounded bg-amber-600 text-white hover:bg-amber-700"
-      >
-        Discard changes & force pull
-      </button>
+      >{i18nT("auto.components.dialog.PersonalRepoPanel.discard_changes_force_pull")}</button>
       <button
         onClick={onRetry}
         className="px-3 h-8 text-sm rounded bg-red-700 text-white hover:bg-red-800"
-      >
-        Retry
-      </button>
+      >{i18nT("auto.components.dialog.PersonalRepoPanel.retry")}</button>
     </div>
   )
 }
@@ -974,13 +874,14 @@ function PullPushResultFlow({
   onRetry: () => void
   onPullAndRetry?: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   const [showConflicts, setShowConflicts] = useState(false)
 
   if (!result) {
     return (
       <div className="flex flex-col gap-2 border border-gray-200 rounded p-2.5">
         <div className="text-xs font-semibold text-gray-900">
-          {type === "pull" ? "Pulling from remote..." : "Pushing to remote..."}
+          {type === "pull" ? i18nT("auto.components.dialog.PersonalRepoPanel.pulling_from_remote") : i18nT("auto.components.dialog.PersonalRepoPanel.pushing_to_remote")}
         </div>
       </div>
     )
@@ -991,20 +892,18 @@ function PullPushResultFlow({
       <div className="flex flex-col gap-2 border border-emerald-200 bg-emerald-50 rounded p-2.5">
         <div className="flex items-center gap-2 text-sm font-semibold text-emerald-800">
           <Check size={14} />
-          {type === "pull" ? "Pulled successfully" : "Pushed successfully"}
+          {type === "pull" ? i18nT("auto.components.dialog.PersonalRepoPanel.pulled_successfully") : i18nT("auto.components.dialog.PersonalRepoPanel.pushed_successfully")}
         </div>
         <div className="text-xs text-emerald-700 leading-relaxed">
           {type === "pull"
-            ? "Your local vault is now up to date with the remote."
-            : "Your changes have been pushed to the remote."}
+            ? i18nT("auto.components.dialog.PersonalRepoPanel.your_local_vault_is_now_up_to_date_with_th")
+            : i18nT("auto.components.dialog.PersonalRepoPanel.your_changes_have_been_pushed_to_the_remot")}
         </div>
         <button
           type="button"
           onClick={onDone}
           className="self-end px-3 h-8 text-sm rounded bg-emerald-700 text-white hover:bg-emerald-800"
-        >
-          Done
-        </button>
+        >{i18nT("auto.components.dialog.PersonalRepoPanel.done")}</button>
       </div>
     )
   }
@@ -1017,22 +916,18 @@ function PullPushResultFlow({
     <div className="flex flex-col gap-2 border border-red-200 bg-red-50 rounded p-2.5">
       <div className="flex items-center gap-2 text-sm font-semibold text-red-800">
         <AlertTriangle size={14} />
-        {hasConflict ? "Held back — conflicts with remote" : type === "pull" ? "Pull failed" : "Push failed"}
+        {hasConflict ? i18nT("auto.components.dialog.PersonalRepoPanel.held_back_conflicts_with_remote") : type === "pull" ? i18nT("auto.components.dialog.PersonalRepoPanel.pull_failed") : i18nT("auto.components.dialog.PersonalRepoPanel.push_failed")}
       </div>
 
       {hasConflict && (
         <>
-          <div className="text-xs text-red-800 leading-relaxed">
-            Your change conflicts with the remote, so it wasn't merged — but your
-            local edit is <b>kept, not lost</b>. Either take the remote (discard
-            this edit) or resolve it by hand / in a loop.
-          </div>
+          <div className="text-xs text-red-800 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.your_change_conflicts_with_the_remote_so")}<b>{i18nT("auto.components.dialog.PersonalRepoPanel.kept_not_lost")}</b>{i18nT("auto.components.dialog.PersonalRepoPanel.either_take_the_remote_discard_this_edi")}</div>
           <button
             type="button"
             onClick={() => setShowConflicts(!showConflicts)}
             className="text-left text-[11px] text-red-700 underline"
           >
-            {showConflicts ? "Hide" : "Show"} conflicting files ({result.files!.length})
+            {showConflicts ? i18nT("auto.components.dialog.PersonalRepoPanel.hide") : i18nT("auto.components.dialog.PersonalRepoPanel.show")}{i18nT("auto.components.dialog.PersonalRepoPanel.conflicting_files")}{result.files!.length})
           </button>
           {showConflicts && (
             <ul className="font-mono text-[10.5px] text-red-900 bg-white/60 rounded p-1.5 max-h-24 overflow-auto">
@@ -1045,9 +940,7 @@ function PullPushResultFlow({
       )}
 
       {needsPull && !hasConflict && (
-        <div className="text-xs text-red-800 leading-relaxed">
-          Remote moved again while pushing. Just try again.
-        </div>
+        <div className="text-xs text-red-800 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.remote_moved_again_while_pushing_just_try")}</div>
       )}
 
       {!hasConflict && !needsPull && (
@@ -1065,17 +958,13 @@ function PullPushResultFlow({
               type="button"
               onClick={onRetry}
               className="flex-1 px-3 h-8 text-sm rounded bg-red-700 text-white hover:bg-red-800"
-            >
-              Retry
-            </button>
+            >{i18nT("auto.components.dialog.PersonalRepoPanel.retry")}</button>
           )}
           <button
             type="button"
             onClick={onDone}
             className="px-3 h-8 text-sm rounded border border-red-300 text-red-700 bg-white hover:bg-red-50"
-          >
-            Close
-          </button>
+          >{i18nT("auto.components.dialog.PersonalRepoPanel.close")}</button>
         </div>
       </div>
     </div>
@@ -1086,6 +975,7 @@ function PullPushResultFlow({
  *  git host. The public key is non-secret — no password gate, unlike the
  *  git-crypt private key export. */
 function ShowPublicKeyFlow({ vaultKeys, onDone }: { vaultKeys: { vault: string; publicKey: string }[]; onDone: () => void }) {
+  const { t: i18nT } = useTranslation()
   const [copied, setCopied] = useState<string | null>(null)
   const copy = async (vault: string, pub: string) => {
     if (await copyText(pub)) {
@@ -1095,13 +985,9 @@ function ShowPublicKeyFlow({ vaultKeys, onDone }: { vaultKeys: { vault: string; 
   }
   return (
     <div className="flex flex-col gap-2 border border-gray-200 rounded p-2.5">
-      <div className="text-xs font-semibold text-gray-900">Vault SSH keys — for team repos</div>
-      <div className="text-[11px] text-gray-500 leading-relaxed">
-        Register these on the git host that hosts your <b>team</b> repos (knowledge / notes /
-        repos). A loop authenticates with its vault's key — one per vault. Public keys, safe to
-        share. (The deploy key is separate — it's for your <i>personal</i> repo only.)
-      </div>
-      {vaultKeys.length === 0 && <div className="text-[11px] text-gray-400">No vault keys yet.</div>}
+      <div className="text-xs font-semibold text-gray-900">{i18nT("auto.components.dialog.PersonalRepoPanel.vault_ssh_keys_for_team_repos")}</div>
+      <div className="text-[11px] text-gray-500 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.register_these_on_the_git_host_that_hosts")}<b>team</b>{i18nT("auto.components.dialog.PersonalRepoPanel.repos_knowledge_notes_repos_a_loop")}<i>personal</i>{i18nT("auto.components.dialog.PersonalRepoPanel.repo_only")}</div>
+      {vaultKeys.length === 0 && <div className="text-[11px] text-gray-400">{i18nT("auto.components.dialog.PersonalRepoPanel.no_vault_keys_yet")}</div>}
       {vaultKeys.map((vk) => (
         <div key={vk.vault} className="flex flex-col gap-1">
           <div className="text-[11px] text-gray-600 font-medium">vault: {vk.vault}</div>
@@ -1127,14 +1013,13 @@ function ShowPublicKeyFlow({ vaultKeys, onDone }: { vaultKeys: { vault: string; 
         type="button"
         onClick={onDone}
         className="self-end px-3 h-8 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
-      >
-        Close
-      </button>
+      >{i18nT("auto.components.dialog.PersonalRepoPanel.close")}</button>
     </div>
   )
 }
 
 function ExportKeyFlow({ onDone }: { onDone: () => void }) {
+  const { t: i18nT } = useTranslation()
   const [password, setPassword] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1157,7 +1042,7 @@ function ExportKeyFlow({ onDone }: { onDone: () => void }) {
   if (cryptKey) {
     return (
       <div className="flex flex-col gap-2 border border-gray-200 rounded p-2.5">
-        <div className="text-xs font-semibold text-gray-900">git-crypt key</div>
+        <div className="text-xs font-semibold text-gray-900">{i18nT("auto.components.dialog.PersonalRepoPanel.git_crypt_key")}</div>
         <div className="relative">
           <textarea
             readOnly
@@ -1174,26 +1059,20 @@ function ExportKeyFlow({ onDone }: { onDone: () => void }) {
             {copied ? "copied" : "copy"}
           </button>
         </div>
-        <div className="text-[11px] text-gray-500 leading-relaxed">
-          Treat it like a password — anyone with this key can decrypt everything
-          under <code className="bg-gray-100 px-1 rounded">.loopat/vaults/</code>.
+        <div className="text-[11px] text-gray-500 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.treat_it_like_a_password_anyone_with_thi")}<code className="bg-gray-100 px-1 rounded">.loopat/vaults/</code>.
         </div>
         <button
           type="button"
           onClick={onDone}
           className="self-end px-3 h-8 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
-        >
-          Close
-        </button>
+        >{i18nT("auto.components.dialog.PersonalRepoPanel.close")}</button>
       </div>
     )
   }
 
   return (
     <div className="flex flex-col gap-2 border border-gray-200 rounded p-2.5">
-      <div className="text-xs font-semibold text-gray-900">
-        Confirm password to reveal the key
-      </div>
+      <div className="text-xs font-semibold text-gray-900">{i18nT("auto.components.dialog.PersonalRepoPanel.confirm_password_to_reveal_the_key")}</div>
       <input
         type="password"
         value={password}
@@ -1217,16 +1096,14 @@ function ExportKeyFlow({ onDone }: { onDone: () => void }) {
           disabled={busy || !password}
           className="flex-1 px-3 h-8 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
         >
-          {busy ? "verifying…" : "Reveal"}
+          {busy ? "verifying…" : i18nT("auto.components.dialog.PersonalRepoPanel.reveal")}
         </button>
         <button
           type="button"
           onClick={onDone}
           disabled={busy}
           className="px-3 h-8 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
-        >
-          Cancel
-        </button>
+        >{i18nT("auto.components.dialog.PersonalRepoPanel.cancel")}</button>
       </div>
     </div>
   )
@@ -1246,6 +1123,7 @@ function DeleteVaultFlow({
   status: PersonalStatus
   onDone: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   const [password, setPassword] = useState("")
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState<string | null>(null)
@@ -1273,7 +1151,7 @@ function DeleteVaultFlow({
         return
       }
       if (r.wrongPassword) {
-        setError(r.error ?? "wrong password")
+        setError(r.error ?? i18nT("auto.components.dialog.PersonalRepoPanel.wrong_password"))
         return
       }
       if (r.syncFailed) {
@@ -1285,7 +1163,7 @@ function DeleteVaultFlow({
         })
         return
       }
-      setError(r.error ?? "delete failed")
+      setError(r.error ?? i18nT("auto.components.dialog.PersonalRepoPanel.delete_failed"))
     } finally {
       setBusy(false)
     }
@@ -1294,25 +1172,21 @@ function DeleteVaultFlow({
   if (done) {
     return (
       <div className="flex flex-col gap-2 border border-gray-200 rounded p-2.5">
-        <div className="text-sm font-semibold text-gray-900">Vault deleted</div>
+        <div className="text-sm font-semibold text-gray-900">{i18nT("auto.components.dialog.PersonalRepoPanel.vault_deleted")}</div>
         <div className="text-xs text-gray-600 leading-relaxed">
           {done.dataLost ? (
-            <span className="text-red-700">
-              Unsynced changes were discarded. The vault is gone.
-            </span>
+            <span className="text-red-700">{i18nT("auto.components.dialog.PersonalRepoPanel.unsynced_changes_were_discarded_the_vault")}</span>
           ) : done.synced ? (
-            "Synced to remote and deleted. You can re-import any time."
+            i18nT("auto.components.dialog.PersonalRepoPanel.synced_to_remote_and_deleted_you_can_re_i")
           ) : (
-            "Vault deleted. You can re-import any time."
+            i18nT("auto.components.dialog.PersonalRepoPanel.vault_deleted_you_can_re_import_any_time")
           )}
         </div>
         <button
           type="button"
           onClick={reload}
           className="self-end px-3 h-8 text-sm rounded bg-gray-900 text-white hover:bg-gray-700"
-        >
-          Done
-        </button>
+        >{i18nT("auto.components.dialog.PersonalRepoPanel.done")}</button>
       </div>
     )
   }
@@ -1321,29 +1195,21 @@ function DeleteVaultFlow({
     const allAcked = ack1 && ack2 && ack3
     return (
       <div className="flex flex-col gap-2 border border-red-300 bg-red-50 rounded p-2.5">
-        <div className="text-sm font-semibold text-red-800">
-          ⚠️ Sync failed — data will be lost
-        </div>
-        <div className="text-xs text-red-800 leading-relaxed">
-          Loopat couldn't push your local changes to the remote.
-          {(dataLoss.uncommitted ?? 0) > 0 && (
-            <span> {dataLoss.uncommitted} uncommitted file(s).</span>
+        <div className="text-sm font-semibold text-red-800">{i18nT("auto.components.dialog.PersonalRepoPanel.sync_failed_data_will_be_lost")}</div>
+        <div className="text-xs text-red-800 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.loopat_couldn_t_push_your_local_changes_to")}{(dataLoss.uncommitted ?? 0) > 0 && (
+            <span> {dataLoss.uncommitted}{i18nT("auto.components.dialog.PersonalRepoPanel.uncommitted_file_s")}</span>
           )}
           {(dataLoss.unpushed ?? 0) > 0 && (
-            <span> {dataLoss.unpushed} unpushed commit(s).</span>
+            <span> {dataLoss.unpushed}{i18nT("auto.components.dialog.PersonalRepoPanel.unpushed_commit_s")}</span>
           )}
           {dataLoss.hasRemote === false && (
-            <span> No remote is configured on this vault.</span>
+            <span>{i18nT("auto.components.dialog.PersonalRepoPanel.no_remote_is_configured_on_this_vault")}</span>
           )}
         </div>
         <pre className="text-[10.5px] text-red-900 bg-white/60 border border-red-200 rounded p-1.5 overflow-auto max-h-24">
           {dataLoss.syncError}
         </pre>
-        <div className="text-xs text-red-800 leading-relaxed">
-          Continuing now will permanently delete the unsynced changes from this
-          host. To keep them, cancel and resolve the sync issue first (network,
-          deploy-key write access, branch protection).
-        </div>
+        <div className="text-xs text-red-800 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.continuing_now_will_permanently_delete_the")}</div>
         <div className="flex flex-col gap-1 mt-1 text-xs text-red-900">
           <label className="flex items-start gap-2">
             <input
@@ -1352,7 +1218,7 @@ function DeleteVaultFlow({
               onChange={(e) => setAck1(e.target.checked)}
               className="mt-0.5 accent-red-700"
             />
-            <span>I understand the unsynced changes will be deleted.</span>
+            <span>{i18nT("auto.components.dialog.PersonalRepoPanel.i_understand_the_unsynced_changes_will_be")}</span>
           </label>
           <label className="flex items-start gap-2">
             <input
@@ -1361,7 +1227,7 @@ function DeleteVaultFlow({
               onChange={(e) => setAck2(e.target.checked)}
               className="mt-0.5 accent-red-700"
             />
-            <span>I cannot recover them from this host afterwards.</span>
+            <span>{i18nT("auto.components.dialog.PersonalRepoPanel.i_cannot_recover_them_from_this_host_after")}</span>
           </label>
           <label className="flex items-start gap-2">
             <input
@@ -1370,7 +1236,7 @@ function DeleteVaultFlow({
               onChange={(e) => setAck3(e.target.checked)}
               className="mt-0.5 accent-red-700"
             />
-            <span>I still want to delete the vault now.</span>
+            <span>{i18nT("auto.components.dialog.PersonalRepoPanel.i_still_want_to_delete_the_vault_now")}</span>
           </label>
         </div>
         {error && (
@@ -1385,16 +1251,14 @@ function DeleteVaultFlow({
             disabled={busy || !allAcked}
             className="flex-1 px-3 h-8 text-sm rounded bg-red-700 text-white hover:bg-red-800 disabled:opacity-40"
           >
-            {busy ? "deleting…" : "Delete anyway"}
+            {busy ? "deleting…" : i18nT("auto.components.dialog.PersonalRepoPanel.delete_anyway")}
           </button>
           <button
             type="button"
             onClick={onDone}
             disabled={busy}
             className="px-3 h-8 text-sm rounded border border-red-300 text-red-700 bg-white hover:bg-red-50"
-          >
-            Cancel
-          </button>
+          >{i18nT("auto.components.dialog.PersonalRepoPanel.cancel")}</button>
         </div>
       </div>
     )
@@ -1402,17 +1266,9 @@ function DeleteVaultFlow({
 
   return (
     <div className="flex flex-col gap-2 border border-red-200 rounded p-2.5">
-      <div className="text-xs font-semibold text-red-800">
-        Delete personal vault
-      </div>
-      <div className="text-[11px] text-gray-600 leading-relaxed">
-        Removes <code className="bg-gray-100 px-1 rounded">personal/{status.userId}/</code>{" "}
-        on this host and forgets the git-crypt key. Loopat will try to push any
-        unsynced changes to{" "}
-        <code className="bg-gray-100 px-1 rounded">{status.personalRepo ?? "remote"}</code>{" "}
-        first. Your remote repo itself is not touched — re-importing later will
-        need your saved git-crypt key (Recovery).
-      </div>
+      <div className="text-xs font-semibold text-red-800">{i18nT("auto.components.dialog.PersonalRepoPanel.delete_personal_vault")}</div>
+      <div className="text-[11px] text-gray-600 leading-relaxed">{i18nT("auto.components.dialog.PersonalRepoPanel.removes")}<code className="bg-gray-100 px-1 rounded">personal/{status.userId}/</code>{" "}{i18nT("auto.components.dialog.PersonalRepoPanel.on_this_host_and_forgets_the_git_crypt_key")}{" "}
+        <code className="bg-gray-100 px-1 rounded">{status.personalRepo ?? "remote"}</code>{" "}{i18nT("auto.components.dialog.PersonalRepoPanel.first_your_remote_repo_itself_is_not_touc")}</div>
       <input
         type="password"
         value={password}
@@ -1420,7 +1276,7 @@ function DeleteVaultFlow({
         onKeyDown={(e) => {
           if (e.key === "Enter" && !e.nativeEvent.isComposing) submit(false)
         }}
-        placeholder="confirm password"
+        placeholder={i18nT("auto.components.dialog.PersonalRepoPanel.confirm_password")}
         autoFocus
         autoComplete="current-password"
         className="w-full px-2 py-1.5 text-sm border border-gray-300 rounded outline-none focus:border-gray-500"
@@ -1437,16 +1293,14 @@ function DeleteVaultFlow({
           disabled={busy || !password}
           className="flex-1 px-3 h-8 text-sm rounded bg-red-700 text-white hover:bg-red-800 disabled:opacity-50"
         >
-          {busy ? "working…" : "Sync & delete"}
+          {busy ? "working…" : i18nT("auto.components.dialog.PersonalRepoPanel.sync_delete")}
         </button>
         <button
           type="button"
           onClick={onDone}
           disabled={busy}
           className="px-3 h-8 text-sm rounded border border-gray-300 text-gray-700 hover:bg-gray-50"
-        >
-          Cancel
-        </button>
+        >{i18nT("auto.components.dialog.PersonalRepoPanel.cancel")}</button>
       </div>
     </div>
   )

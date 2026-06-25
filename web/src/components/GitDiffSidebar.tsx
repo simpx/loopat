@@ -11,6 +11,7 @@ import {
 } from "../api"
 import { DiffModal } from "./DiffModal"
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog"
+import { useTranslation } from "react-i18next"
 
 const STATUS_LABEL: Record<string, { label: string; color: string }> = {
   A: { label: "A", color: "text-emerald-600" },
@@ -21,6 +22,7 @@ const STATUS_LABEL: Record<string, { label: string; color: string }> = {
 }
 
 export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string; onClose: () => void; onPickFile: (path: string) => void }) {
+  const { t: i18nT } = useTranslation()
   const [status, setStatus] = useState<GitStatus | null>(null)
   const [loading, setLoading] = useState(false)
   const [unstagedOpen, setUnstagedOpen] = useState(true)
@@ -41,7 +43,7 @@ export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string
       const s = await getGitStatus(loopId)
       setStatus(s)
     } catch {
-      setError("Failed to load git status")
+      setError(i18nT("auto.components.GitDiffSidebar.failed_to_load_git_status"))
     } finally {
       setLoading(false)
     }
@@ -114,7 +116,7 @@ export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string
     <aside className="w-full h-full min-w-0 bg-white flex flex-col">
       {/* Header */}
       <header className="px-3 h-8 shrink-0 border-b border-gray-200 flex items-center gap-1 text-[11px] text-gray-500">
-        <span className="tracking-wide">Git Changes</span>
+        <span className="tracking-wide">{i18nT("auto.components.GitDiffSidebar.git_changes")}</span>
         <div className="flex-1" />
         <button
           onClick={() => { refresh(); refreshLog() }}
@@ -135,7 +137,7 @@ export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string
       {/* Commit box */}
       <div className="px-3 py-2 border-b border-gray-100">
         <textarea
-          placeholder="Commit message..."
+          placeholder={i18nT("auto.components.GitDiffSidebar.commit_message")}
           value={commitMsg}
           onChange={(e) => { setCommitMsg(e.target.value); setCommitError(null) }}
           rows={2}
@@ -148,7 +150,7 @@ export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string
             className="flex-1 flex items-center justify-center gap-1 px-2 py-1 text-[11px] rounded bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-40 disabled:cursor-not-allowed"
           >
             <GitCommit size={12} />
-            {committing ? "Committing..." : "Commit"}
+            {committing ? i18nT("auto.components.GitDiffSidebar.committing") : i18nT("auto.components.GitDiffSidebar.commit")}
           </button>
           {status && status.staged.length > 0 && (
             <span className="text-[10px] text-gray-400">{status.staged.length} staged</span>
@@ -163,7 +165,7 @@ export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string
       <div className="px-3 py-2 border-b border-gray-100">
         <input
           type="text"
-          placeholder="Filter files..."
+          placeholder={i18nT("auto.components.GitDiffSidebar.filter_files")}
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
           className="w-full px-2 py-1 text-[12px] border border-gray-200 rounded outline-none focus:border-gray-300 placeholder:text-gray-300"
@@ -174,23 +176,23 @@ export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string
       <div className="flex-1 min-h-0 overflow-auto text-[13px]">
         <div className="overflow-auto py-2">
           {loading && !status && (
-            <div className="px-5 py-4 text-[12px] text-gray-400 italic">loading git status...</div>
+            <div className="px-5 py-4 text-[12px] text-gray-400 italic">{i18nT("auto.components.GitDiffSidebar.loading_git_status")}</div>
           )}
           {error && (
             <div className="px-5 py-4 text-[12px] text-red-500">{error}</div>
           )}
           {empty && !loading && (
-            <div className="px-5 py-4 text-[12px] text-gray-400 italic">no changes</div>
+            <div className="px-5 py-4 text-[12px] text-gray-400 italic">{i18nT("auto.components.GitDiffSidebar.no_changes")}</div>
           )}
 
           {/* Unstaged section */}
           {filteredUnstaged.length > 0 && (
             <Section
-              title="Unstaged Changes"
+              title={i18nT("auto.components.GitDiffSidebar.unstaged_changes")}
               count={filteredUnstaged.length}
               open={unstagedOpen}
               onToggle={() => setUnstagedOpen((o) => !o)}
-              bulkAction={{ label: "Stage all", icon: <Plus size={12} />, onClick: stageAll }}
+              bulkAction={{ label: i18nT("auto.components.GitDiffSidebar.stage_all"), icon: <Plus size={12} />, onClick: stageAll }}
             >
               {filteredUnstaged.map((f) => (
                 <FileRow
@@ -211,11 +213,11 @@ export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string
           {/* Staged section */}
           {filteredStaged.length > 0 && (
             <Section
-              title="Staged Changes"
+              title={i18nT("auto.components.GitDiffSidebar.staged_changes")}
               count={filteredStaged.length}
               open={stagedOpen}
               onToggle={() => setStagedOpen((o) => !o)}
-              bulkAction={{ label: "Unstage all", icon: <Minus size={12} />, onClick: unstageAll }}
+              bulkAction={{ label: i18nT("auto.components.GitDiffSidebar.unstage_all"), icon: <Minus size={12} />, onClick: unstageAll }}
             >
               {filteredStaged.map((f) => (
                 <FileRow
@@ -245,15 +247,15 @@ export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string
           >
             <span className="text-gray-500">{graphOpen ? "▾" : "▸"}</span>
             <GitBranch size={12} className="text-gray-500" />
-            <span className="text-[11px] uppercase tracking-wide text-gray-500">History</span>
+            <span className="text-[11px] uppercase tracking-wide text-gray-500">{i18nT("auto.components.GitDiffSidebar.history")}</span>
             <span className="text-[11px] text-gray-400">({commits.length})</span>
           </div>
           {graphOpen && (
             <div className="px-2 pb-2 max-h-64 overflow-auto">
               {loadingLog ? (
-                <div className="px-3 py-3 text-[11px] text-gray-400 italic">loading history...</div>
+                <div className="px-3 py-3 text-[11px] text-gray-400 italic">{i18nT("auto.components.GitDiffSidebar.loading_history")}</div>
               ) : commits.length === 0 ? (
-                <div className="px-3 py-3 text-[11px] text-gray-400 italic">no commits</div>
+                <div className="px-3 py-3 text-[11px] text-gray-400 italic">{i18nT("auto.components.GitDiffSidebar.no_commits")}</div>
               ) : (
                 <GitGraph commits={commits} />
               )}
@@ -266,6 +268,7 @@ export function GitDiffSidebar({ loopId, onClose, onPickFile }: { loopId: string
 }
 
 function GitGraph({ commits }: { commits: GitCommitType[] }) {
+  const { t: i18nT } = useTranslation()
   const colors = ["bg-blue-500", "bg-emerald-500", "bg-purple-500", "bg-amber-500", "bg-pink-500", "bg-cyan-500"]
   const branchColorMap = new Map<string, string>()
   let colorIdx = 0
@@ -303,7 +306,7 @@ function GitGraph({ commits }: { commits: GitCommitType[] }) {
               <div className="flex items-center gap-1.5">
                 <span className="font-mono text-[10px] text-gray-400 truncate">{commit.shortHash}</span>
                 {isHead && (
-                  <span className="text-[9px] px-1 py-0 rounded bg-blue-100 text-blue-700 font-medium">HEAD</span>
+                  <span className="text-[9px] px-1 py-0 rounded bg-blue-100 text-blue-700 font-medium">{i18nT("auto.components.GitDiffSidebar.head")}</span>
                 )}
                 {commit.branches.slice(0, 2).map((b) => (
                   <span key={b} className="text-[9px] px-1 py-0 rounded bg-emerald-100 text-emerald-700 font-medium truncate max-w-[60px]">{b}</span>
@@ -391,6 +394,7 @@ function FileRow({
   onEdit: (editorPath: string) => void
   onRefresh: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   const [showDiff, setShowDiff] = useState(false)
   const [diff, setDiff] = useState<string | null>(null)
   const [loadingDiff, setLoadingDiff] = useState(false)
@@ -430,29 +434,29 @@ function FileRow({
 
   const actions: ContextMenuAction[] = [
     {
-      label: "Open in Editor",
+      label: i18nT("auto.components.GitDiffSidebar.open_in_editor"),
       icon: <Pencil size={12} />,
       onClick: () => { onEdit(editorPath); setContextMenu(null) },
     },
     {
-      label: "View Diff",
+      label: i18nT("auto.components.GitDiffSidebar.view_diff"),
       icon: <Search size={12} />,
       onClick: () => { openDiff(); setContextMenu(null) },
     },
     { separator: true, label: "", onClick: () => {} },
     staged
       ? {
-          label: "Unstage",
+          label: i18nT("auto.components.GitDiffSidebar.unstage"),
           icon: <Minus size={12} />,
           onClick: () => { onUnstage(); setContextMenu(null) },
         }
       : {
-          label: "Stage",
+          label: i18nT("auto.components.GitDiffSidebar.stage"),
           icon: <Plus size={12} />,
           onClick: () => { onStage(); setContextMenu(null) },
         },
     !staged && {
-      label: "Discard Changes",
+      label: i18nT("auto.components.GitDiffSidebar.discard_changes"),
       icon: <Undo2 size={12} />,
       onClick: () => { setConfirmDiscard(true); setContextMenu(null) },
       danger: true,
@@ -495,7 +499,7 @@ function FileRow({
             type="button"
             onClick={() => onEdit(editorPath)}
             className="w-5 h-5 flex items-center justify-center text-gray-400 hover:text-blue-600 rounded"
-            title="edit file"
+            title={i18nT("auto.components.GitDiffSidebar.edit_file")}
           >
             <Pencil size={13} />
           </button>
@@ -505,7 +509,7 @@ function FileRow({
               type="button"
               onClick={openDiff}
               className="w-5 h-5 flex items-center justify-center text-gray-400 hover:text-gray-700 rounded"
-              title="view diff"
+              title={i18nT("auto.components.GitDiffSidebar.view_diff_2")}
               disabled={file.isBinary}
             >
               <Search size={13} />
@@ -527,7 +531,7 @@ function FileRow({
                 type="button"
                 onClick={() => setConfirmDiscard(true)}
                 className="w-5 h-5 flex items-center justify-center text-gray-400 hover:text-red-500 rounded"
-                title="discard changes"
+                title={i18nT("auto.components.GitDiffSidebar.discard_changes_2")}
               >
                 <Undo2 size={13} />
               </button>
@@ -583,27 +587,23 @@ function FileRow({
         <Dialog open onOpenChange={(o) => { if (!o) setConfirmDiscard(false) }}>
           <DialogContent className="sm:max-w-sm bg-white p-5 gap-4" showCloseButton={false}>
             <DialogHeader>
-              <DialogTitle className="text-sm">Discard changes</DialogTitle>
+              <DialogTitle className="text-sm">{i18nT("auto.components.GitDiffSidebar.discard_changes_3")}</DialogTitle>
             </DialogHeader>
             <p className="text-[13px] text-gray-600 break-all font-mono">{file.path}</p>
             <p className="text-[12px] text-gray-500">
               {file.status === "?"
-                ? "This file is untracked and will be deleted."
-                : "This will permanently discard all changes to this file. This action cannot be undone."}
+                ? i18nT("auto.components.GitDiffSidebar.this_file_is_untracked_and_will_be_deleted")
+                : i18nT("auto.components.GitDiffSidebar.this_will_permanently_discard_all_changes")}
             </p>
             <div className="flex justify-end gap-2 pt-2">
               <button
                 onClick={() => setConfirmDiscard(false)}
                 className="px-3 py-1.5 text-xs rounded bg-gray-100 text-gray-700 hover:bg-gray-200"
-              >
-                Cancel
-              </button>
+              >{i18nT("auto.components.GitDiffSidebar.cancel")}</button>
               <button
                 onClick={() => { setConfirmDiscard(false); onDiscard() }}
                 className="px-3 py-1.5 text-xs rounded bg-red-600 text-white hover:bg-red-700"
-              >
-                Discard
-              </button>
+              >{i18nT("auto.components.GitDiffSidebar.discard")}</button>
             </div>
           </DialogContent>
         </Dialog>

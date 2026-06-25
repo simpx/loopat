@@ -13,8 +13,10 @@ import {
 } from "../api"
 import { ChatListContent } from "../components/ChatListContent"
 import { useWorkspace } from "../ctx"
+import { useTranslation } from "react-i18next"
 
 export function ChatListPage() {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const navigate = useNavigate()
   const isAdmin = ws.currentUser?.role === "admin"
@@ -48,14 +50,14 @@ export function ChatListPage() {
   }
 
   const handleNewChannel = async () => {
-    const name = prompt("Channel name:")
+    const name = prompt(i18nT("auto.pages.ChatListPage.channel_name"))
     if (!name?.trim()) return
     await createChatChannel(name.trim())
     await refresh()
   }
 
   const handleDeleteChannel = async (convId: string) => {
-    if (!confirm("Delete this channel?")) return
+    if (!confirm(i18nT("auto.pages.ChatListPage.delete_this_channel"))) return
     await deleteChatChannel(convId)
     await refresh()
   }
@@ -96,8 +98,8 @@ export function ChatListPage() {
           {/* New channel dialog */}
           {showNewChannel && (
             <NewItemDialog
-              title="New channel"
-              placeholder="channel name"
+              title={i18nT("auto.pages.ChatListPage.new_channel")}
+              placeholder={i18nT("auto.pages.ChatListPage.channel_name_2")}
               onSubmit={(name) => {
                 setShowNewChannel(false)
                 createChatChannel(name).then(refresh)
@@ -109,7 +111,7 @@ export function ChatListPage() {
           {/* New DM dialog */}
           {showDmPicker && (
             <NewItemDialog
-              title="New DM"
+              title={i18nT("auto.pages.ChatListPage.new_dm")}
               placeholder="username"
               value={dmUser}
               onChange={setDmUser}

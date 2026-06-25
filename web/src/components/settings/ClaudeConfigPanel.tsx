@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { useNavigate, useSearchParams } from "react-router-dom"
 import { useWorkspace } from "@/ctx"
 import { getTiers, refreshTiers, saveTierSettings, createProfile, deleteProfile, type TierInfo, type TiersResponse } from "@/api"
@@ -59,6 +60,7 @@ function managedBadge(managedBy: string) {
 // ── main panel ──
 
 export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boolean }) {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const isAdmin = ws.currentUser?.role === "admin"
 
@@ -95,13 +97,13 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
     await refresh()
     setSyncing(false)
     setSyncNote(
-      !r ? "刷新失败"
-        : !r.ok ? r.error ?? "刷新失败"
-        : r.message === "already up to date" ? "已是最新"
-        : r.message ?? "已拉取最新",
+      !r ? i18nT("settings.refreshFailed")
+        : !r.ok ? r.error ?? i18nT("settings.refreshFailed")
+        : r.message === "already up to date" ? i18nT("settings.upToDate")
+        : r.message ?? i18nT("settings.pulledLatestNoCount"),
     )
     setTimeout(() => setSyncNote(null), 3000)
-  }, [refresh])
+  }, [refresh, i18nT])
 
   useEffect(() => { refreshTiers().then(() => refresh()) }, [refresh])
 
@@ -131,7 +133,7 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
   ] as Array<TierInfo | { id: string; label: string; tier: TierInfo; isGroup: true }>
 
   if (loading && !data) {
-    return <div className="flex items-center gap-2 py-12 justify-center text-[13px] text-gray-400"><RefreshCw size={13} className="animate-spin" /> loading tiers…</div>
+    return <div className="flex items-center gap-2 py-12 justify-center text-[13px] text-gray-400"><RefreshCw size={13} className="animate-spin" />{i18nT("auto.components.settings.ClaudeConfigPanel.loading_tiers")}</div>
   }
 
   return (
@@ -141,14 +143,13 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
         <div className="px-4 py-3 border-b border-gray-100 flex items-center gap-2.5">
           <Layers size={15} className="text-gray-400" />
           <div>
-            <span className="text-[13px] font-medium text-gray-900">Claude Config Composition</span>
+            <span className="text-[13px] font-medium text-gray-900">{i18nT("auto.components.settings.ClaudeConfigPanel.claude_config_composition")}</span>
             <span className="text-[11px] text-gray-400 ml-2">
-              {all.filter((t) => t.exists).length} active tiers · merged at loop spawn
-            </span>
+              {all.filter((t) => t.exists).length}{i18nT("auto.components.settings.ClaudeConfigPanel.active_tiers_merged_at_loop_spawn")}</span>
           </div>
           <div className="flex-1" />
           {syncNote && <span className="text-[11px] text-gray-400">{syncNote}</span>}
-          <button onClick={refreshFromRemote} disabled={loading || syncing} title="从 knowledge 远程拉取最新 profiles" className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-700 transition-colors">
+          <button onClick={refreshFromRemote} disabled={loading || syncing} title={i18nT("settings.refreshFromRemote")} className="p-1.5 rounded hover:bg-gray-100 text-gray-400 hover:text-gray-700 transition-colors">
             <RefreshCw size={13} className={(loading || syncing) ? "animate-spin" : ""} />
           </button>
         </div>
@@ -195,9 +196,7 @@ export function ClaudeConfigPanel({ disabled: parentDisabled }: { disabled?: boo
         {/* Profiles expansion — full width below the tiles row */}
         {profilesOpen && profileTiers.length > 0 && (
           <div className="border-t border-gray-200 bg-gray-50/50 px-4 py-2 space-y-0.5">
-            <div className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider px-1 mb-1">
-              Select a profile to expand
-            </div>
+            <div className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider px-1 mb-1">{i18nT("auto.components.settings.ClaudeConfigPanel.select_a_profile_to_expand")}</div>
             {profileTiers.map((p) => {
               const isExp = expanded.has(p.id)
               return (
@@ -275,6 +274,7 @@ function TierDetail({
   disabled?: boolean
   onSaved: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   if (!isExpanded) return null
 
   const meta = getTierMeta(tier.id)
@@ -283,7 +283,7 @@ function TierDetail({
   const isSdk = tier.managedBy === "sdk"
   const isProfile = tier.id.startsWith("profile:")
   const profileName = isProfile ? tier.id.slice("profile:".length) : ""
-  const lockReason = !canEdit && tier.managedBy === "admin" && !isAdmin ? "Admin access required" : null
+  const lockReason = !canEdit && tier.managedBy === "admin" && !isAdmin ? i18nT("auto.components.settings.ClaudeConfigPanel.admin_access_required") : null
 
   const [draft, setDraft] = useState<Record<string, any>>({})
   const [saving, setSaving] = useState(false)
@@ -306,7 +306,7 @@ function TierDetail({
     const { _comment, ...clean } = draft
     const r = await saveTierSettings(tier.id, clean)
     setSaving(false)
-    if (!r.ok) { setErr(r.error ?? "save failed"); return }
+    if (!r.ok) { setErr(r.error ?? i18nT("auto.components.settings.ClaudeConfigPanel.save_failed")); return }
     setSaved(true)
     setTimeout(() => setSaved(false), 2500)
     onSaved()
@@ -323,10 +323,10 @@ function TierDetail({
           <div className="flex items-center gap-2">
             <span className="text-[14px] font-semibold text-gray-900">{tier.label}</span>
             <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-medium ${managedBadge(tier.managedBy)}`}>
-              {tier.managedBy === "admin" ? "admin" : tier.managedBy === "user" ? "you" : "SDK"}
+              {tier.managedBy === "admin" ? "admin" : tier.managedBy === "user" ? "you" : i18nT("auto.components.settings.ClaudeConfigPanel.sdk")}
             </span>
             {!tier.exists && !isSdk && (
-              <span className="text-[10px] text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded-full">not created</span>
+              <span className="text-[10px] text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded-full">{i18nT("auto.components.settings.ClaudeConfigPanel.not_created")}</span>
             )}
             {lockReason && <Lock size={11} className="text-amber-500 shrink-0" />}
           </div>
@@ -336,11 +336,11 @@ function TierDetail({
         </div>
         {/* Stat chips */}
         <div className="hidden sm:flex items-center gap-1.5 shrink-0">
-          <StatChip label="Plugins" value={tier.pluginCount} />
-          <StatChip label="MCP" value={tier.mcpServerCount} />
-          {tier.skillCount > 0 && <StatChip label="Skills" value={tier.skillCount} />}
-          {tier.agentCount > 0 && <StatChip label="Agents" value={tier.agentCount} />}
-          {tier.toolchainCount > 0 && <StatChip label="Toolchain" value={tier.toolchainCount} />}
+          <StatChip label={i18nT("auto.components.settings.ClaudeConfigPanel.plugins")} value={tier.pluginCount} />
+          <StatChip label={i18nT("auto.components.settings.ClaudeConfigPanel.mcp")} value={tier.mcpServerCount} />
+          {tier.skillCount > 0 && <StatChip label={i18nT("auto.components.settings.ClaudeConfigPanel.skills")} value={tier.skillCount} />}
+          {tier.agentCount > 0 && <StatChip label={i18nT("auto.components.settings.ClaudeConfigPanel.agents")} value={tier.agentCount} />}
+          {tier.toolchainCount > 0 && <StatChip label={i18nT("auto.components.settings.ClaudeConfigPanel.toolchain")} value={tier.toolchainCount} />}
           {overrideCount > 0 && (
             <span className="text-[10px] text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded-full font-medium">
               {overrideCount} override{overrideCount > 1 ? "s" : ""}
@@ -366,9 +366,7 @@ function TierDetail({
       {/* Body */}
       <div className="px-4 py-4 space-y-5">
         {isSdk ? (
-          <div className="rounded-lg bg-gray-50 px-3 py-2.5 text-[12px] text-gray-500">
-            SDK-managed — read directly from <code className="bg-gray-100 px-1 rounded text-[11px]">{tier.path}</code>. Not editable here.
-          </div>
+          <div className="rounded-lg bg-gray-50 px-3 py-2.5 text-[12px] text-gray-500">{i18nT("auto.components.settings.ClaudeConfigPanel.sdk_managed_read_directly_from")}<code className="bg-gray-100 px-1 rounded text-[11px]">{tier.path}</code>{i18nT("auto.components.settings.ClaudeConfigPanel.not_editable_here")}</div>
         ) : (
           <>
             {/* File links */}
@@ -378,16 +376,12 @@ function TierDetail({
                   onClick={() => navigate(`/context/${ctxUrl.vault}?file=${encodeURIComponent(ctxUrl.file)}&edit=1`)}
                   className="inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-gray-100 text-gray-500 hover:text-gray-700 transition-colors"
                 >
-                  <FileCode2 size={11} />
-                  edit settings.json
-                </button>
+                  <FileCode2 size={11} />{i18nT("auto.components.settings.ClaudeConfigPanel.edit_settings_json")}</button>
                 {tier.claudeMd !== null && (
                   <button
                     onClick={() => navigate(`/context/${ctxUrl.vault}?file=${encodeURIComponent(ctxUrl.file.replace("settings.json", "CLAUDE.md"))}`)}
                     className="inline-flex items-center gap-1 px-2 py-1 rounded hover:bg-gray-100 text-gray-500 hover:text-gray-700 transition-colors"
-                  >
-                    view CLAUDE.md
-                  </button>
+                  >{i18nT("auto.components.settings.ClaudeConfigPanel.view_claude_md")}</button>
                 )}
                 <span className="text-gray-300">·</span>
                 <span className="text-gray-400 truncate font-mono text-[10px]">{ctxUrl.vault}/{ctxUrl.file}</span>
@@ -397,9 +391,7 @@ function TierDetail({
             {/* Override warnings */}
             {overrideCount > 0 && (
               <div className="rounded-lg border border-amber-200 bg-amber-50/50 px-3 py-2">
-                <div className="text-[11px] font-medium text-amber-700 mb-1.5">
-                  Overrides from lower tiers
-                </div>
+                <div className="text-[11px] font-medium text-amber-700 mb-1.5">{i18nT("auto.components.settings.ClaudeConfigPanel.overrides_from_lower_tiers")}</div>
                 <div className="space-y-0.5">
                   {Object.entries(tier.overrides).slice(0, 8).map(([key, info]) => (
                     <div key={key} className="flex items-center gap-1.5 text-[11px] text-amber-700/80">
@@ -416,9 +408,9 @@ function TierDetail({
             )}
 
             {/* Plugins */}
-            <SubSection title="Plugins" count={tier.pluginCount} defaultOpen={tier.pluginCount > 0}>
+            <SubSection title={i18nT("auto.components.settings.ClaudeConfigPanel.plugins")} count={tier.pluginCount} defaultOpen={tier.pluginCount > 0}>
               {!canEdit && tier.pluginCount === 0 ? (
-                <div className="text-[12px] text-gray-400 italic py-2">No plugins configured in this tier</div>
+                <div className="text-[12px] text-gray-400 italic py-2">{i18nT("auto.components.settings.ClaudeConfigPanel.no_plugins_configured_in_this_tier")}</div>
               ) : (
                 <PluginToggleList
                   enabledPlugins={(draft?.enabledPlugins as Record<string, boolean>) ?? {}}
@@ -430,7 +422,7 @@ function TierDetail({
             </SubSection>
 
             {/* MCP Servers */}
-            <SubSection title="MCP Servers" count={tier.mcpServerCount} defaultOpen={tier.mcpServerCount > 0}>
+            <SubSection title={i18nT("auto.components.settings.ClaudeConfigPanel.mcp_servers")} count={tier.mcpServerCount} defaultOpen={tier.mcpServerCount > 0}>
               <McpServerEditor
                 servers={mcpServersFromJson(draft)}
                 readonly={!canEdit || disabled}
@@ -440,7 +432,7 @@ function TierDetail({
 
             {/* Marketplaces */}
             <SubSection
-              title="Marketplaces"
+              title={i18nT("auto.components.settings.ClaudeConfigPanel.marketplaces")}
               count={tier.marketplaceCount}
               defaultOpen={tier.marketplaceCount > 0 || canEdit}
             >
@@ -454,10 +446,9 @@ function TierDetail({
 
             {/* Hooks (summary only) */}
             {tier.hookCount > 0 && (
-              <SubSection title="Hooks" count={tier.hookCount} defaultOpen={false}>
+              <SubSection title={i18nT("auto.components.settings.ClaudeConfigPanel.hooks")} count={tier.hookCount} defaultOpen={false}>
                 <div className="text-[12px] text-gray-500">
-                  {Object.keys((draft?.hooks as Record<string, any>) ?? {}).length} hook groups configured.
-                </div>
+                  {Object.keys((draft?.hooks as Record<string, any>) ?? {}).length}{i18nT("auto.components.settings.ClaudeConfigPanel.hook_groups_configured")}</div>
               </SubSection>
             )}
 
@@ -480,9 +471,7 @@ function TierDetail({
                     onSaved()
                   }}
                   className="px-3 h-7 rounded-lg text-[11px] text-red-500 hover:bg-red-50 hover:text-red-600 transition-colors"
-                >
-                  Delete profile
-                </button>
+                >{i18nT("auto.components.settings.ClaudeConfigPanel.delete_profile")}</button>
                 <div className="flex items-center gap-2">
                   {err && <span className="text-[12px] text-red-600">{err}</span>}
                   {saved && (
@@ -495,7 +484,7 @@ function TierDetail({
                     disabled={saving || disabled}
                     className="px-4 h-8 rounded-lg bg-gray-900 text-white text-xs font-medium hover:bg-gray-800 disabled:opacity-50 transition-colors"
                   >
-                    {saving ? "Saving…" : "Save"}
+                    {saving ? "Saving…" : i18nT("auto.components.settings.ClaudeConfigPanel.save")}
                   </button>
                 </div>
               </div>
@@ -515,7 +504,7 @@ function TierDetail({
                   disabled={saving || disabled}
                   className="px-4 h-8 rounded-lg bg-gray-900 text-white text-xs font-medium hover:bg-gray-800 disabled:opacity-50 transition-colors"
                 >
-                  {saving ? "Saving…" : "Save"}
+                  {saving ? "Saving…" : i18nT("auto.components.settings.ClaudeConfigPanel.save")}
                 </button>
               </div>
             )}
@@ -587,6 +576,7 @@ export function MarketplaceEditor({
   onChange: (mps: Record<string, any>) => void
   focusRef?: React.MutableRefObject<(() => void) | null>
 }) {
+  const { t: i18nT } = useTranslation()
   const [adding, setAdding] = useState(false)
   const [newName, setNewName] = useState("")
   const [newSource, setNewSource] = useState<"git" | "github" | "directory">("git")
@@ -635,9 +625,7 @@ export function MarketplaceEditor({
   return (
     <div className="space-y-1">
       {entries.length === 0 && !adding && (
-        <div className="text-[12px] text-gray-400 italic py-2">
-          No additional marketplaces. The built-in marketplace is always available.
-        </div>
+        <div className="text-[12px] text-gray-400 italic py-2">{i18nT("auto.components.settings.ClaudeConfigPanel.no_additional_marketplaces_the_built_in_m")}</div>
       )}
       {entries.map(([name, entry]) => {
         const src = entry?.source ?? {}
@@ -675,7 +663,7 @@ export function MarketplaceEditor({
               value={newName}
               onChange={(e) => { setNewName(e.target.value); setNameTouched(true) }}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") { setAdding(false); setNewName(""); setNameTouched(false) } }}
-              placeholder="marketplace name"
+              placeholder={i18nT("auto.components.settings.ClaudeConfigPanel.marketplace_name")}
               className="flex-1 min-w-0 border border-gray-300 rounded px-2.5 py-1.5 text-[12px] outline-none focus:border-gray-900 bg-white"
             />
             <select
@@ -683,8 +671,8 @@ export function MarketplaceEditor({
               onChange={(e) => { setNewSource(e.target.value as any); if (e.target.value === "directory") { setNameTouched(true) } }}
               className="w-24 shrink-0 border border-gray-300 rounded px-2 py-1.5 text-[12px] outline-none focus:border-gray-900 bg-white"
             >
-              <option value="git">git URL</option>
-              <option value="github">github repo</option>
+              <option value="git">{i18nT("auto.components.settings.ClaudeConfigPanel.git_url")}</option>
+              <option value="github">{i18nT("auto.components.settings.ClaudeConfigPanel.github_repo")}</option>
               <option value="directory">directory</option>
             </select>
           </div>
@@ -705,13 +693,13 @@ export function MarketplaceEditor({
             <input
               value={newBranch}
               onChange={(e) => setNewBranch(e.target.value)}
-              placeholder="branch (default: main)"
+              placeholder={i18nT("auto.components.settings.ClaudeConfigPanel.branch_default_main")}
               className="ip text-[12px] w-full font-mono"
             />
           )}
           <div className="flex items-center gap-2">
-            <button onClick={add} className="px-3 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-            <button onClick={() => { setAdding(false); setNewName(""); setNewValue("") }} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+            <button onClick={add} className="px-3 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.ClaudeConfigPanel.add")}</button>
+            <button onClick={() => { setAdding(false); setNewName(""); setNewValue("") }} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.ClaudeConfigPanel.cancel")}</button>
           </div>
         </div>
       )}
@@ -721,9 +709,7 @@ export function MarketplaceEditor({
           onClick={() => setAdding(true)}
           className="flex items-center gap-1.5 px-3 py-2 text-[12px] text-gray-400 hover:text-gray-700 hover:bg-gray-50 rounded-lg w-full transition-colors"
         >
-          <Plus size={13} />
-          Add marketplace source
-        </button>
+          <Plus size={13} />{i18nT("auto.components.settings.ClaudeConfigPanel.add_marketplace_source")}</button>
       )}
     </div>
   )
@@ -744,6 +730,7 @@ function ProfilesTileButton({
   open: boolean
   onToggle: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   const anyExpanded = profiles.some((p) => expanded.has(p.id))
 
   return (
@@ -755,8 +742,7 @@ function ProfilesTileButton({
       <Blocks size={14} className="text-blue-400 shrink-0" />
       <div className="min-w-0 flex-1">
         <div className="flex items-center gap-1.5">
-          <span className="text-[11px] font-medium text-gray-700 truncate">
-            Profiles ({profiles.length})
+          <span className="text-[11px] font-medium text-gray-700 truncate">{i18nT("auto.components.settings.ClaudeConfigPanel.profiles")}{profiles.length})
           </span>
         </div>
         <div className="text-[10px] text-gray-400 mt-0.5 flex items-center gap-1.5">
@@ -776,6 +762,7 @@ function ProfilesTileButton({
 // ── profile lifecycle helpers ──
 
 function CreateProfileButton({ onCreated }: { onCreated: (name: string) => void }) {
+  const { t: i18nT } = useTranslation()
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState("")
   const [err, setErr] = useState<string | null>(null)
@@ -797,9 +784,7 @@ function CreateProfileButton({ onCreated }: { onCreated: (name: string) => void 
         onClick={() => setAdding(true)}
         className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] text-gray-400 hover:text-gray-700 hover:bg-white/80 rounded w-full transition-colors"
       >
-        <Plus size={12} />
-        Create profile
-      </button>
+        <Plus size={12} />{i18nT("auto.components.settings.ClaudeConfigPanel.create_profile")}</button>
     )
   }
 
@@ -810,13 +795,13 @@ function CreateProfileButton({ onCreated }: { onCreated: (name: string) => void 
         value={name}
         onChange={(e) => { setName(e.target.value); setErr(null) }}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) create(); if (e.key === "Escape") { setAdding(false); setName("") } }}
-        placeholder="profile name"
+        placeholder={i18nT("auto.components.settings.ClaudeConfigPanel.profile_name")}
         className="flex-1 min-w-0 border border-gray-300 rounded px-2.5 py-1.5 text-[12px] outline-none focus:border-gray-900 bg-white w-full"
       />
       {err && <div className="text-[11px] text-red-600">{err}</div>}
       <div className="flex items-center gap-2">
-        <button onClick={create} className="px-3 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Create</button>
-        <button onClick={() => { setAdding(false); setName(""); setErr(null) }} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+        <button onClick={create} className="px-3 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.ClaudeConfigPanel.create")}</button>
+        <button onClick={() => { setAdding(false); setName(""); setErr(null) }} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.ClaudeConfigPanel.cancel")}</button>
       </div>
     </div>
   )

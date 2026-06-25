@@ -3,6 +3,7 @@
  * Used by the sidebar in ChatPage and the full-page ChatListPage for mobile.
  */
 import type { ChatConversation } from "../api"
+import { useTranslation } from "react-i18next"
 
 function convDisplayName(conv: ChatConversation): string {
   if (conv.kind === "channel") return conv.name ?? "(unnamed)"
@@ -34,17 +35,18 @@ export function ChatListContent({
   onNewDm,
   onDeleteChannel,
 }: ChatListContentProps) {
+  const { t: i18nT } = useTranslation()
   return (
     <div className="flex flex-col h-full">
       <div className="flex-1 min-h-0 overflow-auto py-2">
         {/* Channels */}
         <div className="px-3 mt-1 mb-1 text-xs text-gray-500 flex items-center justify-between">
-          <span>Channels</span>
+          <span>{i18nT("auto.components.ChatListContent.channels")}</span>
           <button
             type="button"
             onClick={onNewChannel}
             className="text-gray-500 hover:text-gray-900 text-base leading-none"
-            title="new channel"
+            title={i18nT("auto.components.ChatListContent.new_channel")}
           >
             +
           </button>
@@ -64,20 +66,18 @@ export function ChatListContent({
             />
           ))}
           {channels.length === 0 && (
-            <div className="mx-2 px-2 py-1 text-[11px] text-gray-400">
-              no channels yet
-            </div>
+            <div className="mx-2 px-2 py-1 text-[11px] text-gray-400">{i18nT("auto.components.ChatListContent.no_channels_yet")}</div>
           )}
         </div>
 
         {/* Direct messages */}
         <div className="px-3 mt-4 mb-1 text-xs text-gray-500 flex items-center justify-between">
-          <span>Direct messages</span>
+          <span>{i18nT("auto.components.ChatListContent.direct_messages")}</span>
           <button
             type="button"
             onClick={onNewDm}
             className="text-gray-500 hover:text-gray-900 text-base leading-none"
-            title="new DM"
+            title={i18nT("auto.components.ChatListContent.new_dm")}
           >
             +
           </button>
@@ -92,9 +92,7 @@ export function ChatListContent({
             />
           ))}
           {dms.length === 0 && (
-            <div className="mx-2 px-2 py-1 text-[11px] text-gray-400">
-              no DMs yet
-            </div>
+            <div className="mx-2 px-2 py-1 text-[11px] text-gray-400">{i18nT("auto.components.ChatListContent.no_dms_yet")}</div>
           )}
         </div>
       </div>
@@ -109,6 +107,7 @@ function ConvRow(props: {
   onClick: () => void
   onDelete?: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   const c = props.conv
   return (
     <div className="relative group">
@@ -137,7 +136,7 @@ function ConvRow(props: {
             props.onDelete!()
           }}
           className="absolute right-3 top-1/2 -translate-y-1/2 text-gray-400 hover:text-red-600 opacity-0 group-hover:opacity-100 text-xs px-1"
-          title="delete channel (admin)"
+          title={i18nT("auto.components.ChatListContent.delete_channel_admin")}
         >
           ×
         </button>

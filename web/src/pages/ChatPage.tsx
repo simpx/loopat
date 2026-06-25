@@ -32,6 +32,7 @@ import {
 } from "../api"
 import { useChatWebSocket, type ChatWsEvent } from "../useChatWebSocket"
 import { useWorkspace } from "../ctx"
+import { useTranslation } from "react-i18next"
 
 /**
  * Outbox entry for a send that hasn't been confirmed by the DB. We render it
@@ -74,6 +75,7 @@ function convSigil(conv: ChatConversation): string {
 }
 
 export function ChatPage() {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const me = ws.currentUser?.id ?? ""
   const isAdmin = ws.currentUser?.role === "admin"
@@ -438,7 +440,7 @@ export function ChatPage() {
       navigate(`/loop/${r.loopId}`)
     } else {
       setSpawning(false)
-      if (r.error) console.error("spawn failed:", r.error)
+      if (r.error) console.error(i18nT("auto.pages.ChatPage.spawn_failed"), r.error)
     }
   }
 
@@ -481,11 +483,11 @@ export function ChatPage() {
           <button
             onClick={() => setSidebarOpen(false)}
             className="text-gray-500 hover:text-gray-900 px-1 rounded hover:bg-gray-100 mr-1"
-            title="close sidebar"
+            title={i18nT("auto.pages.ChatPage.close_sidebar")}
           >
             <PanelLeftClose size={14} />
           </button>
-          <span className="text-[11px] uppercase tracking-wide text-gray-500 font-medium">Chat</span>
+          <span className="text-[11px] uppercase tracking-wide text-gray-500 font-medium">{i18nT("auto.pages.ChatPage.chat")}</span>
         </div>
       )}
       <ChatListContent
@@ -519,7 +521,7 @@ export function ChatPage() {
                 type="button"
                 onClick={() => setSidebarOpen(true)}
                 className="w-7 h-7 flex items-center justify-center text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded"
-                title="open sidebar"
+                title={i18nT("auto.pages.ChatPage.open_sidebar")}
               >
                 <PanelLeftOpen size={16} />
               </button>
@@ -547,7 +549,7 @@ export function ChatPage() {
 
             <div ref={msgContainerRef} className="flex-1 min-h-0 overflow-auto px-5 py-4 flex flex-col gap-3 chat-messages-container">
               {messages.length === 0 && (
-                <div className="text-[13px] text-gray-500">no messages yet — say hi</div>
+                <div className="text-[13px] text-gray-500">{i18nT("auto.pages.ChatPage.no_messages_yet_say_hi")}</div>
               )}
               {visibleMessages.map((m) => (
                 <MessageRow
@@ -588,24 +590,24 @@ export function ChatPage() {
                     }
                   }}
                   rows={1}
-                  placeholder={`Message ${convSigil(active)}${convDisplayName(active)}…`}
+                  placeholder={`${i18nT("auto.pages.ChatPage.message")} ${convSigil(active)}${convDisplayName(active)}…`}
                   className="field-sizing-content w-full max-h-40 min-h-10 resize-none bg-transparent px-1.5 py-1 text-sm text-gray-900 outline-none placeholder:text-gray-400"
                 />
                 <div className="flex items-center justify-between border-t border-gray-100 pt-2 px-0.5">
-                  <div className="text-[10px] text-gray-400">Enter to send · Shift+Enter for newline</div>
+                  <div className="text-[10px] text-gray-400">{i18nT("auto.pages.ChatPage.enter_to_send_shift_enter_for_newline")}</div>
                   <button
                     type="button"
                     onClick={handleSend}
                     disabled={sending || !draft.trim()}
                     className="px-3 py-1 rounded bg-gray-900 text-white text-xs hover:bg-gray-700 disabled:opacity-40"
-                  >send</button>
+                  >{i18nT("auto.pages.ChatPage.send")}</button>
                 </div>
               </div>
             </div>
           </>
         ) : (
           <div className="flex-1 flex items-center justify-center text-gray-500 text-sm">
-            select a conversation
+            {i18nT("auto.pages.ChatPage.select_a_conversation")}
           </div>
         )}
       </main>
@@ -666,10 +668,11 @@ function ThreadPanel({ isMobile, thread, me, spawning, threadDraft, threadSendin
   onRetryReply: (p: PendingMsg) => void
   onDiscardReply: (tempId: string) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const body = (
     <>
       <header className="px-4 h-12 shrink-0 border-b border-gray-200 flex items-center justify-between">
-        <div className="text-[13px] font-medium text-gray-900">Thread</div>
+        <div className="text-[13px] font-medium text-gray-900">{i18nT("auto.pages.ChatPage.thread")}</div>
         <div className="flex items-center gap-2">
           <button
             type="button"
@@ -678,7 +681,7 @@ function ThreadPanel({ isMobile, thread, me, spawning, threadDraft, threadSendin
             className="px-2 py-1 rounded border border-gray-200 text-[11px] text-gray-700 hover:bg-gray-50 hover:border-gray-300 disabled:opacity-50 flex items-center gap-1"
           >
             <span className="text-gray-500">⑂</span>
-            <span>{spawning ? "spawning…" : "spawn loop"}</span>
+            <span>{spawning ? "spawning…" : i18nT("auto.pages.ChatPage.spawn_loop")}</span>
           </button>
           <button
             type="button"
@@ -736,7 +739,7 @@ function ThreadPanel({ isMobile, thread, me, spawning, threadDraft, threadSendin
             className="field-sizing-content w-full max-h-40 min-h-10 resize-none bg-transparent px-1.5 py-1 text-sm text-gray-900 outline-none placeholder:text-gray-400"
           />
           <div className="flex items-center justify-between border-t border-gray-100 pt-2 px-0.5">
-            <div className="text-[10px] text-gray-400">Enter to reply · Shift+Enter for newline</div>
+            <div className="text-[10px] text-gray-400">{i18nT("auto.pages.ChatPage.enter_to_reply_shift_enter_for_newline")}</div>
             <button
               type="button"
               onClick={onThreadSend}
@@ -780,6 +783,7 @@ function MessageRow(props: {
   compact?: boolean
   onOpenThread?: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   const m = props.message
   const isMe = props.isMe
   const replyCount = "replyCount" in m ? m.replyCount : 0
@@ -830,7 +834,7 @@ function MessageRow(props: {
             className={`mt-1 text-[11px] text-blue-600 hover:underline ${isMe ? "ml-auto block text-right" : ""}`}
           >
             💬 {replyCount} {replyCount === 1 ? "reply" : "replies"}
-            {lastReplyTs && <span className="text-gray-400 ml-1.5">· last {formatTime(lastReplyTs)}</span>}
+            {lastReplyTs && <span className="text-gray-400 ml-1.5">{i18nT("auto.pages.ChatPage.last")}{formatTime(lastReplyTs)}</span>}
           </button>
         )}
         {!props.compact && props.onOpenThread && replyCount === 0 && (
@@ -841,7 +845,7 @@ function MessageRow(props: {
               "mt-1 text-[11px] text-gray-400 hover:text-blue-600 hover:underline opacity-0 group-hover/msg:opacity-100 transition-opacity " +
               (isMe ? "ml-auto block text-right" : "")
             }
-          >💬 Reply</button>
+          >{i18nT("auto.pages.ChatPage.reply")}</button>
         )}
       </div>
     </div>
@@ -918,12 +922,13 @@ function PendingRow(props: {
 }
 
 function NewChannelDialog(props: { onClose: () => void; onCreate: (name: string, topic: string) => void }) {
+  const { t: i18nT } = useTranslation()
   const [name, setName] = useState("")
   const [topic, setTopic] = useState("")
   return (
     <div className="fixed inset-0 z-30 bg-black/30 flex items-center justify-center" onClick={props.onClose}>
       <div className="bg-white rounded-md shadow-lg w-96 p-4 flex flex-col gap-3" onClick={(e) => e.stopPropagation()}>
-        <div className="text-sm font-medium text-gray-900">New channel</div>
+        <div className="text-sm font-medium text-gray-900">{i18nT("auto.pages.ChatPage.new_channel")}</div>
         <input
           autoFocus
           value={name}
@@ -934,7 +939,7 @@ function NewChannelDialog(props: { onClose: () => void; onCreate: (name: string,
         <input
           value={topic}
           onChange={(e) => setTopic(e.target.value)}
-          placeholder="topic (optional)"
+          placeholder={i18nT("auto.pages.ChatPage.topic_optional")}
           className="px-2 py-1.5 text-sm rounded border border-gray-200 outline-none focus:border-gray-400"
         />
         <div className="flex justify-end gap-2 pt-1">
@@ -957,6 +962,7 @@ function DmPickerDialog(props: {
   onClose: () => void
   onPick: (username: string) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const [q, setQ] = useState("")
   const filtered = props.users
     .filter((u) => !u.isMe)
@@ -964,12 +970,12 @@ function DmPickerDialog(props: {
   return (
     <div className="fixed inset-0 z-30 bg-black/30 flex items-center justify-center" onClick={props.onClose}>
       <div className="bg-white rounded-md shadow-lg w-96 p-4 flex flex-col gap-3" onClick={(e) => e.stopPropagation()}>
-        <div className="text-sm font-medium text-gray-900">Direct message</div>
+        <div className="text-sm font-medium text-gray-900">{i18nT("auto.pages.ChatPage.direct_message")}</div>
         <input
           autoFocus
           value={q}
           onChange={(e) => setQ(e.target.value)}
-          placeholder="search users…"
+          placeholder={i18nT("auto.pages.ChatPage.search_users")}
           className="px-2 py-1.5 text-sm rounded border border-gray-200 outline-none focus:border-gray-400"
         />
         <div className="max-h-64 overflow-auto flex flex-col gap-0.5">
@@ -990,7 +996,7 @@ function DmPickerDialog(props: {
             </button>
           ))}
           {filtered.length === 0 && (
-            <div className="text-xs text-gray-400 px-2 py-2">no users match</div>
+            <div className="text-xs text-gray-400 px-2 py-2">{i18nT("auto.pages.ChatPage.no_users_match")}</div>
           )}
         </div>
       </div>

@@ -3,6 +3,7 @@ import { Check, ChevronsUpDown, Search } from "lucide-react"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
 import { fuzzyMatch } from "@/lib/fuzzy"
+import { useTranslation } from "react-i18next"
 type RepoEntry = { name: string; remote?: string; path?: string }
 
 export function RepoSelect({
@@ -16,6 +17,7 @@ export function RepoSelect({
   repos: RepoEntry[]
   className?: string
 }) {
+  const { t: i18nT } = useTranslation()
   const [open, setOpen] = useState(false)
   const [query, setQuery] = useState("")
   const [activeIdx, setActiveIdx] = useState(0)
@@ -101,7 +103,7 @@ export function RepoSelect({
           )}
         >
           {selectedSet.size === 0 ? (
-            <span className="text-gray-500">Select repos…</span>
+            <span className="text-gray-500">{i18nT("auto.components.dialog.RepoSelect.select_repos")}</span>
           ) : (
             <span className="flex flex-wrap gap-1 min-w-0 flex-1">
               {[...selectedSet].map(name => (
@@ -141,7 +143,7 @@ export function RepoSelect({
               setActiveIdx(0)
             }}
             onKeyDown={onKeyDown}
-            placeholder="Search repos…"
+            placeholder={i18nT("auto.components.dialog.RepoSelect.search_repos")}
             className="w-full bg-transparent text-sm outline-none placeholder:text-gray-400"
           />
         </div>
@@ -169,7 +171,7 @@ export function RepoSelect({
             </Row>
           ))}
           {filtered.length === 0 && (
-            <div className="px-3 py-4 text-center text-xs text-gray-400">No repos match.</div>
+            <div className="px-3 py-4 text-center text-xs text-gray-400">{i18nT("auto.components.dialog.RepoSelect.no_repos_match")}</div>
           )}
         </div>
       </PopoverContent>

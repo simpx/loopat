@@ -9,6 +9,7 @@
  *   - Save → auto-commit (server side)
  */
 import { NavLink, useParams, useNavigate, useSearchParams, useOutletContext } from "react-router-dom"
+import { Trans, useTranslation } from "react-i18next"
 import {
   vaultList,
   vaultListResult,
@@ -56,16 +57,17 @@ import { Tree, type TreeNodeData, type TreeContextAction } from "../components/T
 
 type SubId = VaultId
 
-const SUBS: { id: SubId; label: string }[] = [
-  { id: "knowledge", label: "Knowledge" },
-  { id: "notes", label: "Notes" },
-  { id: "personal", label: "Personal" },
-  { id: "repos", label: "Repos" },
+const SUBS: { id: SubId; labelKey: string }[] = [
+  { id: "knowledge", labelKey: "contextPage.subs.knowledge" },
+  { id: "notes", labelKey: "contextPage.subs.notes" },
+  { id: "personal", labelKey: "contextPage.subs.personal" },
+  { id: "repos", labelKey: "contextPage.subs.repos" },
 ]
 
 const VALID = new Set<SubId>(["knowledge", "notes", "personal", "repos"])
 
 export function ContextPage() {
+  const { t: i18nT } = useTranslation()
   const { sub } = useParams<{ sub: string }>()
   const [searchParams] = useSearchParams()
   const active = (VALID.has(sub as SubId) ? sub : "knowledge") as SubId
@@ -85,7 +87,7 @@ export function ContextPage() {
                 : "h-7 px-2.5 rounded flex items-center gap-1.5 text-xs text-gray-500 hover:bg-gray-50 hover:text-gray-900"
             }
           >
-            <span>{s.label}</span>
+            <span>{i18nT(s.labelKey)}</span>
           </NavLink>
         ))}
       </nav>
@@ -112,6 +114,7 @@ const VAULT_TAGLINE: Record<VaultId, string> = {
 // ff-only on both directions; on conflict the API returns 400 and we surface
 // the error text. `canPush=false` hides the Push button (used for repos).
 function SyncWidget({ resource, canPush = true }: { resource: SyncResource; canPush?: boolean }) {
+  const { t: i18nT } = useTranslation()
   const [status, setStatus] = useState<RepoSyncStatus | null>(null)
   const [busy, setBusy] = useState<"pull" | "push" | "status" | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null)
@@ -148,19 +151,19 @@ function SyncWidget({ resource, canPush = true }: { resource: SyncResource; canP
     <div className="px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1 text-[11px]">
       <div className="flex items-center gap-2">
         {noRemote ? (
-          <span className="text-gray-400">no remote</span>
+          <span className="text-gray-400">{i18nT("auto.pages.ContextPage.no_remote")}</span>
         ) : (
           <>
-            <span className={ahead > 0 ? "text-emerald-700" : "text-gray-400"} title="unpushed commits">↑{ahead}</span>
-            <span className={behind > 0 ? "text-amber-700" : "text-gray-400"} title="unpulled commits">↓{behind}</span>
+            <span className={ahead > 0 ? "text-emerald-700" : "text-gray-400"} title={i18nT("auto.pages.ContextPage.unpushed_commits")}>↑{ahead}</span>
+            <span className={behind > 0 ? "text-amber-700" : "text-gray-400"} title={i18nT("auto.pages.ContextPage.unpulled_commits")}>↓{behind}</span>
             {status && status.uncommitted > 0 && (
-              <span className="text-red-600" title="uncommitted changes in primary">! {status.uncommitted}</span>
+              <span className="text-red-600" title={i18nT("auto.pages.ContextPage.uncommitted_changes_in_primary")}>! {status.uncommitted}</span>
             )}
             <button
               onClick={() => void refresh()}
               disabled={busy !== null}
               className="ml-auto text-gray-400 hover:text-gray-700 disabled:opacity-50"
-              title="refresh status"
+              title={i18nT("auto.pages.ContextPage.refresh_status")}
             >↻</button>
           </>
         )}
@@ -199,6 +202,7 @@ function SyncWidget({ resource, canPush = true }: { resource: SyncResource; canP
 // pushPersonalVault — only shown when the personal vault is imported and has a
 // remote. Kept inner-only; upstream has no managed personal repo.
 function PersonalSyncWidget() {
+  const { t: i18nT } = useTranslation()
   const [status, setStatus] = useState<PersonalStatus | null>(null)
   const [loaded, setLoaded] = useState(false)
   const [busy, setBusy] = useState<"pull" | "push" | null>(null)
@@ -216,7 +220,7 @@ function PersonalSyncWidget() {
     const r = await pullPersonalVault()
     setBusy(null)
     if (r.ok) setMsg({ ok: true, text: r.message ?? "pulled" })
-    else if (r.conflict && r.files?.length) setMsg({ ok: false, text: "conflicts — resolve in Settings" })
+    else if (r.conflict && r.files?.length) setMsg({ ok: false, text: i18nT("auto.pages.ContextPage.conflicts_resolve_in_settings") })
     else setMsg({ ok: false, text: r.error ?? "pull failed" })
   }
   const onPush = async () => {
@@ -224,7 +228,7 @@ function PersonalSyncWidget() {
     const r = await pushPersonalVault()
     setBusy(null)
     if (r.ok) setMsg({ ok: true, text: r.message ?? "pushed" })
-    else if (r.needsPull) setMsg({ ok: false, text: "needs pull first" })
+    else if (r.needsPull) setMsg({ ok: false, text: i18nT("auto.pages.ContextPage.needs_pull_first") })
     else setMsg({ ok: false, text: r.error ?? "push failed" })
   }
 
@@ -234,7 +238,7 @@ function PersonalSyncWidget() {
   return (
     <div className="px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1 text-[11px]">
       {noRemote ? (
-        <span className="text-gray-400">no remote</span>
+        <span className="text-gray-400">{i18nT("auto.pages.ContextPage.no_remote")}</span>
       ) : (
         <div className="flex items-center gap-1">
           <button
@@ -267,6 +271,7 @@ function PersonalSyncWidget() {
 // loop/<id> ref and stop; this widget lists those proposals and lets the
 // driver merge (fetch→merge→push with their key) or discard each.
 function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
+  const { t: i18nT } = useTranslation()
   const [proposals, setProposals] = useState<KnowledgeProposal[]>([])
   const [busy, setBusy] = useState<string | null>(null)
   const [msg, setMsg] = useState<{ ok: boolean; text: string; url?: string } | null>(null)
@@ -279,11 +284,11 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
   if (proposals.length === 0) return null
   return (
     <div className="px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1 text-[11px]">
-      <div className="text-gray-500 font-medium">proposals (review &amp; merge)</div>
+      <div className="text-gray-500 font-medium">{i18nT("auto.pages.ContextPage.proposals_review_amp_merge")}</div>
       {proposals.map((p) => (
         <div key={p.branch} className="flex items-center gap-1.5">
           <span className="truncate flex-1 min-w-0 text-gray-700" title={p.subjects.join("\n")}>
-            {p.remote && <span className="text-amber-600" title="proposal pushed from another machine">⇅ </span>}
+            {p.remote && <span className="text-amber-600" title={i18nT("auto.pages.ContextPage.proposal_pushed_from_another_machine")}>⇅ </span>}
             {p.branch.replace(/^loop\//, "").slice(0, 8)} · {p.subjects[0] ?? ""} {p.ahead > 1 ? `(+${p.ahead - 1})` : ""}
           </span>
           {/* merge — direct landing for users with write access; on no-write it
@@ -294,7 +299,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
               const r = await mergeKnowledgeProposal(p.branch)
               setBusy(null)
               if (r.ok) { onMerged(); void refresh() }
-              else if (r.needsReview) setMsg({ ok: false, text: "no write access — use “request review”" })
+              else if (r.needsReview) setMsg({ ok: false, text: i18nT("auto.pages.ContextPage.no_write_access_use_request_review") })
               else setMsg({ ok: false, text: r.error ?? "merge failed" })
             }}
             disabled={busy !== null}
@@ -307,13 +312,13 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
               setBusy(p.branch); setMsg(null)
               const r = await requestKnowledgeReview(p.branch)
               setBusy(null); void refresh()
-              if (r.ok && r.url) setMsg({ ok: true, text: "review opened", url: r.url })
-              else if (r.ok) setMsg({ ok: true, text: "branch pushed — open a PR/MR by hand" })
+              if (r.ok && r.url) setMsg({ ok: true, text: i18nT("auto.pages.ContextPage.review_opened"), url: r.url })
+              else if (r.ok) setMsg({ ok: true, text: i18nT("auto.pages.ContextPage.branch_pushed_open_a_pr_mr_by_hand") })
               else setMsg({ ok: false, text: r.needsAuth ? `no access — request access to the knowledge repo${r.error ? ` (${r.error})` : ""}` : (r.error ?? "request failed") })
             }}
             disabled={busy !== null}
             className="px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40"
-          >request review</button>
+          >{i18nT("auto.pages.ContextPage.request_review")}</button>
           <button
             onClick={async () => {
               setBusy(p.branch); setMsg(null)
@@ -340,6 +345,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
 // behind origin you are (every 5s — a hint, never an auto-refresh) and offers a
 // manual Refresh (ff-pull). On open it pulls once to start from the latest.
 function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
+  const { t: i18nT } = useTranslation()
   const [behind, setBehind] = useState(0)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
@@ -351,9 +357,9 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
     const r = await refreshNotes()
     setBusy(false)
     if (r.ok) { setBehind(0); onRefreshedRef.current() }
-    else if (r.diverged) setMsg("你有未保存的编辑，先保存再刷新")
-    else setMsg(r.error ?? "refresh failed")
-  }, [])
+    else if (r.diverged) setMsg(i18nT("context.unsavedBeforeRefresh"))
+    else setMsg(r.error ?? i18nT("common.refreshFailed"))
+  }, [i18nT])
 
   // On open: pull once to start from the latest.
   useEffect(() => { void doRefresh() }, [doRefresh])
@@ -370,26 +376,26 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
     <div className="px-3 py-2 border-t border-gray-200 flex flex-col gap-1.5 text-[11px]">
       {behind > 0 ? (
         <div className="flex items-center justify-between gap-2 bg-amber-50 border border-amber-200 rounded px-2 py-1 text-amber-800">
-          <span>远端已更新 {behind} 个改动</span>
+          <span>{i18nT("context.remoteUpdated", { count: behind })}</span>
           <button
             type="button"
             onClick={doRefresh}
             disabled={busy}
             className="px-2 py-0.5 rounded bg-amber-600 text-white hover:bg-amber-700 disabled:opacity-50"
           >
-            {busy ? "刷新中…" : "刷新"}
+            {busy ? i18nT("common.refreshing") : i18nT("common.refresh")}
           </button>
         </div>
       ) : (
         <div className="flex items-center justify-between gap-2 text-gray-400">
-          <span>已是最新</span>
+          <span>{i18nT("common.upToDate")}</span>
           <button
             type="button"
             onClick={doRefresh}
             disabled={busy}
             className="text-gray-500 hover:text-gray-900 underline disabled:opacity-50"
           >
-            {busy ? "刷新中…" : "刷新"}
+            {busy ? i18nT("common.refreshing") : i18nT("common.refresh")}
           </button>
         </div>
       )}
@@ -399,6 +405,7 @@ function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
 }
 
 function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; initialFile?: string; initialEditing?: boolean }) {
+  const { t: i18nT } = useTranslation()
   const [tree, setTree] = useState<VaultEntry[]>([])
   const [flat, setFlat] = useState<VaultEntry[]>([])
   // knowledge/notes per-user clone failure (e.g. SSH key lacks repo read access)
@@ -558,29 +565,29 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
         // the UI honest about what's possible.
         const empty = ctx.children !== null && ctx.children.length === 0
         return [
-          { label: "New file", icon: <FilePlus size={12} />, action: "new-file" },
-          { label: "New folder", icon: <FolderPlus size={12} />, action: "new-folder" },
+          { label: i18nT("auto.pages.ContextPage.new_file"), icon: <FilePlus size={12} />, action: "new-file" },
+          { label: i18nT("auto.pages.ContextPage.new_folder"), icon: <FolderPlus size={12} />, action: "new-folder" },
           ...(empty
-            ? [{ label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true }]
+            ? [{ label: i18nT("auto.pages.ContextPage.delete"), icon: <Trash2 size={12} />, action: "delete", danger: true }]
             : []),
         ]
       }
       return [
-        { label: "New file", icon: <FilePlus size={12} />, action: "new-file" },
-        { label: "New folder", icon: <FolderPlus size={12} />, action: "new-folder" },
-        { label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true },
+        { label: i18nT("auto.pages.ContextPage.new_file"), icon: <FilePlus size={12} />, action: "new-file" },
+        { label: i18nT("auto.pages.ContextPage.new_folder"), icon: <FolderPlus size={12} />, action: "new-folder" },
+        { label: i18nT("auto.pages.ContextPage.delete"), icon: <Trash2 size={12} />, action: "delete", danger: true },
       ]
     }
     if (isSecretFile(vault, node.path)) {
       // Encrypted file: Delete only. No View (would expose redacted placeholder);
       // edit is reached via the row click → DocView's blind-overwrite path.
       return [
-        { label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true },
+        { label: i18nT("auto.pages.ContextPage.delete"), icon: <Trash2 size={12} />, action: "delete", danger: true },
       ]
     }
     return [
-      { label: "View", icon: <Eye size={12} />, action: "view" },
-      { label: "Delete", icon: <Trash2 size={12} />, action: "delete", danger: true },
+      { label: i18nT("auto.pages.ContextPage.view"), icon: <Eye size={12} />, action: "view" },
+      { label: i18nT("auto.pages.ContextPage.delete"), icon: <Trash2 size={12} />, action: "delete", danger: true },
     ]
   }, [vault])
 
@@ -618,7 +625,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
           <button
             onClick={() => setSidebarOpen(false)}
             className="text-gray-500 hover:text-gray-900 px-1 rounded hover:bg-gray-100 mr-1"
-            title="close sidebar"
+            title={i18nT("auto.pages.ContextPage.close_sidebar")}
           >
             <PanelLeftClose size={14} />
           </button>
@@ -628,14 +635,14 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
           type="text"
           value={query}
           onChange={(e) => setQuery(e.target.value)}
-          placeholder="search files…"
+          placeholder={i18nT("auto.pages.ContextPage.search_files")}
           className="flex-1 min-w-0 bg-transparent outline-none text-[12px] text-gray-700 placeholder:text-gray-400"
         />
         {vault !== "knowledge" && (
           <button
             onClick={() => setShowNewFile({ initialPath: "" })}
             className="text-gray-500 hover:text-gray-900 px-1.5 rounded hover:bg-gray-100 text-xs"
-            title="new file"
+            title={i18nT("auto.pages.ContextPage.new_file_2")}
           >
             +
           </button>
@@ -651,7 +658,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
       <div className="flex-1 min-h-0 overflow-auto py-2">
         {searching ? (
           matches.length === 0 ? (
-            <div className="px-3 py-4 text-[12px] text-gray-400 italic">no matches</div>
+            <div className="px-3 py-4 text-[12px] text-gray-400 italic">{i18nT("auto.pages.ContextPage.no_matches")}</div>
           ) : (
             matches.map((e) => (
               <button
@@ -691,18 +698,18 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
             />
             {tree.length === 0 && cloneError && (
               <div className="mx-3 my-3 rounded-md border border-amber-300 bg-amber-50 px-3 py-2.5 text-[12px] text-amber-900">
-                <div className="font-semibold mb-1">知识库克隆失败 / clone failed</div>
+                <div className="font-semibold mb-1">{i18nT("context.cloneFailedTitle")}</div>
                 <div className="text-amber-800 break-all mb-2 font-mono text-[11px]">{cloneError}</div>
                 <div className="text-amber-800 leading-relaxed">
-                  这个仓库用<b>你自己的 loopat SSH key</b> clone。通常是该 key 没注册到 Aone 账号、或账号对该仓库没有读权限。
-                  <br />修法：① 把 loopat 公钥注册为 <b>Aone Code 账号级 SSH key</b>（首次登录的 Personal repo 引导，或手动加到账号 SSH Keys）；
-                  ② 确认你的账号对该仓库有读权限（组成员 / reporter+）。配好后重进 loop 会自动重新 clone。
+                  <Trans i18nKey="context.cloneFailedHint" components={{ b: <b /> }} />
+                  <br />
+                  <Trans i18nKey="context.cloneFailedFix" components={{ b: <b /> }} />
                 </div>
               </div>
             )}
             {tree.length === 0 && !cloneError && (
               <div className="px-3 py-4 text-[12px] text-gray-400 italic">
-                empty · click + 创建第一个文件
+                {i18nT("context.emptyCreateFirst")}
               </div>
             )}
           </>
@@ -736,7 +743,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
                 type="button"
                 onClick={() => setSidebarOpen(true)}
                 className="w-7 h-7 flex items-center justify-center text-gray-500 hover:text-gray-900 hover:bg-gray-100 rounded"
-                title="open file tree"
+                title={i18nT("auto.pages.ContextPage.open_file_tree")}
               >
                 <PanelLeftOpen size={16} />
               </button>
@@ -757,7 +764,7 @@ function VaultPane({ vault, initialFile, initialEditing }: { vault: VaultId; ini
           />
         ) : (
           <div className="flex-1 flex items-center justify-center text-[13px] text-gray-400 italic">
-            选一个文件，或点 + 新建
+            {i18nT("context.pickOrCreate")}
           </div>
         )}
       </main>
@@ -826,7 +833,8 @@ function CreateItemDialog({ type, parentPath, value, onChange, onSubmit, onCance
   onSubmit: () => void;
   onCancel: () => void;
 }) {
-  const label = type === "file" ? "New file" : "New folder"
+  const { t: i18nT } = useTranslation()
+  const label = type === "file" ? i18nT("auto.pages.ContextPage.new_file") : i18nT("auto.pages.ContextPage.new_folder")
   const placeholder = type === "file" ? "filename.md" : "folder-name"
   return (
     <div className="fixed inset-0 z-50 bg-black/30 flex items-center justify-center" onClick={onCancel}>
@@ -918,6 +926,7 @@ function DocView({
   onSaved: () => void
   initialEditing?: boolean
 }) {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const navigate = useNavigate()
   const [original, setOriginal] = useState("")
@@ -1084,7 +1093,7 @@ function DocView({
                 <button
                   onClick={startDistill}
                   className="px-2.5 h-7 rounded text-xs bg-amber-100 text-amber-900 hover:bg-amber-200 flex items-center gap-1"
-                  title="open a loop to distill this notes file into knowledge"
+                  title={i18nT("auto.pages.ContextPage.open_a_loop_to_distill_this_notes_file_int")}
                 >
                   <span>↑</span>
                   <span>distill</span>
@@ -1098,17 +1107,17 @@ function DocView({
                       ? "px-2.5 h-7 rounded text-xs border border-gray-200 hover:bg-gray-100 text-gray-900 flex items-center gap-1"
                       : "px-2.5 h-7 rounded text-xs bg-gray-900 text-white hover:bg-gray-700 flex items-center gap-1"
                   }
-                  title="open a new loop with AI assist for this file"
+                  title={i18nT("auto.pages.ContextPage.open_a_new_loop_with_ai_assist_for_this_fi")}
                 >
                   <span>↻</span>
-                  <span>edit by loop</span>
+                  <span>{i18nT("auto.pages.ContextPage.edit_by_loop")}</span>
                 </button>
               )}
               {allowDirectEdit && (
                 <button
                   onClick={startEdit}
                   className="px-2.5 h-7 rounded text-xs border border-gray-200 hover:bg-gray-100 text-gray-900"
-                  title="direct edit (fastpath)"
+                  title={i18nT("auto.pages.ContextPage.direct_edit_fastpath")}
                 >
                   edit
                 </button>
@@ -1117,7 +1126,7 @@ function DocView({
                 <button
                   onClick={() => setShowBacklinks((v) => !v)}
                   className={`px-2.5 h-7 rounded text-xs border ${showBacklinks ? "bg-gray-900 text-white" : "border-gray-200 hover:bg-gray-100 text-gray-900"}`}
-                  title="toggle backlinks"
+                  title={i18nT("auto.pages.ContextPage.toggle_backlinks")}
                 >
                   ⇄ {backlinks.length}
                 </button>
@@ -1134,7 +1143,7 @@ function DocView({
           <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col" : "flex-1 min-h-0 min-w-0 flex flex-col"}>
             <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
               <span className="text-amber-700">🔒</span>
-              <span>new value · saved encrypted</span>
+              <span>{i18nT("auto.pages.ContextPage.new_value_saved_encrypted")}</span>
               <div className="flex-1" />
               <button
                 onClick={() => setFullscreen(!fullscreen)}
@@ -1145,7 +1154,7 @@ function DocView({
               </button>
             </div>
             <div className="flex-1 min-h-0 relative">
-              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}>
+              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">{i18nT("auto.pages.ContextPage.loading_editor")}</div>}>
                 <CodeEditor path={path} value={draft} onChange={setDraft} />
               </Suspense>
             </div>
@@ -1155,12 +1164,12 @@ function DocView({
           <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col md:flex-row" : "flex-1 min-h-0 min-w-0 flex flex-col md:flex-row"}>
             <div className="flex-1 min-w-0 min-h-0 border-r border-gray-200 flex flex-col">
               <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
-                <span>source · markdown</span>
+                <span>{i18nT("auto.pages.ContextPage.source_markdown")}</span>
                 <button
                   type="button"
                   onClick={() => setMilkdown(true)}
                   className="px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
-                  title="Switch to WYSIWYG editor"
+                  title={i18nT("auto.pages.ContextPage.switch_to_wysiwyg_editor")}
                 >
                   wysiwyg
                 </button>
@@ -1174,7 +1183,7 @@ function DocView({
                 </button>
               </div>
               <div className="flex-1 min-h-0 relative">
-                <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}><CodeEditor path={path} value={draft} onChange={setDraft} /></Suspense>
+                <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">{i18nT("auto.pages.ContextPage.loading_editor")}</div>}><CodeEditor path={path} value={draft} onChange={setDraft} /></Suspense>
               </div>
             </div>
             <div className="flex-1 min-w-0 min-h-0 flex flex-col">
@@ -1183,7 +1192,7 @@ function DocView({
               </div>
               <div className="flex-1 min-h-0 overflow-auto px-6 py-4">
                 <div className="max-w-[760px]">
-                  <Suspense fallback={<div className="text-gray-400 text-sm">Loading preview...</div>}><Markdown text={draft} onWikilink={onWikilink} /></Suspense>
+                  <Suspense fallback={<div className="text-gray-400 text-sm">{i18nT("auto.pages.ContextPage.loading_preview")}</div>}><Markdown text={draft} onWikilink={onWikilink} /></Suspense>
                 </div>
               </div>
             </div>
@@ -1192,12 +1201,12 @@ function DocView({
           // edit mode for markdown: WYSIWYG (Milkdown), no preview needed
           <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col" : "flex-1 min-h-0 min-w-0 flex flex-col"}>
             <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
-              <span>wysiwyg · milkdown</span>
+              <span>{i18nT("auto.pages.ContextPage.wysiwyg_milkdown")}</span>
               <button
                 type="button"
                 onClick={() => setMilkdown(false)}
                 className="px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
-                title="Switch to source editor"
+                title={i18nT("auto.pages.ContextPage.switch_to_source_editor")}
               >
                 source
               </button>
@@ -1211,7 +1220,7 @@ function DocView({
               </button>
             </div>
             <div className="flex-1 min-h-0 relative">
-              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}>
+              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">{i18nT("auto.pages.ContextPage.loading_editor")}</div>}>
                 <MilkdownEditor value={draft} onChange={setDraft} />
               </Suspense>
             </div>
@@ -1220,7 +1229,7 @@ function DocView({
           // edit mode for non-markdown: full-width editor
           <div className={fullscreen ? "fixed inset-0 z-50 bg-white flex flex-col" : "flex-1 min-h-0 min-w-0 flex flex-col"}>
             <div className="px-3 h-7 shrink-0 border-b border-gray-200 flex items-center gap-2 text-[11px] text-gray-500">
-              <span>source · {path.includes(".") ? path.split(".").pop() : "text"}</span>
+              <span>{i18nT("auto.pages.ContextPage.source")}{path.includes(".") ? path.split(".").pop() : "text"}</span>
               {path.endsWith(".json") && (
                 <button
                   type="button"
@@ -1233,7 +1242,7 @@ function DocView({
                     }
                   }}
                   className="px-2 h-5 rounded text-[10px] bg-gray-100 hover:bg-gray-200 text-gray-600"
-                  title="Format JSON"
+                  title={i18nT("auto.pages.ContextPage.format_json")}
                 >
                   format
                 </button>
@@ -1248,7 +1257,7 @@ function DocView({
               </button>
             </div>
             <div className="flex-1 min-h-0 relative">
-              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">Loading editor...</div>}><CodeEditor path={path} value={draft} onChange={setDraft} /></Suspense>
+              <Suspense fallback={<div className="flex-1 flex items-center justify-center text-gray-400 text-sm">{i18nT("auto.pages.ContextPage.loading_editor")}</div>}><CodeEditor path={path} value={draft} onChange={setDraft} /></Suspense>
             </div>
           </div>
         )
@@ -1263,9 +1272,9 @@ function DocView({
                     encrypted · value hidden by design
                   </div>
                   <div className="mt-3 text-[12px] text-gray-500">
-                    Click <b>edit</b> to overwrite. The current value is never
-                    returned by the server, so editing means typing a new
-                    replacement — there is no decrypt-and-view.
+                    {i18nT("auto.pages.ContextPage.click")}
+                    <b>edit</b>
+                    {i18nT("auto.pages.ContextPage.to_overwrite_the_current_value_is_never_r")}
                   </div>
                 </div>
               ) : isMd ? (
@@ -1280,11 +1289,11 @@ function DocView({
           {isMd && !isMobile && (
             <aside className="w-64 shrink-0 border-l border-gray-200 bg-gray-50 overflow-auto">
               <div className="px-3 h-9 flex items-center border-b border-gray-200">
-                <span className="text-[11px] text-gray-500">Backlinks</span>
+                <span className="text-[11px] text-gray-500">{i18nT("auto.pages.ContextPage.backlinks")}</span>
                 <span className="ml-auto text-[11px] text-gray-500">{backlinks.length}</span>
               </div>
               {backlinks.length === 0 ? (
-                <div className="px-3 py-4 text-xs text-gray-500">No documents link here yet.</div>
+                <div className="px-3 py-4 text-xs text-gray-500">{i18nT("auto.pages.ContextPage.no_documents_link_here_yet")}</div>
               ) : (
                 <ul className="py-2">
                   {backlinks.map((b) => (
@@ -1308,18 +1317,18 @@ function DocView({
               <div className="absolute inset-0 bg-black/30" />
               <div className="absolute right-0 top-0 bottom-0 w-64 max-w-[80vw] bg-gray-50 border-l border-gray-200 shadow-xl overflow-auto" onClick={(e) => e.stopPropagation()}>
                 <div className="px-3 h-9 flex items-center border-b border-gray-200">
-                  <span className="text-[11px] text-gray-500">Backlinks</span>
+                  <span className="text-[11px] text-gray-500">{i18nT("auto.pages.ContextPage.backlinks")}</span>
                   <span className="ml-auto text-[11px] text-gray-500">{backlinks.length}</span>
                   <button
                     onClick={() => setShowBacklinks(false)}
                     className="ml-2 text-gray-400 hover:text-gray-700 px-1"
-                    title="close backlinks"
+                    title={i18nT("auto.pages.ContextPage.close_backlinks")}
                   >
                     ✕
                   </button>
                 </div>
                 {backlinks.length === 0 ? (
-                  <div className="px-3 py-4 text-xs text-gray-500">No documents link here yet.</div>
+                  <div className="px-3 py-4 text-xs text-gray-500">{i18nT("auto.pages.ContextPage.no_documents_link_here_yet")}</div>
                 ) : (
                   <ul className="py-2">
                     {backlinks.map((b) => (
@@ -1359,6 +1368,7 @@ function NewFileDialog({
   onClose: () => void
   onCreate: (path: string) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const [path, setPath] = useState(initialPath)
   const inputRef = useRef<HTMLInputElement>(null)
   // When opened with a pre-filled directory path (e.g. "foo/bar/"), put the
@@ -1376,7 +1386,7 @@ function NewFileDialog({
         className="w-full max-w-[420px] mx-4 bg-white rounded-md shadow-xl border border-gray-200 p-4 md:p-5"
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="text-base font-semibold text-gray-900 mb-3">new file in {vault}/</div>
+        <div className="text-base font-semibold text-gray-900 mb-3">{i18nT("auto.pages.ContextPage.new_file_in")}{vault}/</div>
         <input
           ref={inputRef}
           type="text"
@@ -1415,6 +1425,7 @@ function NewFileDialog({
 // ============================================================================
 
 function ReposPane() {
+  const { t: i18nT } = useTranslation()
   const [roster, setRoster] = useState<ContextRepoRoster | null>(null)
   const [repos, setRepos] = useState<ContextRepoSpec[]>([])
   const [knowledgeUrl, setKnowledgeUrl] = useState("")
@@ -1474,9 +1485,9 @@ function ReposPane() {
             disabled={!dirty || saving}
             className="px-3 h-8 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
           >
-            {saving ? "Saving…" : "Save + promote"}
+            {saving ? "Saving…" : i18nT("auto.pages.ContextPage.save_promote")}
           </button>
-          {dirty && <span className="text-[11px] text-amber-600">unsaved changes</span>}
+          {dirty && <span className="text-[11px] text-amber-600">{i18nT("auto.pages.ContextPage.unsaved_changes")}</span>}
         </div>
         {msg && (
           <div
@@ -1495,9 +1506,9 @@ function ReposPane() {
         <div className="max-w-2xl flex flex-col gap-5">
           {/* Knowledge URL input */}
           <div>
-            <h2 className="text-sm font-semibold text-gray-900">Knowledge</h2>
+            <h2 className="text-sm font-semibold text-gray-900">{i18nT("auto.pages.ContextPage.knowledge")}</h2>
             <p className="text-[12px] text-gray-500 leading-relaxed mt-1">
-              Knowledge repo URL. Saving will automatically re-clone if the URL points to a different repo.
+              {i18nT("auto.pages.ContextPage.knowledge_repo_url")}
             </p>
             <input
               value={knowledgeUrl}
@@ -1509,12 +1520,11 @@ function ReposPane() {
 
           {/* Repos roster */}
           <div>
-            <h2 className="text-sm font-semibold text-gray-900">Repo roster</h2>
+            <h2 className="text-sm font-semibold text-gray-900">{i18nT("auto.pages.ContextPage.repo_roster")}</h2>
             <p className="text-[12px] text-gray-500 leading-relaxed mt-1">
-              Declared in the knowledge repo's{" "}
-              <code className="bg-gray-100 px-1 rounded text-[11px]">.loopat/config.json</code>. Repos are
-              cloned on demand when a loop selects one. Saving commits + pushes back to the knowledge repo
-              (needs your key to have write access).
+              {i18nT("auto.pages.ContextPage.declared_in_the_knowledge_repo_s")}{" "}
+              <code className="bg-gray-100 px-1 rounded text-[11px]">.loopat/config.json</code>
+              {i18nT("auto.pages.ContextPage.repos_are_cloned_on_demand_when_a_loop_s")}
             </p>
           </div>
 
@@ -1526,10 +1536,10 @@ function ReposPane() {
                 onClick={addRow}
                 className="text-[12px] text-gray-600 hover:text-gray-900 border border-gray-200 rounded px-2 py-1"
               >
-                + add repo
+                {i18nT("auto.pages.ContextPage.add_repo")}
               </button>
             </div>
-            {repos.length === 0 && <div className="text-[12px] text-gray-400">No repos yet.</div>}
+            {repos.length === 0 && <div className="text-[12px] text-gray-400">{i18nT("auto.pages.ContextPage.no_repos_yet")}</div>}
             {repos.map((r, i) => (
               <div key={i} className="flex items-center gap-2">
                 <input

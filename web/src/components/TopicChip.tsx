@@ -8,6 +8,7 @@
  */
 
 import { type MouseEvent } from "react"
+import { useTranslation } from "react-i18next"
 
 export function TopicChip({
   name,
@@ -20,6 +21,7 @@ export function TopicChip({
   onEdit?: () => void
   size?: "sm" | "md"
 }) {
+  const { t: i18nT } = useTranslation()
   const cls =
     size === "md"
       ? "px-2 py-0.5 text-[12px]"
@@ -42,7 +44,7 @@ export function TopicChip({
           type="button"
           onClick={(e) => { e.stopPropagation(); onEdit() }}
           className="absolute -top-1 -right-1 z-10 w-4 h-4 rounded-full bg-white border border-gray-300 hover:border-red-400 hover:text-red-500 text-[9px] text-gray-400 opacity-0 group-hover/chip:opacity-100 transition-opacity flex items-center justify-center shadow-sm"
-          title="Remove tag"
+          title={i18nT("auto.components.TopicChip.remove_tag")}
         >
           ×
         </button>

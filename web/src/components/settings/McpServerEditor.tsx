@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react"
 import { Plus, Trash2, Server, Zap } from "lucide-react"
+import { useTranslation } from "react-i18next"
 
 // ── parsers for quick-add ──
 
@@ -181,6 +182,7 @@ export function McpServerEditor({
   onChange: (servers: Record<string, any>) => void
   readonly?: boolean
 }) {
+  const { t: i18nT } = useTranslation()
   const buildRows = () => [...servers.entries()].map(([k, v]) => rowFromJson(k, v))
   const [rows, setRows] = useState<McpServerRow[]>(buildRows)
   const [adding, setAdding] = useState(false)
@@ -225,19 +227,15 @@ export function McpServerEditor({
       <div className="py-3">
         <div className="flex flex-col items-center gap-1.5 text-center py-3">
           <Server size={18} className="text-gray-300" />
-          <div className="text-[12px] text-gray-400">No MCP servers</div>
-          <div className="text-[11px] text-gray-400/70">
-            Add servers to extend Claude with external tools.
-          </div>
+          <div className="text-[12px] text-gray-400">{i18nT("auto.components.settings.McpServerEditor.no_mcp_servers")}</div>
+          <div className="text-[11px] text-gray-400/70">{i18nT("auto.components.settings.McpServerEditor.add_servers_to_extend_claude_with_external")}</div>
         </div>
         {!readonly && (
           <button
             onClick={() => setAdding(true)}
             className="flex items-center gap-1.5 px-3 py-2 text-[12px] text-gray-400 hover:text-gray-700 hover:bg-gray-50 rounded-lg w-full transition-colors"
           >
-            <Plus size={13} />
-            Add MCP server
-          </button>
+            <Plus size={13} />{i18nT("auto.components.settings.McpServerEditor.add_mcp_server")}</button>
         )}
       </div>
     )
@@ -271,7 +269,7 @@ export function McpServerEditor({
               value={newRow.name}
               onChange={(e) => setNewRow((r) => ({ ...r, name: e.target.value }))}
               onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) commitAdd(); if (e.key === "Escape") { setAdding(false); setNewRow(emptyRow()) } }}
-              placeholder="server name"
+              placeholder={i18nT("auto.components.settings.McpServerEditor.server_name")}
               className="flex-1 min-w-0 border border-gray-300 rounded px-2.5 py-1.5 text-[12px] font-medium outline-none focus:border-gray-900 bg-white"
             />
             <select
@@ -296,19 +294,19 @@ export function McpServerEditor({
               <input
                 value={newRow.command}
                 onChange={(e) => setNewRow((r) => ({ ...r, command: e.target.value }))}
-                placeholder="command (e.g. npx, uvx)"
+                placeholder={i18nT("auto.components.settings.McpServerEditor.command_e_g_npx_uvx")}
                 className="ip text-[12px] w-full font-mono"
               />
               <input
                 value={newRow.args}
                 onChange={(e) => setNewRow((r) => ({ ...r, args: e.target.value }))}
-                placeholder="args (space-separated)"
+                placeholder={i18nT("auto.components.settings.McpServerEditor.args_space_separated")}
                 className="ip text-[12px] w-full font-mono"
               />
               <textarea
                 value={newRow.env}
                 onChange={(e) => setNewRow((r) => ({ ...r, env: e.target.value }))}
-                placeholder="env vars (KEY=val, one per line)"
+                placeholder={i18nT("auto.components.settings.McpServerEditor.env_vars_key_val_one_per_line")}
                 className="ip text-[12px] w-full font-mono resize-none h-14"
               />
             </div>
@@ -317,13 +315,13 @@ export function McpServerEditor({
             <textarea
               value={newRow.headers}
               onChange={(e) => setNewRow((r) => ({ ...r, headers: e.target.value }))}
-              placeholder="headers (Key: Value, one per line)"
+              placeholder={i18nT("auto.components.settings.McpServerEditor.headers_key_value_one_per_line")}
               className="ip text-[12px] w-full font-mono resize-none h-14"
             />
           )}
           <div className="flex items-center gap-2">
-            <button onClick={commitAdd} className="px-3 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-            <button onClick={() => { setAdding(false); setNewRow(emptyRow()) }} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+            <button onClick={commitAdd} className="px-3 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.McpServerEditor.add")}</button>
+            <button onClick={() => { setAdding(false); setNewRow(emptyRow()) }} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.McpServerEditor.cancel")}</button>
           </div>
         </div>
       )}
@@ -335,9 +333,7 @@ export function McpServerEditor({
             onClick={() => setAdding(true)}
             className="flex items-center gap-1.5 px-3 py-2 text-[12px] text-gray-400 hover:text-gray-700 hover:bg-gray-50 rounded-lg w-full transition-colors"
           >
-            <Plus size={13} />
-            Add MCP server
-          </button>
+            <Plus size={13} />{i18nT("auto.components.settings.McpServerEditor.add_mcp_server")}</button>
         </>
       )}
     </div>
@@ -359,6 +355,7 @@ function ServerRow({
   onCommit: (patch: Partial<McpServerRow>) => void
   onRemove: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   if (!isEditing) {
     return (
       <div
@@ -394,7 +391,7 @@ function ServerRow({
         <input
           value={row.name}
           onChange={(e) => onCommit({ name: e.target.value })}
-          placeholder="server name"
+          placeholder={i18nT("auto.components.settings.McpServerEditor.server_name")}
           className="flex-1 min-w-0 border border-gray-300 rounded px-2.5 py-1.5 text-[12px] font-medium outline-none focus:border-gray-900 bg-white"
         />
         <select
@@ -422,19 +419,19 @@ function ServerRow({
           <input
             value={row.command}
             onChange={(e) => onCommit({ command: e.target.value })}
-            placeholder="command (e.g. npx, uvx)"
+            placeholder={i18nT("auto.components.settings.McpServerEditor.command_e_g_npx_uvx")}
             className="ip text-[12px] w-full font-mono"
           />
           <input
             value={row.args}
             onChange={(e) => onCommit({ args: e.target.value })}
-            placeholder="args (space-separated)"
+            placeholder={i18nT("auto.components.settings.McpServerEditor.args_space_separated")}
             className="ip text-[12px] w-full font-mono"
           />
           <textarea
             value={row.env}
             onChange={(e) => onCommit({ env: e.target.value })}
-            placeholder="env vars (KEY=val, one per line)"
+            placeholder={i18nT("auto.components.settings.McpServerEditor.env_vars_key_val_one_per_line")}
             className="ip text-[12px] w-full font-mono resize-none h-14"
           />
         </div>
@@ -443,12 +440,12 @@ function ServerRow({
         <textarea
           value={row.headers}
           onChange={(e) => onCommit({ headers: e.target.value })}
-          placeholder="headers (Key: Value, one per line)"
+          placeholder={i18nT("auto.components.settings.McpServerEditor.headers_key_value_one_per_line")}
           className="ip text-[12px] w-full font-mono resize-none h-14"
         />
       )}
       <div className="flex items-center gap-2">
-        <button onClick={onEdit} className="px-2.5 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Done</button>
+        <button onClick={onEdit} className="px-2.5 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.McpServerEditor.done")}</button>
       </div>
     </div>
   )
@@ -457,6 +454,7 @@ function ServerRow({
 // ── quick-add: paste JSON or CLI command ──
 
 function QuickAdd({ onParse }: { onParse: (row: McpServerRow) => void }) {
+  const { t: i18nT } = useTranslation()
   const [open, setOpen] = useState(false)
   const [input, setInput] = useState("")
   const [err, setErr] = useState<string | null>(null)
@@ -467,7 +465,7 @@ function QuickAdd({ onParse }: { onParse: (row: McpServerRow) => void }) {
     setErr(null)
     const result = parseQuickAdd(trimmed)
     if (!result) {
-      setErr("Couldn't parse. Paste a JSON object with mcpServers, or a `claude mcp add ...` command.")
+      setErr(i18nT("auto.components.settings.McpServerEditor.couldn_t_parse_paste_a_json_object_with_m"))
       return
     }
     onParse(result)
@@ -482,9 +480,7 @@ function QuickAdd({ onParse }: { onParse: (row: McpServerRow) => void }) {
         onClick={() => setOpen(true)}
         className="flex items-center gap-1.5 px-3 py-2 text-[12px] text-gray-400 hover:text-gray-700 hover:bg-gray-50 rounded-lg w-full transition-colors"
       >
-        <Zap size={13} />
-        Paste JSON / CLI
-      </button>
+        <Zap size={13} />{i18nT("auto.components.settings.McpServerEditor.paste_json_cli")}</button>
     )
   }
 
@@ -492,7 +488,7 @@ function QuickAdd({ onParse }: { onParse: (row: McpServerRow) => void }) {
     <div className="rounded-lg border border-gray-200 bg-gray-50/50 p-3 space-y-2">
       <div className="flex items-center gap-2">
         <Zap size={13} className="text-amber-500 shrink-0" />
-        <span className="text-[12px] font-medium text-gray-700">Paste JSON or CLI command</span>
+        <span className="text-[12px] font-medium text-gray-700">{i18nT("auto.components.settings.McpServerEditor.paste_json_or_cli_command")}</span>
         <div className="flex-1" />
         <button onClick={() => { setOpen(false); setInput(""); setErr(null) }} className="text-[11px] text-gray-400 hover:text-gray-600">cancel</button>
       </div>
@@ -503,7 +499,7 @@ function QuickAdd({ onParse }: { onParse: (row: McpServerRow) => void }) {
         onKeyDown={(e) => {
           if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) handleParse()
         }}
-        placeholder={`Paste JSON:\n{ "mcpServers": { "name": { "type": "http", "url": "...", "headers": { "Key": "Value" } } } }\n\nOr CLI:\nclaude mcp add name url -t http -H "Key: Value"`}
+        placeholder={i18nT("auto.components.settings.McpServerEditor.paste_json_mcpservers_name_t")}
         className="ip text-[12px] w-full font-mono resize-y min-h-[80px]"
         rows={4}
       />
@@ -511,8 +507,8 @@ function QuickAdd({ onParse }: { onParse: (row: McpServerRow) => void }) {
         <div className="text-[11px] text-red-600">{err}</div>
       )}
       <div className="flex items-center gap-2">
-        <button onClick={handleParse} className="px-3 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Parse &amp; Fill</button>
-        <span className="text-[10px] text-gray-400">or Ctrl+Enter</span>
+        <button onClick={handleParse} className="px-3 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.McpServerEditor.parse_amp_fill")}</button>
+        <span className="text-[10px] text-gray-400">{i18nT("auto.components.settings.McpServerEditor.or_ctrl_enter")}</span>
       </div>
     </div>
   )

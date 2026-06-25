@@ -1,4 +1,5 @@
 import React from "react"
+import i18n from "./i18n"
 
 interface State {
   error: Error | null
@@ -30,7 +31,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
     const e = this.state.error
     return (
       <div className="m-4 flex flex-col gap-3 rounded-md border border-red-300 bg-red-50 p-4 text-sm text-red-900">
-        <div className="font-medium">UI crashed — caught by error boundary</div>
+        <div className="font-medium">{i18n.t("errorBoundary.uiCrashed")}</div>
         <pre className="overflow-auto whitespace-pre-wrap break-words rounded bg-white/70 p-2 text-xs leading-relaxed">
           {e.name}: {e.message}
           {e.stack ? `\n\n${e.stack}` : ""}
@@ -41,14 +42,14 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
             className="rounded bg-red-600 px-3 py-1 text-xs font-medium text-white hover:bg-red-700"
             onClick={this.reset}
           >
-            Try again
+            {i18n.t("errorBoundary.tryAgain")}
           </button>
           <button
             type="button"
             className="rounded border border-red-300 bg-white px-3 py-1 text-xs font-medium text-red-700 hover:bg-red-100"
             onClick={() => window.location.reload()}
           >
-            Reload page
+            {i18n.t("errorBoundary.reloadPage")}
           </button>
         </div>
       </div>

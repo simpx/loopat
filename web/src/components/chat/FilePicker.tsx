@@ -4,6 +4,7 @@ import { FileText, FolderOpen, ChevronRight, ChevronDown, Search, CornerDownLeft
 import { listFiles, listFilesTree, type FileEntry } from "@/api"
 import { cn } from "@/lib/utils"
 import { fuzzyMatch } from "@/lib/fuzzy"
+import { useTranslation } from "react-i18next"
 
 interface FilePickerProps {
   loopId: string
@@ -14,6 +15,7 @@ interface FilePickerProps {
 type VisibleEntry = { entry: FileEntry; depth: number }
 
 export function FilePicker({ loopId, onPick, onClose }: FilePickerProps) {
+  const { t: i18nT } = useTranslation()
   const [roots, setRoots] = useState<FileEntry[]>([])
   const [allFiles, setAllFiles] = useState<FileEntry[]>([])
   const [loading, setLoading] = useState(true)
@@ -131,7 +133,7 @@ export function FilePicker({ loopId, onPick, onClose }: FilePickerProps) {
               type="text"
               value={search}
               onChange={(e) => setSearch(e.target.value)}
-              placeholder="Search files..."
+              placeholder={i18nT("auto.components.chat.FilePicker.search_files")}
               className="flex-1 text-sm outline-none text-gray-900 placeholder:text-gray-400"
             />
           </div>
@@ -141,7 +143,7 @@ export function FilePicker({ loopId, onPick, onClose }: FilePickerProps) {
               <div className="px-4 py-8 text-center text-sm text-gray-400">Loading...</div>
             ) : showSearch ? (
               filtered.length === 0 ? (
-                <div className="px-4 py-8 text-center text-sm text-gray-400">No files match your search</div>
+                <div className="px-4 py-8 text-center text-sm text-gray-400">{i18nT("auto.components.chat.FilePicker.no_files_match_your_search")}</div>
               ) : (
                 filtered.map((entry, i) => (
                   <button
@@ -159,7 +161,7 @@ export function FilePicker({ loopId, onPick, onClose }: FilePickerProps) {
                 ))
               )
             ) : roots.length === 0 ? (
-              <div className="px-4 py-8 text-center text-sm text-gray-400">No files found</div>
+              <div className="px-4 py-8 text-center text-sm text-gray-400">{i18nT("auto.components.chat.FilePicker.no_files_found")}</div>
             ) : (
               visibleTree.map(({ entry, depth }, i) => {
                 const isDir = entry.type === "dir"

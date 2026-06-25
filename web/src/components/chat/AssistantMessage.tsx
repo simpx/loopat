@@ -14,10 +14,11 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { useLoopRuntimeExtra, type TurnStats } from "@/useLoopRuntime";
-import { classifyErrorHint } from "@/lib/errorHint";
+import { classifyErrorHint, type ErrorHintCode } from "@/lib/errorHint";
 import { cn } from "@/lib/utils";
 import ErrorBoundary from "./ErrorBoundary";
 import MessageCopyButton from "./MessageCopyButton";
+import { useTranslation } from "react-i18next"
 
 function extractTime(messageId: string | undefined): string {
   if (!messageId) return "";
@@ -42,6 +43,7 @@ function formatTurnStats(s: TurnStats): string {
 /* ─── JSON detection helper ─── */
 
 function JsonBlock({ content }: { content: string }) {
+  const { t: i18nT } = useTranslation()
   const trimmed = content.trim();
   if (
     !(trimmed.startsWith("{") || trimmed.startsWith("[")) ||
@@ -68,7 +70,7 @@ function JsonBlock({ content }: { content: string }) {
               d="M7 21h10a2 2 0 002-2V9.414a1 1 0 00-.293-.707l-5.414-5.414A1 1 0 0012.586 3H7a2 2 0 00-2 2v14a2 2 0 002 2z"
             />
           </svg>
-          <span className="font-medium">JSON</span>
+          <span className="font-medium">{i18nT("auto.components.chat.AssistantMessage.json")}</span>
         </div>
         <div className="overflow-hidden rounded-lg border border-gray-600/30 bg-gray-900">
           <pre className="overflow-x-auto p-4">
@@ -137,6 +139,7 @@ function ThinkingBlock({
   charCount: number;
   children: React.ReactNode;
 }) {
+  const { t: i18nT } = useTranslation()
   const [elapsed, setElapsed] = useState(0);
   const startTimeRef = useRef<number | null>(null);
   const finalDurationRef = useRef<number | null>(null);
@@ -187,12 +190,12 @@ function ThinkingBlock({
   const label = running
     ? charCount > 0
       ? `Thinking · ${charCount.toLocaleString()} chars`
-      : "Thinking"
+      : i18nT("auto.components.chat.AssistantMessage.thinking")
     : duration !== null
       ? `Thought for ${duration.toFixed(1)}s`
       : charCount > 0
         ? `Thinking · ${charCount.toLocaleString()} chars`
-        : "Thinking";
+        : i18nT("auto.components.chat.AssistantMessage.thinking");
 
   // Last 5 non-empty lines for scrolling preview
   const lines = thinkingText.split("\n").filter(Boolean);
@@ -299,6 +302,7 @@ function getDotType(parts: any[]): DotType {
 /* ─── Collapsible tool-call group ─── */
 
 function ToolCallGroup({ count, hasRunning, isRunning, runningToolName, children }: { count: number; hasRunning: boolean; isRunning?: boolean; runningToolName?: string; children: React.ReactNode }) {
+  const { t: i18nT } = useTranslation()
   const [open, setOpen] = useState(false);
   const contentRef = useRef<HTMLDivElement>(null);
   // Auto-collapse when the message finishes (isRunning → false); force open
@@ -329,7 +333,7 @@ function ToolCallGroup({ count, hasRunning, isRunning, runningToolName, children
         className="my-0.5 inline-flex items-center gap-1 rounded-full border border-gray-100 bg-gray-50/50 px-2 py-0.5 text-[11px] text-gray-400 transition-colors hover:bg-gray-100 hover:text-gray-500 select-none"
       >
         <WrenchIcon className="h-2.5 w-2.5 shrink-0" />
-        <span>Used {count} tool{count !== 1 ? "s" : ""}</span>
+        <span>{i18nT("auto.components.chat.AssistantMessage.usedTools", { count })}</span>
         <ChevronDownIcon className="h-2.5 w-2.5 shrink-0" />
       </button>
     );
@@ -350,14 +354,11 @@ function ToolCallGroup({ count, hasRunning, isRunning, runningToolName, children
           <span
             key={runningToolName}
             className="truncate text-gray-500 animate-[toolHeaderFade_0.25s_ease-out]"
-          >
-            Running <span className="font-medium text-gray-700">{runningToolName}</span>
+          >{i18nT("auto.components.chat.AssistantMessage.running")}<span className="font-medium text-gray-700">{runningToolName}</span>
             <span className="text-gray-300"> &middot; {count} tools</span>
           </span>
         ) : (
-          <span className="text-gray-400">
-            Used {count} tool{count !== 1 ? "s" : ""}
-          </span>
+          <span className="text-gray-400">{i18nT("auto.components.chat.AssistantMessage.usedTools", { count })}</span>
         )}
         <ChevronDownIcon
           className={cn(
@@ -384,6 +385,7 @@ function ToolCallGroup({ count, hasRunning, isRunning, runningToolName, children
 /* ─── Assistant message ─── */
 
 export default function AssistantMessage() {
+  const { t: i18nT } = useTranslation()
   // IMPORTANT: call ALL hooks before any conditional early return so React's
   // hook-order invariant holds across renders (content shape changes during
   // streaming / clear-boundary insertion).
@@ -413,7 +415,7 @@ export default function AssistantMessage() {
   // false error banner on successful messages (and re-painted it on every
   // reload). Only once we know the turn actually errored do we classify the
   // text to choose the most specific hint. See lib/errorHint.ts.
-  const errorHint = ((): { title: string; body: string } | null => {
+  const errorHint = ((): { code: ErrorHintCode } | null => {
     if (isRunning || !isLast || !textContent) return null
     if (!turnStatsByMessageId.get(messageId)?.isError) return null
     return classifyErrorHint(textContent)
@@ -454,7 +456,7 @@ export default function AssistantMessage() {
   // crash and retry once the part count / running state settles.
   const partsCount = Array.isArray(messageParts) ? messageParts.length : 0;
   const children = (
-    <ErrorBoundary name="GroupedParts" resetKey={partsCount + ":" + isRunning} silent>
+    <ErrorBoundary name={i18nT("auto.components.chat.AssistantMessage.groupedparts")} resetKey={partsCount + ":" + isRunning} silent>
     <MessagePrimitive.GroupedParts
       groupBy={(part) => {
         if (part.type === "reasoning")
@@ -540,7 +542,7 @@ export default function AssistantMessage() {
             const result = (part as any).result;
             const status = (part as any).status?.type ?? "complete";
             const toolCallId = (part as any).toolCallId as string | undefined;
-            const toolName = (part as any).toolName ?? "Unknown";
+            const toolName = (part as any).toolName ?? i18nT("auto.components.chat.AssistantMessage.unknown");
             const partialJson = (part as any)._partialJson as string | undefined;
             const toolProgress = toolCallId ? toolProgressMap.get(toolCallId) : undefined;
             const taskFromToolUseId = toolCallId
@@ -617,18 +619,20 @@ export default function AssistantMessage() {
           data-copy-ignore=""
           className="mt-2 rounded-md border border-amber-300/70 bg-amber-50 px-3 py-2 text-[12px] leading-relaxed text-amber-900"
         >
-          <div className="font-medium">{errorHint.title}</div>
+          <div className="font-medium">{i18nT(`auto.lib.errorHint.${errorHint.code}.title`)}</div>
           <div className="mt-0.5 text-amber-800">
-            {errorHint.body}点
+            {i18nT(`auto.lib.errorHint.${errorHint.code}.body`)}
+            {i18nT("auto.components.chat.AssistantMessage.retry_action_prefix")}
             <button
               type="button"
               onClick={retryLastUser}
               data-copy-ignore=""
               className="mx-1 inline-flex items-center gap-1 rounded bg-amber-600 px-1.5 py-0.5 align-middle text-white transition-colors hover:bg-amber-700"
             >
-              <RotateCcwIcon className="h-3 w-3" /> 重试
+              <RotateCcwIcon className="h-3 w-3" />
+              {i18nT("auto.components.chat.AssistantMessage.retry")}
             </button>
-            重发本轮。
+            {i18nT("auto.components.chat.AssistantMessage.retry_action_suffix")}
           </div>
         </div>
       )}
@@ -651,7 +655,7 @@ export default function AssistantMessage() {
             type="button"
             onClick={retryLastUser}
             data-copy-ignore=""
-            aria-label="Retry"
+            aria-label={i18nT("auto.components.chat.AssistantMessage.retry")}
             className="inline-flex h-5 w-5 items-center justify-center rounded text-gray-400 transition-all hover:bg-gray-100 hover:text-gray-600 select-none opacity-0 group-hover:opacity-100 focus-visible:opacity-100"
           >
             <RotateCcwIcon className="h-3 w-3" />

@@ -13,14 +13,16 @@ import MessageOutline from "./MessageOutline";
 
 import { useLoopRuntimeExtra } from "@/useLoopRuntime";
 import ErrorBoundary from "./ErrorBoundary";
+import { useTranslation } from "react-i18next"
 
 /* ─── History loading spinner ─── */
 
 const HistoryLoading: FC = () => {
+  const { t: i18nT } = useTranslation()
   return (
     <div className="my-auto flex grow flex-col items-center justify-center gap-3">
       <div className="h-5 w-5 animate-spin rounded-full border-2 border-gray-300 border-t-gray-600" />
-      <p className="text-sm text-gray-400">Loading history…</p>
+      <p className="text-sm text-gray-400">{i18nT("auto.components.chat.ChatInterface.loading_history")}</p>
     </div>
   );
 };
@@ -58,6 +60,7 @@ function setDraft(loopId: string, text: string): void {
 /* ─── Chat Interface ─── */
 
 export default function ChatInterface({ archived = false, onUnarchive, readOnly = false, repo, branch, title, driver, driverHistory, rfdRequestedAt, rfdRequestedBy, onTakeDrive, pickedFile, editorSelection, outlineOpen = false, onCloseOutline }: { archived?: boolean; onUnarchive?: () => void; readOnly?: boolean; repo?: string; branch?: string; title?: string; driver?: string; driverHistory?: Array<{ driver: string; since: string }>; rfdRequestedAt?: string; rfdRequestedBy?: string; onTakeDrive?: () => void; pickedFile?: string | null; editorSelection?: { from: number; to: number } | null; outlineOpen?: boolean; onCloseOutline?: () => void } = {}) {
+  const { t: i18nT } = useTranslation()
   const { questions, sendAnswers, loadingHistory, loopId, hasHistory, showHistory, toggleShowHistory, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, thinkingBudget, setMaxThinkingTokens } = useLoopRuntimeExtra();
   const [thinkingNullMode, setThinkingNullMode] = useState<"normal" | "ultra">("normal")
   const isEmpty = useAuiState((s) => s.thread.isEmpty && !s.thread.isRunning) && !loadingHistory;
@@ -471,7 +474,7 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
                 onClick={handleShowHistory}
                 className="rounded-full border border-gray-200 bg-white px-4 py-1.5 text-xs text-gray-500 hover:text-gray-700 hover:border-gray-300 shadow-sm transition-colors"
               >
-                {showHistory ? "Collapse earlier messages" : "View earlier messages"}
+                {showHistory ? i18nT("auto.components.chat.ChatInterface.collapse_earlier_messages") : i18nT("auto.components.chat.ChatInterface.view_earlier_messages")}
               </button>
             </div>
           )}
@@ -495,7 +498,7 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
                 <div key={h.since} className="flex items-center gap-2 text-[11px] text-gray-500">
                   <div className="flex-1 h-px bg-gray-200" />
                   <span className="text-gray-600">
-                    <span className="text-amber-600">▸</span>{" "}driving by <span className="text-gray-900 font-medium">{h.driver}</span> since {new Date(h.since).toLocaleString()}
+                    <span className="text-amber-600">▸</span>{" "}{i18nT("auto.components.chat.ChatInterface.driving_by")}<span className="text-gray-900 font-medium">{h.driver}</span> since {new Date(h.since).toLocaleString()}
                   </span>
                   <div className="flex-1 h-px bg-gray-200" />
                 </div>
@@ -519,7 +522,7 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
             {/* Pending questions (AskUserQuestion tool) — inside scroll,
                 rendered as part of the message list so they don't cover history. */}
             {questionEntries.length > 0 && (
-              <ErrorBoundary name="QuestionsPanel">
+              <ErrorBoundary name={i18nT("auto.components.chat.ChatInterface.questionspanel")}>
                 <div className="space-y-3 w-full pt-2">
                   {questionEntries.map(([toolUseId, qs]) =>
                     Array.isArray(qs) && qs.length > 0 ? (
@@ -571,10 +574,10 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
               })()}
               <span className="ml-auto flex gap-0.5">
                   {[
-                    { label: "Normal", tokens: null, mode: "normal" },
-                    { label: "Think", tokens: 16000, mode: "think" },
-                    { label: "Hard", tokens: 32000, mode: "hard" },
-                    { label: "Ultrathink", tokens: null, mode: "ultra" },
+                    { label: i18nT("auto.components.chat.ChatInterface.normal"), tokens: null, mode: "normal" },
+                    { label: i18nT("auto.components.chat.ChatInterface.think"), tokens: 16000, mode: "think" },
+                    { label: i18nT("auto.components.chat.ChatInterface.hard"), tokens: 32000, mode: "hard" },
+                    { label: i18nT("auto.components.chat.ChatInterface.ultrathink"), tokens: null, mode: "ultra" },
                   ].map((opt) => {
                     const active = opt.mode === "normal"
                       ? thinkingBudget === null && thinkingNullMode === "normal"
@@ -608,31 +611,25 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
         {archived ? (
           <div className="mx-3 md:mx-5 mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 flex items-center gap-2 text-[12px] text-amber-800">
             <span>📦</span>
-            <span className="flex-1">This loop is archived (read-only).</span>
+            <span className="flex-1">{i18nT("auto.components.chat.ChatInterface.this_loop_is_archived_read_only")}</span>
             {onUnarchive && (
               <button
                 type="button"
                 onClick={onUnarchive}
                 className="rounded border border-amber-300 bg-white px-2 py-0.5 text-[11px] font-medium text-amber-900 hover:bg-amber-100"
-              >
-                Unarchive
-              </button>
+              >{i18nT("auto.components.chat.ChatInterface.unarchive")}</button>
             )}
           </div>
         ) : rfdRequestedAt ? (
           <div className="mx-3 md:mx-5 mb-3 rounded-lg border border-amber-300 bg-amber-50 px-3 py-2 flex items-center gap-2 text-[12px] text-amber-800">
             <span>✋</span>
-            <span className="flex-1">
-              Released for drive{rfdRequestedBy ? ` by ${rfdRequestedBy}` : ""} — no one can write until someone takes over.
-            </span>
+            <span className="flex-1">{i18nT("auto.components.chat.ChatInterface.released_for_drive")}{rfdRequestedBy ? ` by ${rfdRequestedBy}` : ""}{i18nT("auto.components.chat.ChatInterface.no_one_can_write_until_someone_takes_ove")}</span>
             {onTakeDrive && (
               <button
                 type="button"
                 onClick={onTakeDrive}
                 className="rounded bg-amber-500 px-2 py-0.5 text-[11px] font-medium text-white hover:bg-amber-600"
-              >
-                Drive
-              </button>
+              >{i18nT("auto.components.chat.ChatInterface.drive")}</button>
             )}
           </div>
         ) : readOnly ? null : (
@@ -665,8 +662,16 @@ export default function ChatInterface({ archived = false, onUnarchive, readOnly 
               ? "bg-white border-gray-200 text-gray-400 hover:text-gray-600 hover:border-gray-300"
               : "bg-white border-blue-400 text-blue-500 hover:bg-blue-50 ring-2 ring-blue-100")
           }
-          aria-label={stickToBottom ? "Scroll to bottom" : "Resume auto-scroll to bottom"}
-          title={stickToBottom ? "Scroll to bottom" : "Auto-scroll paused — click to resume"}
+          aria-label={
+            stickToBottom
+              ? i18nT("auto.components.chat.ChatInterface.scroll_to_bottom")
+              : i18nT("auto.components.chat.ChatInterface.resume_auto_scroll_to_bottom")
+          }
+          title={
+            stickToBottom
+              ? i18nT("auto.components.chat.ChatInterface.scroll_to_bottom")
+              : i18nT("auto.components.chat.ChatInterface.auto_scroll_paused_click_to_resume")
+          }
         >
           <ArrowDownIcon className="h-3.5 w-3.5" />
         </button>

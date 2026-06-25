@@ -11,6 +11,7 @@
  * multi-MB.
  */
 import { useEffect, useState } from "react"
+import { useTranslation } from "react-i18next"
 import { readFile, writeFile } from "./api"
 import { CodeEditor } from "./components/markdown/CodeEditor"
 import { WrapText } from "lucide-react"
@@ -30,6 +31,7 @@ function fmtBytes(n: number): string {
 }
 
 export function Editor({ loopId, path, onSelectionChange }: { loopId: string; path: string | null; onSelectionChange?: (sel: { from: number; to: number } | null) => void }) {
+  const { t: i18nT } = useTranslation()
   const [original, setOriginal] = useState("")
   const [draft, setDraft] = useState("")
   const [loading, setLoading] = useState(false)
@@ -116,7 +118,7 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
   if (!path) {
     return (
       <div className="flex-1 min-h-0 flex items-center justify-center text-[13px] text-gray-500 px-8 text-center">
-        没打开文件 · 在 ▤ workdir 里点一个
+        {i18nT("editor.noFileOpen")}
       </div>
     )
   }
@@ -144,29 +146,29 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
         <span className="truncate">{path}</span>
         {dirty && (
           <button onClick={save} className="text-orange-600 hover:underline" title="ctrl/⌘+S">
-            {saving ? "saving…" : "unsaved · save"}
+            {saving ? "saving…" : i18nT("auto.Editor.unsaved_save")}
           </button>
         )}
         {isPartial && (
           <>
             <span className="text-amber-600">
-              {fmtBytes(loadedBytes)} / {fmtBytes(fileSize)} · 大文件,只载入头部(只读)
+              {i18nT("editor.largeFilePartial", { loaded: fmtBytes(loadedBytes), total: fmtBytes(fileSize) })}
             </span>
             <button
               onClick={loadMore}
               disabled={loadingMore}
               className="text-blue-600 hover:underline disabled:text-gray-400"
-              title="load next 256 KiB"
+              title={i18nT("auto.Editor.load_next_256_kib")}
             >
-              {loadingMore ? "loading…" : "load more"}
+              {loadingMore ? "loading…" : i18nT("auto.Editor.load_more")}
             </button>
             <button
               onClick={jumpToEnd}
               disabled={loadingMore}
               className="text-blue-600 hover:underline disabled:text-gray-400"
-              title="跳到文件末尾(最后 256 KiB)"
+              title={i18nT("editor.jumpToEndTitle")}
             >
-              跳到末尾
+              {i18nT("editor.jumpToEnd")}
             </button>
           </>
         )}
@@ -178,11 +180,11 @@ export function Editor({ loopId, path, onSelectionChange }: { loopId: string; pa
             try { localStorage.setItem("loopat:editor:wordWrap", next ? "1" : "0") } catch {}
           }}
           className={`flex items-center gap-1 hover:text-gray-700 transition-colors ${wordWrap ? "text-gray-500" : "text-gray-300"}`}
-          title={wordWrap ? "word wrap: on" : "word wrap: off"}
+          title={wordWrap ? i18nT("auto.Editor.word_wrap_on") : i18nT("auto.Editor.word_wrap_off")}
         >
           <WrapText size={13} />
         </button>
-        <span>utf-8 · LF</span>
+        <span>{i18nT("auto.Editor.utf_8_lf")}</span>
       </div>
     </>
   )

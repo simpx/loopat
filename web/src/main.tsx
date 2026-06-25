@@ -2,6 +2,7 @@ import { StrictMode } from "react"
 import { createRoot } from "react-dom/client"
 import { App } from "./App"
 import { ErrorBoundary } from "./ErrorBoundary"
+import "./i18n"
 import "./index.css"
 
 // Disable pinch-zoom on mobile (iOS Safari ignores meta viewport + touch-action)

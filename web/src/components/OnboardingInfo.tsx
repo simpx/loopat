@@ -5,6 +5,7 @@
  * provider's onboarding check. No auto-poll — the user clicks re-check when done.
  */
 import { useState } from "react"
+import { useTranslation } from "react-i18next"
 import { getOnboarding, type OnboardingStatus } from "../api"
 
 export function OnboardingInfo({
@@ -19,6 +20,7 @@ export function OnboardingInfo({
   }
   onAdvance: (next: OnboardingStatus) => void
 }) {
+  const { t } = useTranslation()
   const [checking, setChecking] = useState(false)
   const [copied, setCopied] = useState<string | null>(null)
 
@@ -47,7 +49,7 @@ export function OnboardingInfo({
                   onClick={() => { navigator.clipboard.writeText(v.value); setCopied(v.label); setTimeout(() => setCopied(null), 1500) }}
                   className="shrink-0 text-[11px] text-gray-500 hover:text-gray-800 px-1.5 py-1"
                 >
-                  {copied === v.label ? "copied" : "copy"}
+                  {copied === v.label ? t("common.copied") : t("common.copy")}
                 </button>
               </div>
             </div>
@@ -77,7 +79,7 @@ export function OnboardingInfo({
           disabled={checking}
           className="px-4 h-9 rounded text-sm bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40"
         >
-          {checking ? "检查中…" : "我已配置好,重新检查"}
+          {checking ? t("onboarding.rechecking") : t("onboarding.recheckReady")}
         </button>
       </div>
     </div>

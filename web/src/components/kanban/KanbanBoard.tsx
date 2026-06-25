@@ -16,6 +16,7 @@ import { listKanbanColumns, getKanbanConfig, saveKanbanColumnOrder, toggleKanban
 import { KanbanColumn as KanbanColumnView } from "./KanbanColumn"
 import { KanbanCardStatic } from "./KanbanCardView"
 import { useKanbanWebSocket } from "../../useKanbanWebSocket"
+import { useTranslation } from "react-i18next"
 
 export type KanbanBoardHandle = { refresh: () => void }
 
@@ -30,6 +31,7 @@ export const KanbanBoard = forwardRef<KanbanBoardHandle, {
   onCardArchive,
   showArchived,
 }, ref) {
+  const { t: i18nT } = useTranslation()
   const sensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } })
@@ -265,19 +267,19 @@ export const KanbanBoard = forwardRef<KanbanBoardHandle, {
     return (
       <div className="flex items-center justify-center h-full">
         <div className="flex flex-col items-center gap-3 text-gray-500">
-          <div className="text-[13px]">no kanban columns in notes/focus/boards/{board}/</div>
+          <div className="text-[13px]">{i18nT("auto.components.kanban.KanbanBoard.no_kanban_columns_in_notes_focus_boards")}{board}/</div>
           {newColOpen ? (
             <div className="w-56 bg-gray-50 rounded-lg p-3 space-y-2">
               <input type="text" value={newColName} onChange={(e) => setNewColName(e.target.value)} autoFocus
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) handleCreateColumn() }}
-                className="w-full text-[13px] border border-gray-300 rounded px-2 py-1.5 outline-none focus:border-gray-500" placeholder="Column name" />
+                className="w-full text-[13px] border border-gray-300 rounded px-2 py-1.5 outline-none focus:border-gray-500" placeholder={i18nT("auto.components.kanban.KanbanBoard.column_name")} />
               <div className="flex items-center gap-1.5">
-                <button onClick={handleCreateColumn} disabled={!newColName.trim()} className="px-2.5 h-7 rounded text-[11px] bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">Create</button>
+                <button onClick={handleCreateColumn} disabled={!newColName.trim()} className="px-2.5 h-7 rounded text-[11px] bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{i18nT("auto.components.kanban.KanbanBoard.create")}</button>
                 <button onClick={() => { setNewColOpen(false); setNewColName("") }} className="px-2.5 h-7 rounded text-[11px] text-gray-500 hover:bg-gray-200">✕</button>
               </div>
             </div>
           ) : (
-            <button onClick={() => setNewColOpen(true)} className="px-3 h-8 rounded text-sm bg-gray-900 text-white hover:bg-gray-700">+ Create first column</button>
+            <button onClick={() => setNewColOpen(true)} className="px-3 h-8 rounded text-sm bg-gray-900 text-white hover:bg-gray-700">{i18nT("auto.components.kanban.KanbanBoard.create_first_column")}</button>
           )}
         </div>
       </div>
@@ -315,14 +317,14 @@ export const KanbanBoard = forwardRef<KanbanBoardHandle, {
             <div className="w-56 shrink-0 bg-gray-50 rounded-lg p-3 space-y-2 h-fit">
               <input type="text" value={newColName} onChange={(e) => setNewColName(e.target.value)} autoFocus
                 onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) handleCreateColumn() }}
-                className="w-full text-[13px] border border-gray-300 rounded px-2 py-1.5 outline-none focus:border-gray-500" placeholder="Column name" />
+                className="w-full text-[13px] border border-gray-300 rounded px-2 py-1.5 outline-none focus:border-gray-500" placeholder={i18nT("auto.components.kanban.KanbanBoard.column_name")} />
               <div className="flex items-center gap-1.5">
-                <button onClick={handleCreateColumn} disabled={!newColName.trim()} className="px-2.5 h-7 rounded text-[11px] bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">Create</button>
+                <button onClick={handleCreateColumn} disabled={!newColName.trim()} className="px-2.5 h-7 rounded text-[11px] bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{i18nT("auto.components.kanban.KanbanBoard.create")}</button>
                 <button onClick={() => { setNewColOpen(false); setNewColName("") }} className="px-2.5 h-7 rounded text-[11px] text-gray-500 hover:bg-gray-200">✕</button>
               </div>
             </div>
           ) : (
-            <button onClick={() => setNewColOpen(true)} className="w-56 shrink-0 h-fit rounded-lg border border-dashed border-gray-300 bg-gray-50 hover:bg-gray-100 py-3 text-[12px] text-gray-400">+ New Column</button>
+            <button onClick={() => setNewColOpen(true)} className="w-56 shrink-0 h-fit rounded-lg border border-dashed border-gray-300 bg-gray-50 hover:bg-gray-100 py-3 text-[12px] text-gray-400">{i18nT("auto.components.kanban.KanbanBoard.new_column")}</button>
           )}
         </div>
       </SortableContext>
@@ -338,7 +340,7 @@ export const KanbanBoard = forwardRef<KanbanBoardHandle, {
             </div>
             <div className="flex-1 px-1 pb-1 flex flex-col gap-1.5">
               {activeColumn.cards.length === 0 ? (
-                <div className="text-[11px] text-gray-300 italic px-2 py-4 text-center">drop here</div>
+                <div className="text-[11px] text-gray-300 italic px-2 py-4 text-center">{i18nT("auto.components.kanban.KanbanBoard.drop_here")}</div>
               ) : (
                 activeColumn.cards.map((card) => (
                   <KanbanCardStatic key={card.cid} card={card} />

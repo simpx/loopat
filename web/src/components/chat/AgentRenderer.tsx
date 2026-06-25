@@ -14,6 +14,7 @@ import {
 import type { TaskState } from "@/useLoopRuntime"
 import { useLoopRuntimeExtra, convertMessage } from "@/useLoopRuntime"
 import { cn } from "@/lib/utils"
+import { useTranslation } from "react-i18next"
 
 function formatDuration(ms: number): string {
   if (ms < 1000) return `${ms}ms`
@@ -74,6 +75,7 @@ export default function AgentRenderer({
   elapsedSeconds,
   toolCallId,
 }: AgentRendererProps) {
+  const { t: i18nT } = useTranslation()
   const isRunning = status === "running"
   const subagentType = args.subagent_type ?? taskState?.task_type ?? "general-purpose"
   const description = args.description ?? taskState?.description ?? ""
@@ -140,7 +142,7 @@ export default function AgentRenderer({
       {taskState?.usage && status === "complete" && (
         <div className="flex items-center gap-3 text-[10px] text-gray-400">
           <span>{taskState.usage.tool_uses} tools</span>
-          <span>{(taskState.usage.total_tokens / 1000).toFixed(1)}k tokens</span>
+          <span>{(taskState.usage.total_tokens / 1000).toFixed(1)}{i18nT("auto.components.chat.AgentRenderer.k_tokens")}</span>
           <span>{formatDuration(taskState.usage.duration_ms)}</span>
         </div>
       )}
@@ -213,7 +215,7 @@ export default function AgentRenderer({
       {status === "incomplete" && (
         <div className="flex items-center gap-2 text-[11px] text-red-500">
           <XCircleIcon className="h-3.5 w-3.5" />
-          {taskState?.error ?? "Agent call failed"}
+          {taskState?.error ?? i18nT("auto.components.chat.AgentRenderer.agent_call_failed")}
         </div>
       )}
     </div>

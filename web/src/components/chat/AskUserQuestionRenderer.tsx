@@ -1,6 +1,7 @@
 import { useState } from "react"
 import { CheckIcon, ChevronRightIcon, HelpCircleIcon, SendIcon, XIcon } from "lucide-react"
 import { cn } from "@/lib/utils"
+import { useTranslation } from "react-i18next"
 
 interface QuestionOption {
   label: string
@@ -29,6 +30,7 @@ export default function AskUserQuestionRenderer({
   onDismiss,
   disabled = false,
 }: AskUserQuestionRendererProps) {
+  const { t: i18nT } = useTranslation()
   const [answers, setAnswers] = useState<Record<string, string>>({})
   const [customInputs, setCustomInputs] = useState<Record<string, string>>({})
   const [submitted, setSubmitted] = useState(false)
@@ -141,7 +143,7 @@ export default function AskUserQuestionRenderer({
           <span>
             {questions.length > 1
               ? `Question ${activeTab + 1} of ${questions.length}`
-              : "Question"}
+              : i18nT("auto.components.chat.AskUserQuestionRenderer.question")}
           </span>
         </div>
         <button
@@ -260,7 +262,7 @@ export default function AskUserQuestionRenderer({
           type="text"
           value={customValue}
           onChange={(e) => handleCustomInput(q.question, e.target.value)}
-          placeholder="Or type your own answer..."
+          placeholder={i18nT("auto.components.chat.AskUserQuestionRenderer.or_type_your_own_answer")}
           disabled={disabled || submitted}
           className={cn(
             "w-full px-3 py-1.5 rounded-md border text-[12px] outline-none transition-colors",
@@ -281,9 +283,7 @@ export default function AskUserQuestionRenderer({
               disabled={disabled}
               onClick={goToNextTab}
               className="inline-flex items-center gap-1 rounded-lg px-3 py-1.5 text-[11px] font-medium text-gray-500 hover:text-gray-700 hover:bg-gray-100 transition-colors"
-            >
-              Next
-              <ChevronRightIcon className="h-3 w-3" />
+            >{i18nT("auto.components.chat.AskUserQuestionRenderer.next")}<ChevronRightIcon className="h-3 w-3" />
             </button>
           ) : (
             <div />
@@ -299,14 +299,12 @@ export default function AskUserQuestionRenderer({
                 : "bg-gray-100 text-gray-400 cursor-not-allowed",
             )}
           >
-            <SendIcon className="h-3 w-3" />
-            Submit
-          </button>
+            <SendIcon className="h-3 w-3" />{i18nT("auto.components.chat.AskUserQuestionRenderer.submit")}</button>
         </div>
       )}
 
       {submitted && (
-        <p className="text-[11px] text-emerald-600 font-medium text-right">Submitted</p>
+        <p className="text-[11px] text-emerald-600 font-medium text-right">{i18nT("auto.components.chat.AskUserQuestionRenderer.submitted")}</p>
       )}
     </div>
   )

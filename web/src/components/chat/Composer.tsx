@@ -1,4 +1,5 @@
 import { useEffect, useRef, useState, useCallback } from "react";
+import { useTranslation } from "react-i18next";
 import {
   ComposerPrimitive,
   AuiIf,
@@ -83,6 +84,7 @@ function useIsMobile() {
 }
 
 export default function Composer({ pickedFile, editorSelection }: { pickedFile?: string | null; editorSelection?: { from: number; to: number } | null }) {
+  const { t: i18nT } = useTranslation()
   const isRunning = useAuiState((s) => s.thread.isRunning);
   const isMobile = useIsMobile();
   const hasInput = useAuiState(
@@ -422,7 +424,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
               <button
                 onClick={() => removeFromQueue(i)}
                 className="text-gray-400 hover:text-gray-600 shrink-0 p-0.5 rounded hover:bg-gray-100 transition-colors"
-                title="Remove from queue"
+                title={i18nT("auto.components.chat.Composer.remove_from_queue")}
               >
                 <X className="h-3.5 w-3.5" />
               </button>
@@ -483,15 +485,13 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
             <button
               onClick={() => completeGoal?.()}
               className="shrink-0 px-1.5 py-0.5 rounded text-[10px] font-medium text-amber-700 hover:bg-amber-200 opacity-0 group-hover:opacity-100 transition-opacity"
-              title="Mark goal as complete"
-            >
-              Done
-            </button>
+              title={i18nT("auto.components.chat.Composer.mark_goal_as_complete")}
+            >{i18nT("auto.components.chat.Composer.done")}</button>
           )}
           <button
             onClick={() => setGoal?.(null)}
             className="shrink-0 p-0.5 rounded hover:bg-amber-200/50 opacity-0 group-hover:opacity-100 transition-opacity"
-            title="Clear goal"
+            title={i18nT("auto.components.chat.Composer.clear_goal")}
           >
             <X className={`h-3 w-3 ${goalStatus === "completed" ? "text-green-500" : "text-amber-600"}`} />
           </button>
@@ -512,7 +512,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
               <div
                 key={img.key}
                 className="group relative h-16 w-16 overflow-hidden rounded-md border border-gray-200 bg-gray-50 shadow-sm"
-                title={img.filename || "Pasted image"}
+                title={img.filename || i18nT("auto.components.chat.Composer.pasted_image")}
               >
                 <img
                   src={img.previewUrl}
@@ -523,8 +523,8 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
                   type="button"
                   onClick={() => removePendingImage(img.key)}
                   className="absolute right-1 top-1 flex h-4 w-4 items-center justify-center rounded-full bg-black/60 text-white opacity-0 transition-opacity group-hover:opacity-100"
-                  aria-label="Remove image"
-                  title="Remove image"
+                  aria-label={i18nT("auto.components.chat.Composer.remove_image")}
+                  title={i18nT("auto.components.chat.Composer.remove_image")}
                 >
                   <X className="h-3 w-3" />
                 </button>
@@ -537,11 +537,11 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
         )}
 
         <ComposerPrimitive.Input
-            placeholder="Send a message..."
+            placeholder={i18nT("auto.components.chat.Composer.send_a_message")}
             className="max-h-32 min-h-10 w-full resize-none bg-transparent px-1.5 py-1 text-sm text-gray-900 outline-none placeholder:text-gray-400"
             rows={1}
             autoFocus
-            aria-label="Message input"
+            aria-label={i18nT("auto.components.chat.Composer.message_input")}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
             submitMode={isMobile ? "none" : "enter"}
@@ -577,7 +577,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
                       ? "bg-blue-50 text-blue-600 border border-blue-200"
                       : "text-gray-400 hover:text-gray-600 hover:bg-gray-100"
                   }`}
-                  title={includeEditorFile ? "Remove editor file from context" : "Include editor file in context"}
+                  title={includeEditorFile ? i18nT("auto.components.chat.Composer.remove_editor_file_from_context") : i18nT("auto.components.chat.Composer.include_editor_file_in_context")}
                 >
                   <FileText size={12} />
                   {shortFileName(pickedFile)}
@@ -587,7 +587,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
                 type="button"
                 onClick={() => setPickerOpen((v) => !v)}
                 className="inline-flex items-center justify-center rounded-md border border-gray-200 bg-gray-50 w-[21px] h-[21px] mt-px text-gray-500 hover:bg-gray-100 transition-colors"
-                title="Add file to context"
+                title={i18nT("auto.components.chat.Composer.add_file_to_context")}
               >
                 <FilePlus size={12} />
               </button>
@@ -616,8 +616,8 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
                       size="icon"
                       onClick={() => { handleSend(); backgroundTasks(); }}
                       className="h-8 w-8 rounded-lg bg-sky-500 hover:bg-sky-600 text-white"
-                      aria-label="Send now (background agents)"
-                      title="立即发送（后台暂停 agents）"
+                      aria-label={i18nT("auto.components.chat.Composer.send_now_background_agents")}
+                      title={i18nT("composer.sendNowBackground")}
                     >
                       <ZapIcon className="h-4 w-4" />
                     </Button>
@@ -627,8 +627,8 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
                       size="icon"
                       onClick={handleSend}
                       className="h-8 w-8 rounded-lg bg-amber-500 hover:bg-amber-600 text-white"
-                      aria-label="Enqueue message"
-                      title="Enqueue message"
+                      aria-label={i18nT("auto.components.chat.Composer.enqueue_message")}
+                      title={i18nT("auto.components.chat.Composer.enqueue_message")}
                     >
                       <ListOrderedIcon className="h-4 w-4" />
                     </Button>
@@ -642,8 +642,8 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
                     size="icon"
                     onClick={handleSend}
                     className="h-8 w-8 rounded-lg bg-gray-800 hover:bg-gray-900 text-white"
-                    aria-label="Send message"
-                    title="Send message"
+                    aria-label={i18nT("auto.components.chat.Composer.send_message")}
+                    title={i18nT("auto.components.chat.Composer.send_message")}
                   >
                     <ArrowUpIcon className="h-4 w-4" />
                   </Button>
@@ -654,7 +654,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
                       variant="default"
                       size="icon"
                       className="h-8 w-8 rounded-lg bg-gray-800 hover:bg-gray-900 text-white"
-                      aria-label="Send message"
+                      aria-label={i18nT("auto.components.chat.Composer.send_message")}
                     >
                       <ArrowUpIcon className="h-4 w-4" />
                     </Button>
@@ -670,7 +670,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
                     variant="default"
                     size="icon"
                     className="h-8 w-8 rounded-lg bg-red-500 hover:bg-red-600 text-white"
-                    aria-label="Stop generating"
+                    aria-label={i18nT("auto.components.chat.Composer.stop_generating")}
                   >
                     <SquareIcon className="h-3 w-3 fill-current" />
                   </Button>

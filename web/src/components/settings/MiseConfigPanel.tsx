@@ -9,6 +9,7 @@ import {
   Globe, User, Blocks, FolderGit2, FileCode2, Plus, Trash2, Terminal,
   ExternalLink,
 } from "lucide-react"
+import { useTranslation } from "react-i18next"
 
 // ── tier metadata ──
 
@@ -268,18 +269,19 @@ function buildMiseToml(data: MiseData): string {
 
 type SectionId = "tools" | "env" | "tasks" | "alias" | "settings" | "plugins" | "hooks" | "raw"
 
-const SECTIONS: { id: SectionId; label: string; desc: string }[] = [
-  { id: "tools",    label: "Tools",    desc: "Tool versions (node, python, rust, …)" },
-  { id: "env",      label: "Env",      desc: "Environment variables" },
-  { id: "tasks",    label: "Tasks",    desc: "Build / run tasks" },
-  { id: "alias",    label: "Alias",    desc: "Tool version aliases" },
-  { id: "settings", label: "Settings", desc: "mise behavior flags" },
-  { id: "plugins",  label: "Plugins",  desc: "asdf plugin sources" },
-  { id: "hooks",    label: "Hooks",    desc: "Lifecycle hook commands" },
-  { id: "raw",      label: "Raw TOML", desc: "Direct TOML editing" },
+const SECTIONS: { id: SectionId; labelKey: string; descKey: string }[] = [
+  { id: "tools", labelKey: "miseConfig.sections.tools.label", descKey: "miseConfig.sections.tools.description" },
+  { id: "env", labelKey: "miseConfig.sections.env.label", descKey: "miseConfig.sections.env.description" },
+  { id: "tasks", labelKey: "miseConfig.sections.tasks.label", descKey: "miseConfig.sections.tasks.description" },
+  { id: "alias", labelKey: "miseConfig.sections.alias.label", descKey: "miseConfig.sections.alias.description" },
+  { id: "settings", labelKey: "miseConfig.sections.settings.label", descKey: "miseConfig.sections.settings.description" },
+  { id: "plugins", labelKey: "miseConfig.sections.plugins.label", descKey: "miseConfig.sections.plugins.description" },
+  { id: "hooks", labelKey: "miseConfig.sections.hooks.label", descKey: "miseConfig.sections.hooks.description" },
+  { id: "raw", labelKey: "miseConfig.sections.raw.label", descKey: "miseConfig.sections.raw.description" },
 ]
 
 export function MiseConfigPanel({ disabled: parentDisabled }: { disabled?: boolean }) {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const isAdmin = ws.currentUser?.role === "admin"
 
@@ -326,7 +328,7 @@ export function MiseConfigPanel({ disabled: parentDisabled }: { disabled?: boole
   ] as Array<TierInfo | { id: string; label: string; tier: TierInfo; isGroup: true }>
 
   if (loading && !data) {
-    return <div className="flex items-center gap-2 py-12 justify-center text-[13px] text-gray-400"><RefreshCw size={13} className="animate-spin" /> loading tiers…</div>
+    return <div className="flex items-center gap-2 py-12 justify-center text-[13px] text-gray-400"><RefreshCw size={13} className="animate-spin" />{i18nT("auto.components.settings.MiseConfigPanel.loading_tiers")}</div>
   }
 
   return (
@@ -336,10 +338,8 @@ export function MiseConfigPanel({ disabled: parentDisabled }: { disabled?: boole
         <div className="px-4 py-3 border-b border-gray-100 flex items-center gap-2.5">
           <Terminal size={15} className="text-gray-400" />
           <div>
-            <span className="text-[13px] font-medium text-gray-900">Mise Config</span>
-            <span className="text-[11px] text-gray-400 ml-2">
-              mise.toml per tier — tools, env, tasks, aliases, settings, plugins, hooks
-            </span>
+            <span className="text-[13px] font-medium text-gray-900">{i18nT("auto.components.settings.MiseConfigPanel.mise_config")}</span>
+            <span className="text-[11px] text-gray-400 ml-2">{i18nT("auto.components.settings.MiseConfigPanel.mise_toml_per_tier_tools_env_tasks_al")}</span>
           </div>
           <div className="flex-1" />
           <a
@@ -387,7 +387,7 @@ export function MiseConfigPanel({ disabled: parentDisabled }: { disabled?: boole
                     {tier.label}
                   </span>
                   <div className="text-[10px] text-gray-400 mt-0.5">
-                    {tier.toolchainCount > 0 ? `${tier.toolchainCount} tools` : tier.exists ? "0 tools" : "—"}
+                    {tier.toolchainCount > 0 ? `${tier.toolchainCount} tools` : tier.exists ? i18nT("auto.components.settings.MiseConfigPanel.0_tools") : "—"}
                   </div>
                 </div>
                 {isExp ? <ChevronDown size={10} className="text-gray-400 shrink-0" /> : <ChevronRight size={10} className="text-gray-400 shrink-0" />}
@@ -399,9 +399,7 @@ export function MiseConfigPanel({ disabled: parentDisabled }: { disabled?: boole
         {/* Profiles dropdown */}
         {profilesOpen && profileTiers.length > 0 && (
           <div className="border-t border-gray-200 bg-gray-50/50 px-4 py-2 space-y-0.5">
-            <div className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider px-1 mb-1">
-              Select a profile to expand
-            </div>
+            <div className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider px-1 mb-1">{i18nT("auto.components.settings.MiseConfigPanel.select_a_profile_to_expand")}</div>
             {profileTiers.map((p) => {
               const isExp = expanded.has(p.id)
               return (
@@ -466,6 +464,7 @@ function ProfilesTileButton({
 }: {
   profiles: TierInfo[]; expanded: Set<string>; toolSum: number; open: boolean; onToggle: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   const anyExpanded = profiles.some((p) => expanded.has(p.id))
   return (
     <button
@@ -474,7 +473,7 @@ function ProfilesTileButton({
     >
       <Blocks size={14} className="text-blue-400 shrink-0" />
       <div className="min-w-0 flex-1">
-        <span className="text-[11px] font-medium text-gray-700">Profiles ({profiles.length})</span>
+        <span className="text-[11px] font-medium text-gray-700">{i18nT("auto.components.settings.MiseConfigPanel.profiles")}{profiles.length})</span>
         <div className="text-[10px] text-gray-400 mt-0.5">{toolSum > 0 ? `${toolSum} tools` : "—"}</div>
       </div>
       {open ? <ChevronDown size={10} className="text-gray-400 shrink-0" /> : <ChevronRight size={10} className="text-gray-400 shrink-0" />}
@@ -485,6 +484,7 @@ function ProfilesTileButton({
 // ── create profile ──
 
 function CreateProfileButton({ onCreated }: { onCreated: (name: string) => void }) {
+  const { t: i18nT } = useTranslation()
   const [adding, setAdding] = useState(false)
   const [name, setName] = useState("")
   const [err, setErr] = useState<string | null>(null)
@@ -496,18 +496,17 @@ function CreateProfileButton({ onCreated }: { onCreated: (name: string) => void 
   }
   if (!adding) return (
     <button onClick={() => setAdding(true)} className="flex items-center gap-1.5 px-3 py-1.5 text-[11px] text-gray-400 hover:text-gray-700 hover:bg-white/80 rounded w-full transition-colors">
-      <Plus size={12} /> Create profile
-    </button>
+      <Plus size={12} />{i18nT("auto.components.settings.MiseConfigPanel.create_profile")}</button>
   )
   return (
     <div className="px-3 py-1.5 space-y-1.5">
       <input autoFocus value={name} onChange={(e) => { setName(e.target.value); setErr(null) }}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) create(); if (e.key === "Escape") { setAdding(false); setName("") } }}
-        placeholder="profile name" className={inputClass} />
+        placeholder={i18nT("auto.components.settings.MiseConfigPanel.profile_name")} className={inputClass} />
       {err && <div className="text-[11px] text-red-600">{err}</div>}
       <div className="flex items-center gap-2">
-        <button onClick={create} className="px-3 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Create</button>
-        <button onClick={() => { setAdding(false); setName(""); setErr(null) }} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+        <button onClick={create} className="px-3 h-7 rounded-lg bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.MiseConfigPanel.create")}</button>
+        <button onClick={() => { setAdding(false); setName(""); setErr(null) }} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.MiseConfigPanel.cancel")}</button>
       </div>
     </div>
   )
@@ -522,6 +521,7 @@ function MiseTierDetail({
 }: {
   tier: TierInfo; isAdmin: boolean; isExpanded: boolean; disabled?: boolean; onSaved: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   if (!isExpanded) return null
 
   const meta = getTierMeta(tier.id)
@@ -530,7 +530,7 @@ function MiseTierDetail({
   const isSdk = tier.managedBy === "sdk"
   const isProfile = tier.id.startsWith("profile:")
   const profileName = isProfile ? tier.id.slice("profile:".length) : ""
-  const lockReason = !canEdit && tier.managedBy === "admin" && !isAdmin ? "Admin access required" : null
+  const lockReason = !canEdit && tier.managedBy === "admin" && !isAdmin ? i18nT("auto.components.settings.MiseConfigPanel.admin_access_required") : null
   const navigate = useNavigate()
   const ctxUrl = miseContextUrl(tier)
 
@@ -560,7 +560,7 @@ function MiseTierDetail({
     const newContent = activeSection === "raw" ? rawContent : buildMiseToml(data)
     const r = await saveTierMiseConfig(tier.id, newContent)
     setSaving(false)
-    if (!r.ok) { setErr(r.error ?? "save failed"); return }
+    if (!r.ok) { setErr(r.error ?? i18nT("auto.components.settings.MiseConfigPanel.save_failed")); return }
     // Re-sync rawContent and parsed data after save from structured mode
     if (activeSection !== "raw") {
       setRawContent(newContent)
@@ -593,9 +593,7 @@ function MiseTierDetail({
 
   if (!loaded) {
     return (
-      <div id={`tier-${tier.id}`} className="rounded-lg border border-gray-200 bg-white p-4 text-[12px] text-gray-400 italic">
-        loading mise.toml…
-      </div>
+      <div id={`tier-${tier.id}`} className="rounded-lg border border-gray-200 bg-white p-4 text-[12px] text-gray-400 italic">{i18nT("auto.components.settings.MiseConfigPanel.loading_mise_toml")}</div>
     )
   }
 
@@ -608,10 +606,10 @@ function MiseTierDetail({
           <div className="flex items-center gap-2">
             <span className="text-[14px] font-semibold text-gray-900">{tier.label}</span>
             <span className={`text-[9px] px-1.5 py-0.5 rounded-full font-medium ${managedBadge(tier.managedBy)}`}>
-              {tier.managedBy === "admin" ? "admin" : tier.managedBy === "user" ? "you" : "SDK"}
+              {tier.managedBy === "admin" ? "admin" : tier.managedBy === "user" ? "you" : i18nT("auto.components.settings.MiseConfigPanel.sdk")}
             </span>
             {!tier.exists && !isSdk && (
-              <span className="text-[10px] text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded-full">not created</span>
+              <span className="text-[10px] text-amber-600 bg-amber-50 px-1.5 py-0.5 rounded-full">{i18nT("auto.components.settings.MiseConfigPanel.not_created")}</span>
             )}
             {lockReason && <Lock size={11} className="text-amber-500 shrink-0" />}
           </div>
@@ -641,9 +639,7 @@ function MiseTierDetail({
       {/* Body */}
       <div className="px-4 py-4 space-y-4">
         {isSdk ? (
-          <div className="rounded-lg bg-gray-50 px-3 py-2.5 text-[12px] text-gray-500">
-            SDK-managed — mise.toml is read from <code className="bg-gray-100 px-1 rounded text-[11px]">{tier.path}/mise.toml</code>. Not editable here.
-          </div>
+          <div className="rounded-lg bg-gray-50 px-3 py-2.5 text-[12px] text-gray-500">{i18nT("auto.components.settings.MiseConfigPanel.sdk_managed_mise_toml_is_read_from")}<code className="bg-gray-100 px-1 rounded text-[11px]">{tier.path}/mise.toml</code>{i18nT("auto.components.settings.MiseConfigPanel.not_editable_here")}</div>
         ) : (
           <>
             {/* Section tabs */}
@@ -654,11 +650,11 @@ function MiseTierDetail({
                   onClick={() => setActiveSection(s.id)}
                   className={`px-3 py-1 rounded text-[11px] font-medium whitespace-nowrap transition-colors ${activeSection === s.id ? "bg-white text-gray-900 shadow-sm" : "text-gray-500 hover:text-gray-700"}`}
                 >
-                  {s.label}
+                  {i18nT(s.labelKey)}
                 </button>
               ))}
             </div>
-            <p className="text-[10px] text-gray-400 -mt-3">{SECTIONS.find(s => s.id === activeSection)?.desc}</p>
+            <p className="text-[10px] text-gray-400 -mt-3">{i18nT(SECTIONS.find(s => s.id === activeSection)?.descKey ?? "")}</p>
 
             {/* ── Tools Editor ── */}
             {activeSection === "tools" && (
@@ -758,13 +754,11 @@ function MiseTierDetail({
                       onSaved()
                     }}
                     className="px-3 h-7 rounded-lg text-[11px] text-red-500 hover:bg-red-50 hover:text-red-600 transition-colors"
-                  >
-                    Delete profile
-                  </button>
+                  >{i18nT("auto.components.settings.MiseConfigPanel.delete_profile")}</button>
                 )}
                 <div className="flex items-center gap-2">
                   {!hasContent && activeSection !== "raw" && !rawContent && (
-                    <span className="text-[11px] text-gray-400 italic">empty — save will create the file</span>
+                    <span className="text-[11px] text-gray-400 italic">{i18nT("auto.components.settings.MiseConfigPanel.empty_save_will_create_the_file")}</span>
                   )}
                   {err && <span className="text-[12px] text-red-600">{err}</span>}
                   {saved && (
@@ -775,7 +769,7 @@ function MiseTierDetail({
                     disabled={saving || disabled}
                     className="px-4 h-8 rounded-lg bg-gray-900 text-white text-xs font-medium hover:bg-gray-800 disabled:opacity-50 transition-colors"
                   >
-                    {saving ? "Saving…" : "Save"}
+                    {saving ? "Saving…" : i18nT("auto.components.settings.MiseConfigPanel.save")}
                   </button>
                 </div>
               </div>
@@ -806,6 +800,7 @@ function ToolsEditor({ tools, readonly, onChange }: {
   readonly: boolean
   onChange: (tools: Record<string, { version: string; backend?: string }>) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const entries = Object.entries(tools)
   const [adding, setAdding] = useState(false)
   const [newName, setNewName] = useState("")
@@ -839,16 +834,16 @@ function ToolsEditor({ tools, readonly, onChange }: {
   return (
     <div className="space-y-3">
       {entries.length === 0 && !adding && (
-        <div className="text-[12px] text-gray-400 italic py-3">No tools. Add one to get started.</div>
+        <div className="text-[12px] text-gray-400 italic py-3">{i18nT("auto.components.settings.MiseConfigPanel.no_tools_add_one_to_get_started")}</div>
       )}
       {entries.length > 0 && (
         <div className="border border-gray-200 rounded-lg overflow-hidden">
           <table className="w-full text-[13px]">
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50/50 text-left text-[10px] text-gray-500 uppercase tracking-wider">
-                <th className="px-3 py-2 font-medium">Tool</th>
-                <th className="px-3 py-2 font-medium">Version</th>
-                <th className="px-3 py-2 font-medium hidden sm:table-cell">Backend</th>
+                <th className="px-3 py-2 font-medium">{i18nT("auto.components.settings.MiseConfigPanel.tool")}</th>
+                <th className="px-3 py-2 font-medium">{i18nT("auto.components.settings.MiseConfigPanel.version")}</th>
+                <th className="px-3 py-2 font-medium hidden sm:table-cell">{i18nT("auto.components.settings.MiseConfigPanel.backend")}</th>
                 {!readonly && <th className="px-3 py-2 font-medium w-10"></th>}
               </tr>
             </thead>
@@ -876,7 +871,7 @@ function ToolsEditor({ tools, readonly, onChange }: {
                     {readonly ? (
                       <code className="text-[11px] text-gray-500">{t.backend || "—"}</code>
                     ) : (
-                      <input value={t.backend ?? ""} onChange={(e) => update(name, { backend: e.target.value })} placeholder="e.g. aqua:hashicorp/terraform" className={`w-44 ${inputClassSm}`} />
+                      <input value={t.backend ?? ""} onChange={(e) => update(name, { backend: e.target.value })} placeholder={i18nT("auto.components.settings.MiseConfigPanel.e_g_aqua_hashicorp_terraform")} className={`w-44 ${inputClassSm}`} />
                     )}
                   </td>
                   {!readonly && (
@@ -895,25 +890,24 @@ function ToolsEditor({ tools, readonly, onChange }: {
           {adding ? (
             <div className="border border-gray-200 rounded-lg p-3 space-y-2 bg-gray-50/50">
               <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
-                <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder="tool name" className={inputClassSm} />
-                <input value={newVersion} onChange={(e) => setNewVersion(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder="version (e.g. 3.12)" className={inputClassSm} />
-                <input value={newBackend} onChange={(e) => setNewBackend(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder="backend (optional)" className={inputClassSm} />
+                <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.tool_name")} className={inputClassSm} />
+                <input value={newVersion} onChange={(e) => setNewVersion(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.version_e_g_3_12")} className={inputClassSm} />
+                <input value={newBackend} onChange={(e) => setNewBackend(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.backend_optional")} className={inputClassSm} />
               </div>
               <div className="flex items-center gap-2">
-                <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-                <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+                <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.MiseConfigPanel.add")}</button>
+                <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.MiseConfigPanel.cancel")}</button>
               </div>
             </div>
           ) : (
             <button onClick={() => setAdding(true)} className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors">
-              <Plus size={11} /> add tool
-            </button>
+              <Plus size={11} />{i18nT("auto.components.settings.MiseConfigPanel.add_tool")}</button>
           )}
 
           {/* Suggested tool presets */}
           {suggestions.filter(s => !tools[s.name]).length > 0 && (
             <div className="border-t border-gray-100 pt-3 mt-2">
-              <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Suggested tools</span>
+              <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">{i18nT("auto.components.settings.MiseConfigPanel.suggested_tools")}</span>
               <div className="flex flex-wrap items-center gap-1.5 mt-2">
                 {suggestions.filter(s => !tools[s.name]).map(s => (
                   <button
@@ -940,6 +934,7 @@ function EnvEditor({ env, envFile, envPath, readonly, onChange }: {
   env: Record<string, string>; envFile: string; envPath: string[]; readonly: boolean
   onChange: (env: Record<string, string>, envFile: string, envPath: string[]) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const entries = Object.entries(env)
   const [adding, setAdding] = useState(false)
   const [newKey, setNewKey] = useState("")
@@ -966,7 +961,7 @@ function EnvEditor({ env, envFile, envPath, readonly, onChange }: {
         <label className="text-[11px] font-medium text-gray-500 w-20 shrink-0">_.file</label>
         <input
           value={envFile} onChange={(e) => onChange(env, e.target.value, envPath)}
-          readOnly={readonly} placeholder=".env (load from dotenv file)"
+          readOnly={readonly} placeholder={i18nT("auto.components.settings.MiseConfigPanel.env_load_from_dotenv_file")}
           className={inputClassSm + " flex-1"}
         />
       </div>
@@ -976,14 +971,14 @@ function EnvEditor({ env, envFile, envPath, readonly, onChange }: {
         <label className="text-[11px] font-medium text-gray-500 w-20 shrink-0">_.path</label>
         <input
           value={envPath.join(", ")} onChange={(e) => onChange(env, envFile, e.target.value.split(",").map(s => s.trim()).filter(Boolean))}
-          readOnly={readonly} placeholder="./node_modules/.bin (comma-separated PATH additions)"
+          readOnly={readonly} placeholder={i18nT("auto.components.settings.MiseConfigPanel.node_modules_bin_comma_separated_path")}
           className={inputClassSm + " flex-1"}
         />
       </div>
 
       <div className="border-t border-gray-100 pt-3">
         <div className="flex items-center justify-between mb-2">
-          <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">Variables</span>
+          <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">{i18nT("auto.components.settings.MiseConfigPanel.variables")}</span>
           {!readonly && (
             <button onClick={() => setAdding(true)} className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1">
               <Plus size={11} /> add
@@ -991,15 +986,15 @@ function EnvEditor({ env, envFile, envPath, readonly, onChange }: {
           )}
         </div>
         {entries.length === 0 && !adding && (
-          <div className="text-[12px] text-gray-400 italic py-2">No env vars set.</div>
+          <div className="text-[12px] text-gray-400 italic py-2">{i18nT("auto.components.settings.MiseConfigPanel.no_env_vars_set")}</div>
         )}
         {entries.length > 0 && (
           <div className="border border-gray-200 rounded-lg overflow-hidden">
             <table className="w-full text-[13px]">
               <thead>
                 <tr className="border-b border-gray-100 bg-gray-50/50 text-left text-[10px] text-gray-500 uppercase tracking-wider">
-                  <th className="px-3 py-2 font-medium w-1/3">Name</th>
-                  <th className="px-3 py-2 font-medium">Value</th>
+                  <th className="px-3 py-2 font-medium w-1/3">{i18nT("auto.components.settings.MiseConfigPanel.name")}</th>
+                  <th className="px-3 py-2 font-medium">{i18nT("auto.components.settings.MiseConfigPanel.value")}</th>
                   {!readonly && <th className="px-3 py-2 font-medium w-10"></th>}
                 </tr>
               </thead>
@@ -1023,10 +1018,10 @@ function EnvEditor({ env, envFile, envPath, readonly, onChange }: {
         )}
         {!readonly && adding && (
           <div className="flex items-center gap-2 mt-2">
-            <input autoFocus value={newKey} onChange={(e) => setNewKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder="VAR_NAME" className={inputClassSm + " flex-1"} />
+            <input autoFocus value={newKey} onChange={(e) => setNewKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.var_name")} className={inputClassSm + " flex-1"} />
             <input value={newVal} onChange={(e) => setNewVal(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder="value" className={inputClassSm + " flex-1"} />
-            <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-            <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+            <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.MiseConfigPanel.add")}</button>
+            <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.MiseConfigPanel.cancel")}</button>
           </div>
         )}
       </div>
@@ -1040,6 +1035,7 @@ function TasksEditor({ tasks, readonly, onChange }: {
   tasks: Record<string, MiseTask>; readonly: boolean
   onChange: (tasks: Record<string, MiseTask>) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const entries = Object.entries(tasks)
   const [expandedTask, setExpandedTask] = useState<string | null>(null)
   const [adding, setAdding] = useState(false)
@@ -1063,7 +1059,7 @@ function TasksEditor({ tasks, readonly, onChange }: {
   return (
     <div className="space-y-3">
       {entries.length === 0 && !adding && (
-        <div className="text-[12px] text-gray-400 italic py-3">No tasks defined. Add a build or run task.</div>
+        <div className="text-[12px] text-gray-400 italic py-3">{i18nT("auto.components.settings.MiseConfigPanel.no_tasks_defined_add_a_build_or_run_task")}</div>
       )}
       {entries.map(([name, t]) => {
         const isExp = expandedTask === name
@@ -1085,44 +1081,41 @@ function TasksEditor({ tasks, readonly, onChange }: {
             {isExp && (
               <div className="border-t border-gray-100 px-4 py-3 space-y-3 bg-gray-50/30">
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                  <Labeled label="Run command">
-                    <input value={t.run ?? ""} onChange={(e) => update(name, { run: e.target.value })} readOnly={readonly} placeholder="npm run build" className={inputClass} />
+                  <Labeled label={i18nT("auto.components.settings.MiseConfigPanel.run_command")}>
+                    <input value={t.run ?? ""} onChange={(e) => update(name, { run: e.target.value })} readOnly={readonly} placeholder={i18nT("auto.components.settings.MiseConfigPanel.npm_run_build")} className={inputClass} />
                   </Labeled>
-                  <Labeled label="Description">
-                    <input value={t.description ?? ""} onChange={(e) => update(name, { description: e.target.value })} readOnly={readonly} placeholder="Build the project" className={inputClass} />
+                  <Labeled label={i18nT("auto.components.settings.MiseConfigPanel.description")}>
+                    <input value={t.description ?? ""} onChange={(e) => update(name, { description: e.target.value })} readOnly={readonly} placeholder={i18nT("auto.components.settings.MiseConfigPanel.build_the_project")} className={inputClass} />
                   </Labeled>
-                  <Labeled label="Working dir">
+                  <Labeled label={i18nT("auto.components.settings.MiseConfigPanel.working_dir")}>
                     <input value={t.dir ?? ""} onChange={(e) => update(name, { dir: e.target.value })} readOnly={readonly} placeholder="{{config_root}}/frontend" className={inputClass} />
                   </Labeled>
-                  <Labeled label="Run (Windows)">
-                    <input value={t.runWindows ?? ""} onChange={(e) => update(name, { runWindows: e.target.value })} readOnly={readonly} placeholder="npm.cmd run build" className={inputClass} />
+                  <Labeled label={i18nT("auto.components.settings.MiseConfigPanel.run_windows")}>
+                    <input value={t.runWindows ?? ""} onChange={(e) => update(name, { runWindows: e.target.value })} readOnly={readonly} placeholder={i18nT("auto.components.settings.MiseConfigPanel.npm_cmd_run_build")} className={inputClass} />
                   </Labeled>
-                  <Labeled label="Depends on (comma-sep)">
-                    <input value={t.depends?.join(", ") ?? ""} onChange={(e) => update(name, { depends: e.target.value.split(",").map(s => s.trim()).filter(Boolean) })} readOnly={readonly} placeholder="lint, test" className={inputClass} />
+                  <Labeled label={i18nT("auto.components.settings.MiseConfigPanel.depends_on_comma_sep")}>
+                    <input value={t.depends?.join(", ") ?? ""} onChange={(e) => update(name, { depends: e.target.value.split(",").map(s => s.trim()).filter(Boolean) })} readOnly={readonly} placeholder={i18nT("auto.components.settings.MiseConfigPanel.lint_test")} className={inputClass} />
                   </Labeled>
-                  <Labeled label="Wait for (comma-sep)">
+                  <Labeled label={i18nT("auto.components.settings.MiseConfigPanel.wait_for_comma_sep")}>
                     <input value={t.waitFor?.join(", ") ?? ""} onChange={(e) => update(name, { waitFor: e.target.value.split(",").map(s => s.trim()).filter(Boolean) })} readOnly={readonly} placeholder="db:5432" className={inputClass} />
                   </Labeled>
-                  <Labeled label="Sources (comma-sep)">
+                  <Labeled label={i18nT("auto.components.settings.MiseConfigPanel.sources_comma_sep")}>
                     <input value={t.sources?.join(", ") ?? ""} onChange={(e) => update(name, { sources: e.target.value.split(",").map(s => s.trim()).filter(Boolean) })} readOnly={readonly} placeholder="src/**/*.ts" className={inputClass} />
                   </Labeled>
-                  <Labeled label="Outputs (comma-sep)">
+                  <Labeled label={i18nT("auto.components.settings.MiseConfigPanel.outputs_comma_sep")}>
                     <input value={t.outputs?.join(", ") ?? ""} onChange={(e) => update(name, { outputs: e.target.value.split(",").map(s => s.trim()).filter(Boolean) })} readOnly={readonly} placeholder="dist/**/*.js" className={inputClass} />
                   </Labeled>
                 </div>
                 <div className="flex items-center gap-4">
                   <label className="flex items-center gap-2 text-[12px] text-gray-600 cursor-pointer">
-                    <input type="checkbox" checked={t.hide ?? false} onChange={(e) => update(name, { hide: e.target.checked || undefined })} disabled={readonly} className="h-3.5 w-3.5 rounded border-gray-300" />
-                    Hide in <code className="text-[11px] bg-gray-100 px-1 rounded">mise run</code> list
+                    <input type="checkbox" checked={t.hide ?? false} onChange={(e) => update(name, { hide: e.target.checked || undefined })} disabled={readonly} className="h-3.5 w-3.5 rounded border-gray-300" />{i18nT("auto.components.settings.MiseConfigPanel.hide_in")}<code className="text-[11px] bg-gray-100 px-1 rounded">{i18nT("auto.components.settings.MiseConfigPanel.mise_run")}</code> list
                   </label>
                   <label className="flex items-center gap-2 text-[12px] text-gray-600 cursor-pointer">
-                    <input type="checkbox" checked={t.raw ?? false} onChange={(e) => update(name, { raw: e.target.checked || undefined })} disabled={readonly} className="h-3.5 w-3.5 rounded border-gray-300" />
-                    Raw (pass directly to shell)
-                  </label>
+                    <input type="checkbox" checked={t.raw ?? false} onChange={(e) => update(name, { raw: e.target.checked || undefined })} disabled={readonly} className="h-3.5 w-3.5 rounded border-gray-300" />{i18nT("auto.components.settings.MiseConfigPanel.raw_pass_directly_to_shell")}</label>
                 </div>
                 {/* Task env vars */}
                 <details className="text-[11px]">
-                  <summary className="text-gray-400 cursor-pointer hover:text-gray-600">Task environment variables ({Object.keys(t.env ?? {}).length})</summary>
+                  <summary className="text-gray-400 cursor-pointer hover:text-gray-600">{i18nT("auto.components.settings.MiseConfigPanel.task_environment_variables")}{Object.keys(t.env ?? {}).length})</summary>
                   <div className="mt-2 space-y-1">
                     {(Object.entries(t.env ?? {})).map(([ek, ev]) => (
                       <div key={ek} className="flex items-center gap-2">
@@ -1132,7 +1125,7 @@ function TasksEditor({ tasks, readonly, onChange }: {
                           delete cur[ek]
                           cur[e.target.value] = val
                           update(name, { env: cur })
-                        }} readOnly={readonly} placeholder="VAR" className={inputClassSm + " w-40"} />
+                        }} readOnly={readonly} placeholder={i18nT("auto.components.settings.MiseConfigPanel.var")} className={inputClassSm + " w-40"} />
                         <span className="text-gray-400">=</span>
                         <input value={ev} onChange={(e) => {
                           update(name, { env: { ...(t.env ?? {}), [ek]: e.target.value } })
@@ -1149,7 +1142,7 @@ function TasksEditor({ tasks, readonly, onChange }: {
                       <button
                         onClick={() => update(name, { env: { ...(t.env ?? {}), "": "" } })}
                         className="text-[10px] text-gray-400 hover:text-gray-600 inline-flex items-center gap-1 mt-1"
-                      ><Plus size={10} /> add env var</button>
+                      ><Plus size={10} />{i18nT("auto.components.settings.MiseConfigPanel.add_env_var")}</button>
                     )}
                   </div>
                 </details>
@@ -1162,14 +1155,13 @@ function TasksEditor({ tasks, readonly, onChange }: {
         <>
           {adding ? (
             <div className="flex items-center gap-2">
-              <input autoFocus value={newTaskName} onChange={(e) => setNewTaskName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder="task name" className={inputClassSm + " flex-1"} />
-              <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-              <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+              <input autoFocus value={newTaskName} onChange={(e) => setNewTaskName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.task_name")} className={inputClassSm + " flex-1"} />
+              <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.MiseConfigPanel.add")}</button>
+              <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.MiseConfigPanel.cancel")}</button>
             </div>
           ) : (
             <button onClick={() => setAdding(true)} className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1">
-              <Plus size={11} /> add task
-            </button>
+              <Plus size={11} />{i18nT("auto.components.settings.MiseConfigPanel.add_task")}</button>
           )}
         </>
       )}
@@ -1183,6 +1175,7 @@ function AliasEditor({ alias, readonly, onChange }: {
   alias: Record<string, Record<string, string>>; readonly: boolean
   onChange: (alias: Record<string, Record<string, string>>) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const [addingTool, setAddingTool] = useState("")
   const [addingAlias, setAddingAlias] = useState("")
   const [addingVersion, setAddingVersion] = useState("")
@@ -1209,7 +1202,7 @@ function AliasEditor({ alias, readonly, onChange }: {
   return (
     <div className="space-y-3">
       {entries.length === 0 && !showAdd && (
-        <div className="text-[12px] text-gray-400 italic py-3">No aliases. Create version aliases for tools (e.g. node:myapp → 22.11.0).</div>
+        <div className="text-[12px] text-gray-400 italic py-3">{i18nT("auto.components.settings.MiseConfigPanel.no_aliases_create_version_aliases_for_too")}</div>
       )}
       {entries.map(([tool, aliases]) => (
         <div key={tool} className="border border-gray-200 rounded-lg overflow-hidden">
@@ -1233,19 +1226,18 @@ function AliasEditor({ alias, readonly, onChange }: {
           {showAdd ? (
             <div className="border border-gray-200 rounded-lg p-3 space-y-2 bg-gray-50/50">
               <div className="grid grid-cols-3 gap-2">
-                <input autoFocus value={addingTool} onChange={(e) => setAddingTool(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setShowAdd(false) }} placeholder="tool (e.g. node)" className={inputClassSm} />
-                <input value={addingAlias} onChange={(e) => setAddingAlias(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder="alias (e.g. myapp)" className={inputClassSm} />
+                <input autoFocus value={addingTool} onChange={(e) => setAddingTool(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setShowAdd(false) }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.tool_e_g_node")} className={inputClassSm} />
+                <input value={addingAlias} onChange={(e) => setAddingAlias(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.alias_e_g_myapp")} className={inputClassSm} />
                 <input value={addingVersion} onChange={(e) => setAddingVersion(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder="version" className={inputClassSm} />
               </div>
               <div className="flex items-center gap-2">
-                <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-                <button onClick={() => setShowAdd(false)} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+                <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.MiseConfigPanel.add")}</button>
+                <button onClick={() => setShowAdd(false)} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.MiseConfigPanel.cancel")}</button>
               </div>
             </div>
           ) : (
             <button onClick={() => setShowAdd(true)} className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1">
-              <Plus size={11} /> add alias
-            </button>
+              <Plus size={11} />{i18nT("auto.components.settings.MiseConfigPanel.add_alias")}</button>
           )}
         </>
       )}
@@ -1255,30 +1247,31 @@ function AliasEditor({ alias, readonly, onChange }: {
 
 // ── Settings ──
 
-const MISE_SETTINGS: { key: string; label: string; type: "bool" | "string" | "number" | "string[]"; desc: string; placeholder?: string }[] = [
-  { key: "always_keep_download", label: "Always keep download", type: "bool", desc: "Keep downloaded archives after install" },
-  { key: "always_keep_install", label: "Always keep install", type: "bool", desc: "Keep install directory after uninstall" },
-  { key: "legacy_version_file", label: "Legacy version file", type: "bool", desc: "Read .node-version, .python-version, etc." },
-  { key: "jobs", label: "Jobs", type: "number", desc: "Parallel install jobs (default: 4)" },
-  { key: "experimental", label: "Experimental", type: "bool", desc: "Enable experimental features" },
-  { key: "yes", label: "Yes", type: "bool", desc: "Auto-answer yes to prompts" },
-  { key: "quiet", label: "Quiet", type: "bool", desc: "Suppress non-error output" },
-  { key: "verbose", label: "Verbose", type: "bool", desc: "Show extra debug output" },
-  { key: "raw", label: "Raw", type: "bool", desc: "Pass commands directly to shell" },
-  { key: "color", label: "Color", type: "bool", desc: "Enable colored output" },
-  { key: "pipx_uvx", label: "pipx / uvx", type: "bool", desc: "Use uvx for pipx operations" },
-  { key: "python_venv_auto_create", label: "Python venv auto-create", type: "bool", desc: "Auto-create venv when entering dir" },
-  { key: "python_default_packages_file", label: "Python default packages file", type: "string", desc: "Default pip packages file", placeholder: "~/.default-python-packages" },
-  { key: "node_mirror_url", label: "Node mirror URL", type: "string", desc: "Custom nodejs.org mirror" },
-  { key: "python_mirror_url", label: "Python mirror URL", type: "string", desc: "Custom python.org mirror" },
-  { key: "plugin_autoupdate_last_check_duration", label: "Plugin autoupdate check", type: "string", desc: "Duration between update checks", placeholder: "7d" },
-  { key: "trusted_config_paths", label: "Trusted config paths", type: "string[]", desc: "Paths to trust (comma-separated)", placeholder: "/path/to/trusted" },
+const MISE_SETTINGS: { key: string; labelKey: string; type: "bool" | "string" | "number" | "string[]"; descKey: string; placeholder?: string }[] = [
+  { key: "always_keep_download", labelKey: "miseConfig.settings.alwaysKeepDownload.label", type: "bool", descKey: "miseConfig.settings.alwaysKeepDownload.description" },
+  { key: "always_keep_install", labelKey: "miseConfig.settings.alwaysKeepInstall.label", type: "bool", descKey: "miseConfig.settings.alwaysKeepInstall.description" },
+  { key: "legacy_version_file", labelKey: "miseConfig.settings.legacyVersionFile.label", type: "bool", descKey: "miseConfig.settings.legacyVersionFile.description" },
+  { key: "jobs", labelKey: "miseConfig.settings.jobs.label", type: "number", descKey: "miseConfig.settings.jobs.description" },
+  { key: "experimental", labelKey: "miseConfig.settings.experimental.label", type: "bool", descKey: "miseConfig.settings.experimental.description" },
+  { key: "yes", labelKey: "miseConfig.settings.yes.label", type: "bool", descKey: "miseConfig.settings.yes.description" },
+  { key: "quiet", labelKey: "miseConfig.settings.quiet.label", type: "bool", descKey: "miseConfig.settings.quiet.description" },
+  { key: "verbose", labelKey: "miseConfig.settings.verbose.label", type: "bool", descKey: "miseConfig.settings.verbose.description" },
+  { key: "raw", labelKey: "miseConfig.settings.raw.label", type: "bool", descKey: "miseConfig.settings.raw.description" },
+  { key: "color", labelKey: "miseConfig.settings.color.label", type: "bool", descKey: "miseConfig.settings.color.description" },
+  { key: "pipx_uvx", labelKey: "miseConfig.settings.pipxUvx.label", type: "bool", descKey: "miseConfig.settings.pipxUvx.description" },
+  { key: "python_venv_auto_create", labelKey: "miseConfig.settings.pythonVenvAutoCreate.label", type: "bool", descKey: "miseConfig.settings.pythonVenvAutoCreate.description" },
+  { key: "python_default_packages_file", labelKey: "miseConfig.settings.pythonDefaultPackagesFile.label", type: "string", descKey: "miseConfig.settings.pythonDefaultPackagesFile.description", placeholder: "~/.default-python-packages" },
+  { key: "node_mirror_url", labelKey: "miseConfig.settings.nodeMirrorUrl.label", type: "string", descKey: "miseConfig.settings.nodeMirrorUrl.description" },
+  { key: "python_mirror_url", labelKey: "miseConfig.settings.pythonMirrorUrl.label", type: "string", descKey: "miseConfig.settings.pythonMirrorUrl.description" },
+  { key: "plugin_autoupdate_last_check_duration", labelKey: "miseConfig.settings.pluginAutoupdateCheck.label", type: "string", descKey: "miseConfig.settings.pluginAutoupdateCheck.description", placeholder: "7d" },
+  { key: "trusted_config_paths", labelKey: "miseConfig.settings.trustedConfigPaths.label", type: "string[]", descKey: "miseConfig.settings.trustedConfigPaths.description", placeholder: "/path/to/trusted" },
 ]
 
 function SettingsEditor({ settings, readonly, onChange }: {
   settings: Record<string, any>; readonly: boolean
   onChange: (settings: Record<string, any>) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const update = (key: string, val: any) => {
     if (val === null || val === "" || val === undefined || (typeof val === "boolean" && val === true)) {
       // For booleans, we use the default (true is mise default for most, so remove key)
@@ -1303,10 +1296,10 @@ function SettingsEditor({ settings, readonly, onChange }: {
           <div key={s.key} className="flex items-start gap-3 py-1.5 border-b border-gray-50">
             <div className="flex-1 min-w-0">
               <div className="flex items-center gap-2">
-                <code className="text-[12px] text-gray-800">{s.label}</code>
+                <code className="text-[12px] text-gray-800">{i18nT(s.labelKey)}</code>
                 {!isSet && <span className="text-[9px] text-gray-300">default</span>}
               </div>
-              <div className="text-[10px] text-gray-400">{s.desc}</div>
+              <div className="text-[10px] text-gray-400">{i18nT(s.descKey)}</div>
             </div>
             <div className="shrink-0">
               {s.type === "bool" ? (
@@ -1331,7 +1324,7 @@ function SettingsEditor({ settings, readonly, onChange }: {
       {/* Unknown/custom settings */}
       {unknownSettings.length > 0 && (
         <div className="border-t border-gray-200 pt-3 mt-3">
-          <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">Custom</span>
+          <span className="text-[10px] font-semibold text-gray-400 uppercase tracking-wider">{i18nT("auto.components.settings.MiseConfigPanel.custom")}</span>
           {unknownSettings.map(([k, v]) => (
             <div key={k} className="flex items-center gap-2 mt-2">
               <input value={k} readOnly className={inputClassSm + " w-40"} />
@@ -1351,17 +1344,18 @@ function SettingsEditor({ settings, readonly, onChange }: {
 }
 
 function AddCustomSetting({ onAdd }: { onAdd: (key: string, val: string) => void }) {
+  const { t: i18nT } = useTranslation()
   const [adding, setAdding] = useState(false)
   const [key, setKey] = useState("")
   const [val, setVal] = useState("")
   const add = () => { const k = key.trim(); if (!k) return; onAdd(k, val); setKey(""); setVal(""); setAdding(false) }
-  if (!adding) return <button onClick={() => setAdding(true)} className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1"><Plus size={11} /> add custom setting</button>
+  if (!adding) return <button onClick={() => setAdding(true)} className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1"><Plus size={11} />{i18nT("auto.components.settings.MiseConfigPanel.add_custom_setting")}</button>
   return (
     <div className="flex items-center gap-2 mt-2">
-      <input autoFocus value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder="setting key" className={inputClassSm + " flex-1"} />
+      <input autoFocus value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.setting_key")} className={inputClassSm + " flex-1"} />
       <input value={val} onChange={(e) => setVal(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder="value" className={inputClassSm + " flex-1"} />
-      <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-      <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+      <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.MiseConfigPanel.add")}</button>
+      <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.MiseConfigPanel.cancel")}</button>
     </div>
   )
 }
@@ -1372,6 +1366,7 @@ function PluginsEditor({ plugins, readonly, onChange }: {
   plugins: Record<string, string>; readonly: boolean
   onChange: (plugins: Record<string, string>) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const entries = Object.entries(plugins)
   const [adding, setAdding] = useState(false)
   const [newName, setNewName] = useState("")
@@ -1390,15 +1385,15 @@ function PluginsEditor({ plugins, readonly, onChange }: {
   return (
     <div className="space-y-3">
       {entries.length === 0 && !adding && (
-        <div className="text-[12px] text-gray-400 italic py-3">No plugins. Add asdf-compatible plugin sources for tools not in the default registry.</div>
+        <div className="text-[12px] text-gray-400 italic py-3">{i18nT("auto.components.settings.MiseConfigPanel.no_plugins_add_asdf_compatible_plugin_sou")}</div>
       )}
       {entries.length > 0 && (
         <div className="border border-gray-200 rounded-lg overflow-hidden">
           <table className="w-full text-[13px]">
             <thead>
               <tr className="border-b border-gray-100 bg-gray-50/50 text-left text-[10px] text-gray-500 uppercase tracking-wider">
-                <th className="px-3 py-2 font-medium">Plugin</th>
-                <th className="px-3 py-2 font-medium">URL</th>
+                <th className="px-3 py-2 font-medium">{i18nT("auto.components.settings.MiseConfigPanel.plugin")}</th>
+                <th className="px-3 py-2 font-medium">{i18nT("auto.components.settings.MiseConfigPanel.url")}</th>
                 {!readonly && <th className="px-3 py-2 font-medium w-10"></th>}
               </tr>
             </thead>
@@ -1425,18 +1420,17 @@ function PluginsEditor({ plugins, readonly, onChange }: {
           {adding ? (
             <div className="border border-gray-200 rounded-lg p-3 space-y-2 bg-gray-50/50">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
-                <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder="plugin name (e.g. rust)" className={inputClassSm} />
-                <input value={newUrl} onChange={(e) => setNewUrl(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder="git URL (or leave empty for default)" className={inputClassSm} />
+                <input autoFocus value={newName} onChange={(e) => setNewName(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.plugin_name_e_g_rust")} className={inputClassSm} />
+                <input value={newUrl} onChange={(e) => setNewUrl(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.git_url_or_leave_empty_for_default")} className={inputClassSm} />
               </div>
               <div className="flex items-center gap-2">
-                <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-                <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+                <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.MiseConfigPanel.add")}</button>
+                <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.MiseConfigPanel.cancel")}</button>
               </div>
             </div>
           ) : (
             <button onClick={() => setAdding(true)} className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1">
-              <Plus size={11} /> add plugin
-            </button>
+              <Plus size={11} />{i18nT("auto.components.settings.MiseConfigPanel.add_plugin")}</button>
           )}
         </>
       )}
@@ -1452,6 +1446,7 @@ function HooksEditor({ hooks, readonly, onChange }: {
   hooks: Record<string, string>; readonly: boolean
   onChange: (hooks: Record<string, string>) => void
 }) {
+  const { t: i18nT } = useTranslation()
   const update = (event: string, cmd: string) => {
     if (!cmd.trim()) {
       const { [event]: _, ...rest } = hooks
@@ -1463,9 +1458,7 @@ function HooksEditor({ hooks, readonly, onChange }: {
 
   return (
     <div className="space-y-3">
-      <div className="text-[11px] text-gray-500 mb-2">
-        Commands that run on lifecycle events. Use <code className="bg-gray-100 px-1 rounded text-[10px]">{`{{env.PWD}}`}</code> for template variables.
-      </div>
+      <div className="text-[11px] text-gray-500 mb-2">{i18nT("auto.components.settings.MiseConfigPanel.commands_that_run_on_lifecycle_events_use")}<code className="bg-gray-100 px-1 rounded text-[10px]">{`{{env.PWD}}`}</code>{i18nT("auto.components.settings.MiseConfigPanel.for_template_variables")}</div>
       {HOOK_EVENTS.map((event) => (
         <div key={event} className="flex items-center gap-3">
           <code className="text-[11px] font-medium text-gray-600 w-24 shrink-0">{event}</code>
@@ -1492,17 +1485,18 @@ function HooksEditor({ hooks, readonly, onChange }: {
 }
 
 function AddCustomHook({ onAdd }: { onAdd: (key: string, val: string) => void }) {
+  const { t: i18nT } = useTranslation()
   const [adding, setAdding] = useState(false)
   const [key, setKey] = useState("")
   const [val, setVal] = useState("")
   const add = () => { const k = key.trim(); if (!k) return; onAdd(k, val); setKey(""); setVal(""); setAdding(false) }
-  if (!adding) return <button onClick={() => setAdding(true)} className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 mt-1"><Plus size={11} /> add custom hook</button>
+  if (!adding) return <button onClick={() => setAdding(true)} className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 mt-1"><Plus size={11} />{i18nT("auto.components.settings.MiseConfigPanel.add_custom_hook")}</button>
   return (
     <div className="flex items-center gap-2 mt-1">
-      <input autoFocus value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder="hook event" className={inputClassSm + " w-32"} />
+      <input autoFocus value={key} onChange={(e) => setKey(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add(); if (e.key === "Escape") setAdding(false) }} placeholder={i18nT("auto.components.settings.MiseConfigPanel.hook_event")} className={inputClassSm + " w-32"} />
       <input value={val} onChange={(e) => setVal(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) add() }} placeholder="command" className={inputClassSm + " flex-1"} />
-      <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">Add</button>
-      <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">Cancel</button>
+      <button onClick={add} className="px-3 h-7 rounded bg-gray-900 text-white text-[11px] font-medium hover:bg-gray-800">{i18nT("auto.components.settings.MiseConfigPanel.add")}</button>
+      <button onClick={() => setAdding(false)} className="text-[11px] text-gray-400 hover:text-gray-600">{i18nT("auto.components.settings.MiseConfigPanel.cancel")}</button>
     </div>
   )
 }

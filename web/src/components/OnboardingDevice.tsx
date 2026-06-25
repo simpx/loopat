@@ -5,6 +5,7 @@
  * the repo is imported, re-checks the gate to advance.
  */
 import { useEffect, useRef, useState } from "react"
+import { Trans, useTranslation } from "react-i18next"
 import { deviceStart, devicePoll, getOnboarding, type OnboardingStatus } from "../api"
 import { PersonalRepoPanel } from "./dialog/PersonalRepoPanel"
 
@@ -29,6 +30,7 @@ export function OnboardingDevice({
   show: { title: string; description?: string }
   onAdvance: (next: OnboardingStatus) => void
 }) {
+  const { t } = useTranslation()
   const [code, setCode] = useState<{ user_code: string; verification_uri: string; device_code: string; interval: number } | null>(null)
   const [token, setToken] = useState<string | null>(null)
   const [error, setError] = useState("")
@@ -62,7 +64,7 @@ export function OnboardingDevice({
   if (token) {
     return (
       <div className="max-w-2xl mx-auto mt-12 px-6 py-8 rounded-lg border border-gray-200 bg-white shadow-sm">
-        <div className="text-2xl mb-4">选择个人仓库</div>
+        <div className="text-2xl mb-4">{t("onboarding.selectPersonalRepo")}</div>
         <PersonalRepoPanel initialToken={token} onDone={() => getOnboarding().then((s) => s && onAdvance(s))} />
       </div>
     )
@@ -75,30 +77,32 @@ export function OnboardingDevice({
 
       {!code ? (
         <button onClick={start} className="px-4 h-9 rounded text-sm bg-gray-900 text-white hover:bg-gray-700">
-          用 GitHub 登录 →
+          {t("onboarding.loginWithGitHub")}
         </button>
       ) : (
         <div className="flex flex-col gap-3">
-          <p className="text-sm text-gray-600">1. 记下/复制这个码:</p>
+          <p className="text-sm text-gray-600">{t("onboarding.step1CopyCode")}</p>
           <div className="flex items-center gap-3">
             <code className="text-2xl font-mono tracking-widest bg-gray-50 border border-gray-200 rounded px-4 py-2">{code.user_code}</code>
             <button
               onClick={async () => { if (await copyText(code.user_code)) { setCopied(true); setTimeout(() => setCopied(false), 1500) } }}
               className="text-xs text-gray-500 hover:text-gray-800"
             >
-              {copied ? "已复制" : "复制"}
+              {copied ? t("common.copied") : t("common.copy")}
             </button>
           </div>
-          <p className="text-sm text-gray-600">2. 打开 GitHub 输码授权,完成后<b>回到本标签页</b>,会自动继续:</p>
+          <p className="text-sm text-gray-600">
+            <Trans i18nKey="onboarding.step2Authorize" components={{ b: <b /> }} />
+          </p>
           <a
             href={code.verification_uri}
             target="_blank"
             rel="noreferrer"
             className="w-fit px-4 h-9 inline-flex items-center rounded text-sm bg-gray-900 text-white hover:bg-gray-700"
           >
-            打开 GitHub 授权 →
+            {t("onboarding.openGitHubAuth")}
           </a>
-          {waiting && <p className="text-xs text-gray-400">⏳ 等待授权…授权后回到这里,会自动让你选个人仓库,别关页面。</p>}
+          {waiting && <p className="text-xs text-gray-400">{t("onboarding.waitingAuth")}</p>}
         </div>
       )}
 

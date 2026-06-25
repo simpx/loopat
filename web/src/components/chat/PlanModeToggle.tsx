@@ -10,6 +10,7 @@ import {
 } from "lucide-react";
 import { Popover, PopoverContent, PopoverTrigger, PopoverClose } from "@/components/ui/popover";
 import { cn } from "@/lib/utils";
+import { useTranslation } from "react-i18next"
 
 /**
  * Mirrors the SDK PermissionMode union. Kept in sync with
@@ -26,8 +27,8 @@ export type PermissionMode =
 
 const MODES: {
   id: PermissionMode;
-  label: string;
-  description: string;
+  labelKey: string;
+  descriptionKey: string;
   icon: React.ElementType;
   color: string;
   activeBg: string;
@@ -36,8 +37,8 @@ const MODES: {
 }[] = [
   {
     id: "bypassPermissions",
-    label: "YOLO",
-    description: "Sandboxed — safe to proceed freely",
+    labelKey: "permissionMode.bypassPermissions.label",
+    descriptionKey: "permissionMode.bypassPermissions.description",
     icon: Zap,
     color: "text-green-600",
     activeBg: "bg-green-50",
@@ -46,8 +47,8 @@ const MODES: {
   },
   {
     id: "auto",
-    label: "Auto",
-    description: "Fully automatic, minimal prompts",
+    labelKey: "permissionMode.auto.label",
+    descriptionKey: "permissionMode.auto.description",
     icon: Sparkles,
     color: "text-amber-600",
     activeBg: "bg-amber-50",
@@ -56,8 +57,8 @@ const MODES: {
   },
   {
     id: "dontAsk",
-    label: "Don't Ask",
-    description: "Skip most confirmations",
+    labelKey: "permissionMode.dontAsk.label",
+    descriptionKey: "permissionMode.dontAsk.description",
     icon: FastForward,
     color: "text-blue-600",
     activeBg: "bg-blue-50",
@@ -66,8 +67,8 @@ const MODES: {
   },
   {
     id: "acceptEdits",
-    label: "Accept Edits",
-    description: "Auto-approve file edits, ask for rest",
+    labelKey: "permissionMode.acceptEdits.label",
+    descriptionKey: "permissionMode.acceptEdits.description",
     icon: PenLine,
     color: "text-yellow-600",
     activeBg: "bg-yellow-50",
@@ -76,8 +77,8 @@ const MODES: {
   },
   {
     id: "plan",
-    label: "Plan",
-    description: "Plan first, then implement step by step",
+    labelKey: "permissionMode.plan.label",
+    descriptionKey: "permissionMode.plan.description",
     icon: ClipboardList,
     color: "text-purple-600",
     activeBg: "bg-purple-50",
@@ -86,8 +87,8 @@ const MODES: {
   },
   {
     id: "default",
-    label: "Default",
-    description: "Ask before each edit (safest)",
+    labelKey: "permissionMode.default.label",
+    descriptionKey: "permissionMode.default.description",
     icon: Shield,
     color: "text-gray-600",
     activeBg: "bg-gray-50",
@@ -107,10 +108,12 @@ export default function PlanModeToggle({
   onChange,
   className = "",
 }: PlanModeToggleProps) {
+  const { t: i18nT } = useTranslation()
   const [open, setOpen] = useState(false);
   const current = MODES.find((m) => m.id === mode) ?? MODES[0];
   const CurrentIcon = current.icon;
   const isDefault = mode === "bypassPermissions";
+  const currentLabel = i18nT(current.labelKey);
 
   return (
     <Popover open={open} onOpenChange={setOpen}>
@@ -124,22 +127,22 @@ export default function PlanModeToggle({
               : `${current.activeBorder} ${current.activeBg} ${current.color} ${current.activeHover}`,
             className,
           )}
-          title={`Mode: ${current.label}`}
-          aria-label="Select permission mode"
+          title={i18nT("permissionMode.modeTitle", { mode: currentLabel })}
+          aria-label={i18nT("auto.components.chat.PlanModeToggle.select_permission_mode")}
         >
           <CurrentIcon className={cn("h-3 w-3", current.color)} />
-          <span className="hidden font-medium sm:inline">{current.label}</span>
+          <span className="hidden font-medium sm:inline">{currentLabel}</span>
         </button>
       </PopoverTrigger>
 
       <PopoverContent className="w-56">
         <div className="flex items-center justify-between border-b border-gray-200 p-3">
-          <h3 className="text-sm font-semibold text-gray-900">Permission Mode</h3>
+          <h3 className="text-sm font-semibold text-gray-900">{i18nT("auto.components.chat.PlanModeToggle.permission_mode")}</h3>
           <PopoverClose asChild>
             <button
               type="button"
               className="rounded p-1 hover:bg-gray-100"
-              aria-label="Close"
+              aria-label={i18nT("auto.components.chat.PlanModeToggle.close")}
             >
               <X className="h-4 w-4 text-gray-500" />
             </button>
@@ -173,15 +176,13 @@ export default function PlanModeToggle({
                           isSelected ? "text-gray-900" : "text-gray-700",
                         )}
                       >
-                        {m.label}
+                        {i18nT(m.labelKey)}
                       </span>
                       {isSelected && (
-                        <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[9px] text-blue-700">
-                          Active
-                        </span>
+                        <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[9px] text-blue-700">{i18nT("auto.components.chat.PlanModeToggle.active")}</span>
                       )}
                     </div>
-                    <p className="text-xs text-gray-500">{m.description}</p>
+                    <p className="text-xs text-gray-500">{i18nT(m.descriptionKey)}</p>
                   </div>
                 </div>
               </button>

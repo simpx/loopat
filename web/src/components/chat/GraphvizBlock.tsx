@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { cn } from "@/lib/utils";
 import { sanitizeSvg } from "@/lib/sanitizeSvg";
 import { useDebouncedRender } from "@/lib/useDebouncedRender";
+import { useTranslation } from "react-i18next"
 
 interface VizInstance {
   renderSVGElement(input: string): SVGSVGElement;
@@ -40,6 +41,7 @@ const headerButton =
   "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-gray-400 transition-colors hover:bg-gray-700 hover:text-gray-200";
 
 export const GraphvizBlock = ({ code }: SyntaxHighlighterProps) => {
+  const { t: i18nT } = useTranslation()
   const [showSource, setShowSource] = useState(false);
   const [vizReady, setVizReady] = useState(false);
 
@@ -79,7 +81,7 @@ export const GraphvizBlock = ({ code }: SyntaxHighlighterProps) => {
           ) : (
             <CodeIcon className="h-3 w-3" />
           )}
-          <span>{sourceVisible ? "Preview" : "Source"}</span>
+          <span>{sourceVisible ? i18nT("auto.components.chat.GraphvizBlock.preview") : i18nT("auto.components.chat.GraphvizBlock.source")}</span>
         </button>
       </div>
 
@@ -97,9 +99,9 @@ export const GraphvizBlock = ({ code }: SyntaxHighlighterProps) => {
       ) : (
         <div className="p-3">
           {!html && !vizReady ? (
-            <div className="text-gray-500 text-xs">Loading Graphviz…</div>
+            <div className="text-gray-500 text-xs">{i18nT("auto.components.chat.GraphvizBlock.loading_graphviz")}</div>
           ) : isLoading && !html ? (
-            <div className="text-gray-500 text-xs">Rendering diagram…</div>
+            <div className="text-gray-500 text-xs">{i18nT("auto.components.chat.GraphvizBlock.rendering_diagram")}</div>
           ) : (
             <div
               className="flex justify-center [&>svg]:h-auto [&>svg]:max-w-full"

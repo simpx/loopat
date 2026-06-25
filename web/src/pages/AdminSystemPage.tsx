@@ -17,8 +17,10 @@ import {
   type AdminSystemInfo,
 } from "../api"
 import { useWorkspace } from "../ctx"
+import { useTranslation } from "react-i18next"
 
 export function AdminSystemPage() {
+  const { t: i18nT } = useTranslation()
   const navigate = useNavigate()
   const ws = useWorkspace()
   const isAdmin = ws.currentUser?.role === "admin"
@@ -34,7 +36,7 @@ export function AdminSystemPage() {
   const refresh = useCallback(async () => {
     const next = await getAdminSystem()
     if (next) setInfo(next)
-    else setError("forbidden or server unreachable")
+    else setError(i18nT("auto.pages.AdminSystemPage.forbidden_or_server_unreachable"))
     setLoading(false)
   }, [])
 
@@ -47,9 +49,7 @@ export function AdminSystemPage() {
 
   if (!isAdmin) {
     return (
-      <div className="h-full flex items-center justify-center text-sm text-gray-500">
-        admin only.&nbsp;
-        <button className="underline" onClick={() => navigate("/loop")}>back</button>
+      <div className="h-full flex items-center justify-center text-sm text-gray-500">{i18nT("auto.pages.AdminSystemPage.admin_only_nbsp")}<button className="underline" onClick={() => navigate("/loop")}>back</button>
       </div>
     )
   }
@@ -100,8 +100,8 @@ export function AdminSystemPage() {
           >
             <ArrowLeft className="w-4 h-4" />
           </button>
-          <h1 className="text-lg font-semibold text-gray-900">Platform</h1>
-          <span className="text-xs text-gray-400 ml-auto">refreshes every 5s</span>
+          <h1 className="text-lg font-semibold text-gray-900">{i18nT("auto.pages.AdminSystemPage.platform")}</h1>
+          <span className="text-xs text-gray-400 ml-auto">{i18nT("auto.pages.AdminSystemPage.refreshes_every_5s")}</span>
         </div>
 
         {loading && !info && (
@@ -116,7 +116,7 @@ export function AdminSystemPage() {
 
         {info && (
           <>
-            <Card icon={<GitBranch className="w-4 h-4" />} title="Version">
+            <Card icon={<GitBranch className="w-4 h-4" />} title={i18nT("auto.pages.AdminSystemPage.version")}>
               <div className="flex flex-col gap-1 text-sm">
                 <div className="text-gray-700">
                   <span className="text-gray-400 mr-2">branch</span>
@@ -126,13 +126,12 @@ export function AdminSystemPage() {
                   <span className="font-mono">{info.version.commit.slice(0, 7)}</span>
                 </div>
                 {info.version.behindBy > 0 ? (
-                  <div className="text-amber-700 text-xs">
-                    behind by {info.version.behindBy} commit{info.version.behindBy === 1 ? "" : "s"} —{" "}
+                  <div className="text-amber-700 text-xs">{i18nT("auto.pages.AdminSystemPage.behind_by")}{info.version.behindBy} commit{info.version.behindBy === 1 ? "" : "s"} —{" "}
                     <span className="font-mono">{info.version.latestCommit?.slice(0, 7)}</span>{" "}
                     "{info.version.latestMessage}"
                   </div>
                 ) : (
-                  <div className="text-xs text-emerald-700">up to date</div>
+                  <div className="text-xs text-emerald-700">{i18nT("auto.pages.AdminSystemPage.up_to_date")}</div>
                 )}
                 <div className="mt-2">
                   <button
@@ -141,28 +140,28 @@ export function AdminSystemPage() {
                     className="text-xs px-2.5 py-1 rounded border border-gray-300 hover:bg-gray-100 disabled:opacity-50 inline-flex items-center gap-1.5"
                   >
                     <RefreshCw className={`w-3 h-3 ${checking ? "animate-spin" : ""}`} />
-                    {checking ? "checking…" : "Check for updates"}
+                    {checking ? "checking…" : i18nT("auto.pages.AdminSystemPage.check_for_updates")}
                   </button>
                 </div>
               </div>
             </Card>
 
-            <Card icon={<Activity className="w-4 h-4" />} title="Activity">
+            <Card icon={<Activity className="w-4 h-4" />} title={i18nT("auto.pages.AdminSystemPage.activity")}>
               <div className="grid grid-cols-2 sm:grid-cols-4 gap-3 text-sm mb-3">
-                <Stat label="Active loops" value={info.activity.activeLoops} />
-                <Stat label="Active users" value={info.activity.activeUsers} />
-                <Stat label="Live WS" value={info.activity.totalWs} />
-                <Stat label="SDK streaming" value={info.activity.totalGenerating} />
+                <Stat label={i18nT("auto.pages.AdminSystemPage.active_loops")} value={info.activity.activeLoops} />
+                <Stat label={i18nT("auto.pages.AdminSystemPage.active_users")} value={info.activity.activeUsers} />
+                <Stat label={i18nT("auto.pages.AdminSystemPage.live_ws")} value={info.activity.totalWs} />
+                <Stat label={i18nT("auto.pages.AdminSystemPage.sdk_streaming")} value={info.activity.totalGenerating} />
               </div>
               {info.activity.loops.length === 0 ? (
-                <div className="text-xs text-gray-400 text-center py-3">no active loops</div>
+                <div className="text-xs text-gray-400 text-center py-3">{i18nT("auto.pages.AdminSystemPage.no_active_loops")}</div>
               ) : (
                 <table className="w-full text-xs">
                   <thead className="text-gray-400 border-b border-gray-200">
                     <tr>
                       <th className="text-left font-normal py-1.5 pr-2">title</th>
                       <th className="text-left font-normal py-1.5 pr-2">driver</th>
-                      <th className="text-right font-normal py-1.5 pr-2">WS</th>
+                      <th className="text-right font-normal py-1.5 pr-2">{i18nT("auto.pages.AdminSystemPage.ws")}</th>
                       <th className="text-left font-normal py-1.5">state</th>
                     </tr>
                   </thead>
@@ -176,9 +175,9 @@ export function AdminSystemPage() {
                           {l.generating ? (
                             <span className="text-blue-600">streaming…</span>
                           ) : l.lastMsgAgeSec >= 0 && l.lastMsgAgeSec < 60 ? (
-                            <span className="text-emerald-600">msg {l.lastMsgAgeSec}s ago</span>
+                            <span className="text-emerald-600">msg {l.lastMsgAgeSec}{i18nT("auto.pages.AdminSystemPage.s_ago")}</span>
                           ) : (
-                            <span className="text-gray-400">idle (attached)</span>
+                            <span className="text-gray-400">{i18nT("auto.pages.AdminSystemPage.idle_attached")}</span>
                           )}
                         </td>
                       </tr>
@@ -188,7 +187,7 @@ export function AdminSystemPage() {
               )}
             </Card>
 
-            <Card icon={<Download className="w-4 h-4" />} title="Update">
+            <Card icon={<Download className="w-4 h-4" />} title={i18nT("auto.pages.AdminSystemPage.update")}>
               <div className="flex flex-col gap-2 text-sm">
                 <button
                   onClick={pull}
@@ -198,13 +197,11 @@ export function AdminSystemPage() {
                     (info.activity.activeLoops > 0 ? "bg-amber-600 hover:bg-amber-700" : "bg-gray-900 hover:bg-gray-700")
                   }
                 >
-                  {pulling ? "pulling…" : info.version.behindBy === 0 ? "Pull latest (nothing to pull)" : "Pull latest"}
+                  {pulling ? "pulling…" : info.version.behindBy === 0 ? i18nT("auto.pages.AdminSystemPage.pull_latest_nothing_to_pull") : i18nT("auto.pages.AdminSystemPage.pull_latest")}
                 </button>
                 {info.activity.activeLoops > 0 && info.version.behindBy > 0 && (
                   <div className="text-xs text-amber-700">
-                    {info.activity.activeLoops} loop(s) active — bun --hot reloads code in-place.
-                    Dep / schema changes need a manual restart.
-                  </div>
+                    {info.activity.activeLoops}{i18nT("auto.pages.AdminSystemPage.loop_s_active_bun_hot_reloads_code_in")}</div>
                 )}
                 {lastPullResult && (
                   <pre className={

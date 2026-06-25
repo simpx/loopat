@@ -5,6 +5,7 @@
  * returns next — until `done`. loopat knows nothing about what the fields mean.
  */
 import { useState } from "react"
+import { useTranslation } from "react-i18next"
 import { submitOnboarding, type OnboardingForm as Form, type OnboardingStatus } from "../api"
 
 export function OnboardingForm({
@@ -16,6 +17,7 @@ export function OnboardingForm({
   // re-renders the next form, or clears the gate when done.
   onAdvance: (next: OnboardingStatus) => void
 }) {
+  const { t } = useTranslation()
   const [values, setValues] = useState<Record<string, string>>(() => {
     const init: Record<string, string> = {}
     for (const f of form.fields) if (f.value) init[f.name] = f.value
@@ -67,7 +69,7 @@ export function OnboardingForm({
                   rel="noreferrer"
                   className="text-xs text-blue-600 hover:text-blue-800"
                 >
-                  获取 →
+                  {t("common.get")}
                 </a>
               )}
             </div>
@@ -92,10 +94,10 @@ export function OnboardingForm({
           disabled={!canSubmit || saving}
           className="px-4 h-9 rounded text-sm bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40 disabled:cursor-not-allowed"
         >
-          {saving ? "处理中…" : form.submitLabel ?? "继续 →"}
+          {saving ? t("common.processing") : form.submitLabel ?? t("common.continue")}
         </button>
         {form.require === "any" && form.fields.length > 1 && (
-          <span className="text-xs text-gray-400">至少填一个</span>
+          <span className="text-xs text-gray-400">{t("common.fillAtLeastOne")}</span>
         )}
       </div>
     </div>

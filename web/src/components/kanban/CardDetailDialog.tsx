@@ -10,6 +10,7 @@ import {
   type KanbanCard,
 } from "../../api"
 import { TopicChip } from "../TopicChip"
+import { useTranslation } from "react-i18next"
 
 type SubtaskItem = { text: string; done: boolean }
 
@@ -35,6 +36,7 @@ export function CardDetailDialog({
 }: {
   board: string; card: KanbanCard; colFilename: string; onClose: () => void; onSaved: () => void; onDeleted: () => void
 }) {
+  const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
   const navigate = useNavigate()
   const loggedIn = !!ws.currentUser
@@ -79,7 +81,7 @@ export function CardDetailDialog({
   }
 
   async function handleDelete() {
-    if (!confirm("Delete this card?")) return
+    if (!confirm(i18nT("auto.components.kanban.CardDetailDialog.delete_this_card"))) return
     setDeleting(true)
     await deleteKanbanCard(board, colFilename, card.cid)
     setDeleting(false)
@@ -91,7 +93,7 @@ export function CardDetailDialog({
     const r = await assignKanbanDriver(board, colFilename, card.cid)
     setAssigning(false)
     if (r.ok) { onSaved() }
-    else { alert("No associated loop on this card") }
+    else { alert(i18nT("auto.components.kanban.CardDetailDialog.no_associated_loop_on_this_card")) }
   }
 
   function handleCreateLoop() {
@@ -118,7 +120,7 @@ export function CardDetailDialog({
 
           {/* subtasks */}
           <div className="space-y-1.5">
-            <div className="text-[10px] text-gray-400 uppercase tracking-wider">Subtasks</div>
+            <div className="text-[10px] text-gray-400 uppercase tracking-wider">{i18nT("auto.components.kanban.CardDetailDialog.subtasks")}</div>
             {subtasks.map((st, i) => (
               <div key={i} className="flex items-center gap-2">
                 <button type="button" onClick={() => toggleSub(i)}
@@ -130,12 +132,12 @@ export function CardDetailDialog({
                 <button type="button" onClick={() => removeSub(i)} className="text-gray-400 hover:text-red-500 text-sm shrink-0">×</button>
               </div>
             ))}
-            <button type="button" onClick={addSub} className="flex items-center gap-1 text-[11px] text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded px-2 py-0.5 -ml-1 transition-colors">+ Add subtask</button>
+            <button type="button" onClick={addSub} className="flex items-center gap-1 text-[11px] text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded px-2 py-0.5 -ml-1 transition-colors">{i18nT("auto.components.kanban.CardDetailDialog.add_subtask")}</button>
           </div>
 
           {/* tags */}
           <div className="space-y-1.5">
-            <div className="text-[10px] text-gray-400 uppercase tracking-wider">Tags</div>
+            <div className="text-[10px] text-gray-400 uppercase tracking-wider">{i18nT("auto.components.kanban.CardDetailDialog.tags")}</div>
             <div className="flex items-center gap-1 flex-wrap">
               {topics.map((t) => (
                 <TopicChip key={t} name={t} onClick={() => navigate(`/topic/${encodeURIComponent(t)}`)} onEdit={() => removeTopic(t)} />
@@ -147,13 +149,11 @@ export function CardDetailDialog({
                     onBlur={() => { setAddingTag(false); setNewTopic("") }}
                     className="w-20 text-[11px] border border-gray-300 rounded px-1.5 py-0.5 outline-none focus:border-gray-400" placeholder="tag" />
                   <button type="button" onMouseDown={(e) => e.preventDefault()} onClick={() => { addTopic(); setAddingTag(false) }}
-                    className="text-[11px] text-gray-500 hover:text-gray-700">Add</button>
+                    className="text-[11px] text-gray-500 hover:text-gray-700">{i18nT("auto.components.kanban.CardDetailDialog.add")}</button>
                 </span>
               ) : (
                 <button type="button" onClick={() => setAddingTag(true)}
-                  className="flex items-center gap-1 text-[11px] text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded px-2 py-0.5 transition-colors">
-                  + Add tag
-                </button>
+                  className="flex items-center gap-1 text-[11px] text-gray-400 hover:text-gray-600 hover:bg-gray-100 rounded px-2 py-0.5 transition-colors">{i18nT("auto.components.kanban.CardDetailDialog.add_tag")}</button>
               )}
             </div>
           </div>
@@ -163,22 +163,22 @@ export function CardDetailDialog({
 
           {/* form fields */}
           <div className="grid grid-cols-2 gap-3">
-            <Field label="Priority">
+            <Field label={i18nT("auto.components.kanban.CardDetailDialog.priority")}>
               <select value={priority} onChange={(e) => setPriority(e.target.value)}
                 className="w-full text-[12px] border border-gray-300 rounded px-2 py-1 outline-none focus:border-gray-500">
-                <option value="">---</option><option value="P0">P0</option><option value="P1">P1</option><option value="P2">P2</option><option value="P3">P3</option>
+                <option value="">---</option><option value="P0">{i18nT("auto.components.kanban.CardDetailDialog.p0")}</option><option value="P1">{i18nT("auto.components.kanban.CardDetailDialog.p1")}</option><option value="P2">{i18nT("auto.components.kanban.CardDetailDialog.p2")}</option><option value="P3">{i18nT("auto.components.kanban.CardDetailDialog.p3")}</option>
               </select>
             </Field>
-            <Field label="Assignee">
+            <Field label={i18nT("auto.components.kanban.CardDetailDialog.assignee")}>
               <input type="text" value={assignee} onChange={(e) => setAssignee(e.target.value)}
-                className="w-full text-[12px] border border-gray-300 rounded px-2 py-1 outline-none focus:border-gray-500" placeholder="alice, bob" />
+                className="w-full text-[12px] border border-gray-300 rounded px-2 py-1 outline-none focus:border-gray-500" placeholder={i18nT("auto.components.kanban.CardDetailDialog.alice_bob")} />
             </Field>
-            <Field label="Due">
+            <Field label={i18nT("auto.components.kanban.CardDetailDialog.due")}>
               <input type="text" value={due} onChange={(e) => setDue(e.target.value)}
                 className="w-full text-[12px] border border-gray-300 rounded px-2 py-1 outline-none focus:border-gray-500" placeholder="2026-05-20" />
             </Field>
           </div>
-          <Field label="Description">
+          <Field label={i18nT("auto.components.kanban.CardDetailDialog.description")}>
             <textarea value={desc} onChange={(e) => setDesc(e.target.value)} rows={3}
               className="w-full text-[12px] border border-gray-300 rounded px-2 py-1.5 outline-none focus:border-gray-500 resize-none" placeholder="Notes…" />
           </Field>
@@ -194,11 +194,11 @@ export function CardDetailDialog({
 
         {/* actions */}
         <div className="flex items-center gap-2 px-4 py-3 border-t border-gray-100">
-          {loggedIn && <button type="button" disabled={assigning} onClick={handleAssignDriver} className="px-2.5 h-7 rounded text-[11px] border border-gray-200 hover:bg-gray-100 text-gray-700 disabled:opacity-50">{assigning ? <RefreshCw size={12} className="animate-spin" /> : "Assign Driver"}</button>}
-          {loggedIn && <button type="button" onClick={handleCreateLoop} className="px-2.5 h-7 rounded text-[11px] border border-gray-200 hover:bg-gray-100 text-gray-700">Create Loop</button>}
+          {loggedIn && <button type="button" disabled={assigning} onClick={handleAssignDriver} className="px-2.5 h-7 rounded text-[11px] border border-gray-200 hover:bg-gray-100 text-gray-700 disabled:opacity-50">{assigning ? <RefreshCw size={12} className="animate-spin" /> : i18nT("auto.components.kanban.CardDetailDialog.assign_driver")}</button>}
+          {loggedIn && <button type="button" onClick={handleCreateLoop} className="px-2.5 h-7 rounded text-[11px] border border-gray-200 hover:bg-gray-100 text-gray-700">{i18nT("auto.components.kanban.CardDetailDialog.create_loop")}</button>}
           <div className="flex-1" />
-          {loggedIn && <button type="button" disabled={saving} onClick={handleSave} className="px-3 h-7 rounded text-[11px] bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50">{saving ? <RefreshCw size={12} className="animate-spin" /> : "Save"}</button>}
-          {loggedIn && <button type="button" disabled={deleting} onClick={handleDelete} className="px-2.5 h-7 rounded text-[11px] text-red-600 hover:bg-red-50 disabled:opacity-50">{deleting ? <RefreshCw size={12} className="animate-spin" /> : "Delete"}</button>}
+          {loggedIn && <button type="button" disabled={saving} onClick={handleSave} className="px-3 h-7 rounded text-[11px] bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50">{saving ? <RefreshCw size={12} className="animate-spin" /> : i18nT("auto.components.kanban.CardDetailDialog.save")}</button>}
+          {loggedIn && <button type="button" disabled={deleting} onClick={handleDelete} className="px-2.5 h-7 rounded text-[11px] text-red-600 hover:bg-red-50 disabled:opacity-50">{deleting ? <RefreshCw size={12} className="animate-spin" /> : i18nT("auto.components.kanban.CardDetailDialog.delete")}</button>}
         </div>
       </div>
     </div>

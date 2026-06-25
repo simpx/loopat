@@ -3,6 +3,7 @@
 import { CheckIcon, CopyIcon, DownloadIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { cn } from "@/lib/utils";
+import { useTranslation } from "react-i18next"
 
 type TableProps = React.ComponentProps<"table"> & { node?: unknown };
 
@@ -39,6 +40,7 @@ const toolbarButton =
   "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-gray-500 transition-colors hover:bg-gray-100 hover:text-gray-700";
 
 export const TableWithToolbar = ({ node, className, ...props }: TableProps) => {
+  const { t: i18nT } = useTranslation()
   void node;
   const tableRef = useRef<HTMLTableElement>(null);
   const [copied, setCopied] = useState(false);
@@ -95,23 +97,21 @@ export const TableWithToolbar = ({ node, className, ...props }: TableProps) => {
         data-copy-ignore
         className="absolute top-1 right-1 flex select-none items-center gap-0.5 rounded-md border border-gray-200 bg-white/90 p-0.5 opacity-0 shadow-sm backdrop-blur-sm transition-opacity group-hover:opacity-100"
       >
-        <button type="button" onClick={handleCopy} title="Copy table" className={toolbarButton}>
+        <button type="button" onClick={handleCopy} title={i18nT("auto.components.chat.TableWithToolbar.copy_table")} className={toolbarButton}>
           {copied ? (
             <CheckIcon className="h-3 w-3 text-emerald-500" />
           ) : (
             <CopyIcon className="h-3 w-3" />
           )}
-          {copied ? "Copied" : "Copy"}
+          {copied ? i18nT("auto.components.chat.TableWithToolbar.copied") : i18nT("auto.components.chat.TableWithToolbar.copy")}
         </button>
         <button
           type="button"
           onClick={handleExportCsv}
-          title="Export as CSV"
+          title={i18nT("auto.components.chat.TableWithToolbar.export_as_csv")}
           className={toolbarButton}
         >
-          <DownloadIcon className="h-3 w-3" />
-          CSV
-        </button>
+          <DownloadIcon className="h-3 w-3" />{i18nT("auto.components.chat.TableWithToolbar.csv")}</button>
       </div>
     </div>
   );

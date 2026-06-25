@@ -19,6 +19,7 @@ import {
   CollapsibleTrigger,
 } from "@/components/ui/collapsible";
 import { cn } from "@/lib/utils";
+import { useTranslation } from "react-i18next"
 
 const ANIMATION_DURATION = 200;
 
@@ -99,13 +100,14 @@ function ToolFallbackTrigger({
   toolName: string;
   status?: ToolCallMessagePartStatus;
 }) {
+  const { t: i18nT } = useTranslation()
   const statusType = status?.type ?? "complete";
   const isRunning = statusType === "running";
   const isCancelled =
     status?.type === "incomplete" && status.reason === "cancelled";
 
   const Icon = statusIconMap[statusType];
-  const label = isCancelled ? "Cancelled tool" : "Used tool";
+  const label = isCancelled ? i18nT("auto.components.assistant-ui.tool-fallback.cancelled_tool") : i18nT("auto.components.assistant-ui.tool-fallback.used_tool");
 
   return (
     <CollapsibleTrigger
@@ -238,6 +240,7 @@ function ToolFallbackError({
 }: React.ComponentProps<"div"> & {
   status?: ToolCallMessagePartStatus;
 }) {
+  const { t: i18nT } = useTranslation()
   if (status?.type !== "incomplete") return null;
 
   const error = status.error;
@@ -250,7 +253,7 @@ function ToolFallbackError({
   if (!errorText) return null;
 
   const isCancelled = status.reason === "cancelled";
-  const headerText = isCancelled ? "Cancelled reason:" : "Error:";
+  const headerText = isCancelled ? i18nT("auto.components.assistant-ui.tool-fallback.cancelled_reason") : "Error:";
 
   return (
     <div

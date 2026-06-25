@@ -1,0 +1,51 @@
+name: i18n translation check
+
+# Verify locale files are complete (en-US ↔ zh-CN) and no hardcoded Chinese UI
+# strings remain in web/src. Fails the pipeline when translations are missing.
+#
+# Triggers:
+#   - CR opened/reopened targeting main
+#   - Push to any branch when web/ or the scanner script changes (covers CR updates)
+#
+# One-time repo setup (Code → Settings → Protected branches → main):
+#   Add "i18n translation check" as a required pipeline before CR merge.
+#
+# Local dry-run:
+#   bun run i18n:check
+
+triggers:
+  merge_request:
+    target-branches:
+      - main
+    types:
+      - opened
+      - reopened
+  push:
+    branches:
+      - "**"
+    paths:
+      - web/src/**
+      - scripts/i18n-scan.mjs
+      - package.json
+
+strategy:
+  fast-fail: "true"
+  concurrency:
+    group: i18n-check
+    parallelism: 4
+    cancel-in-progress: "true"
+
+jobs:
+  i18n-check:
+    name: i18n locale completeness
+    runs-on: [ aone-hosted, linux, amd64 ]
+    image: reg.docker.alibaba-inc.com/aone-base-global/alios7-nodejs:1.0
+    timeout: 5m
+    steps:
+      - name: Checkout
+        uses: checkout
+        with:
+          fetch-depth: 1
+
+      - name: Run i18n scan
+        run: node scripts/i18n-scan.mjs --check

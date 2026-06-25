@@ -7,6 +7,7 @@ import { useState } from "react";
 import { cn } from "@/lib/utils";
 import { sanitizeSvg } from "@/lib/sanitizeSvg";
 import { useDebouncedRender } from "@/lib/useDebouncedRender";
+import { useTranslation } from "react-i18next"
 
 // PRIVACY: the diagram source is deflated and sent to a PlantUML server to be
 // rendered into SVG — nothing is rendered locally, so the text of every
@@ -68,6 +69,7 @@ const headerButton =
   "flex items-center gap-1 rounded px-1.5 py-0.5 text-[10px] text-gray-400 transition-colors hover:bg-gray-700 hover:text-gray-200";
 
 export const PlantUMLBlock = ({ code }: SyntaxHighlighterProps) => {
+  const { t: i18nT } = useTranslation()
   const [showSource, setShowSource] = useState(false);
   const { html, error, isLoading } = useDebouncedRender(code, fetchDiagram, 300);
   const sourceVisible = showSource || error !== null;
@@ -90,7 +92,7 @@ export const PlantUMLBlock = ({ code }: SyntaxHighlighterProps) => {
           ) : (
             <CodeIcon className="h-3 w-3" />
           )}
-          <span>{sourceVisible ? "Preview" : "Source"}</span>
+          <span>{sourceVisible ? i18nT("auto.components.chat.PlantUMLBlock.preview") : i18nT("auto.components.chat.PlantUMLBlock.source")}</span>
         </button>
       </div>
 
@@ -108,7 +110,7 @@ export const PlantUMLBlock = ({ code }: SyntaxHighlighterProps) => {
       ) : (
         <div className="p-3">
           {isLoading && !html ? (
-            <div className="text-gray-500 text-xs">Rendering diagram…</div>
+            <div className="text-gray-500 text-xs">{i18nT("auto.components.chat.PlantUMLBlock.rendering_diagram")}</div>
           ) : (
             <>
               <div
@@ -118,9 +120,7 @@ export const PlantUMLBlock = ({ code }: SyntaxHighlighterProps) => {
               <div
                 data-copy-ignore
                 className="mt-2 select-none text-center text-[10px] text-gray-500"
-              >
-                Rendered via {serverHost()} — diagram source is sent there
-              </div>
+              >{i18nT("auto.components.chat.PlantUMLBlock.rendered_via")}{serverHost()}{i18nT("auto.components.chat.PlantUMLBlock.diagram_source_is_sent_there")}</div>
             </>
           )}
         </div>
