@@ -11,7 +11,7 @@ import { Panel, Group, Separator } from "react-resizable-panels"
 import ChatInterface from "@/components/chat/ChatInterface"
 import { useWorkspace } from "../ctx"
 import { useLoopRuntime, LoopRuntimeProvider } from "../useLoopRuntime"
-import { distillLoop, listProfiles, type LoopMeta, markLoopViewed, getServeConfig, type ServeConfig } from "../api"
+import { listProfiles, type LoopMeta, markLoopViewed, getServeConfig, type ServeConfig } from "../api"
 import { SharePage } from "./SharePage"
 import { useIsMobile } from "../lib/useIsMobile"
 import { useLoopStatus } from "../useLoopStatus"
@@ -512,7 +512,12 @@ function LoopHeader({
     if (distilling) return
     setDistilling(true)
     try {
-      const child = await distillLoop(meta.id)
+      // Use the workspace action (not the raw api call): it prepends the new
+      // child to ws.loops, so the loop exists in the in-memory list before we
+      // navigate. Otherwise /loop/:id can't find it (LoopPage looks up meta in
+      // ws.loops) and bounces back to /loop — i.e. "distill didn't jump to the
+      // distilled loop".
+      const child = await ws.distillLoop(meta.id)
       if (child) navigate(`/loop/${child.id}`)
     } finally {
       setDistilling(false)
