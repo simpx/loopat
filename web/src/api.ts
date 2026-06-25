@@ -849,7 +849,7 @@ export async function getContextRepos(): Promise<ContextRepoRoster> {
   return { repos: (j.repos ?? []) as ContextRepoSpec[], knowledge: j.knowledge }
 }
 
-export async function putContextRepos(roster: ContextRepoRoster): Promise<{ ok: boolean; error?: string }> {
+export async function putContextRepos(roster: ContextRepoRoster): Promise<{ ok: boolean; pushed?: boolean; pushError?: string; error?: string }> {
   const r = await apiFetch(`/api/context/repos`, {
     method: "PUT",
     headers: { "content-type": "application/json" },
@@ -857,7 +857,7 @@ export async function putContextRepos(roster: ContextRepoRoster): Promise<{ ok: 
   })
   const j = await r.json().catch(() => ({}))
   if (!r.ok) return { ok: false, error: j.error ?? `http ${r.status}` }
-  return { ok: true }
+  return { ok: true, pushed: j.pushed, pushError: j.pushError }
 }
 
 // Sandbox API client removed — sandbox concept replaced by profiles
