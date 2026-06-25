@@ -273,7 +273,7 @@ function PersonalSyncWidget() {
 function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
   const { t: i18nT } = useTranslation()
   const [proposals, setProposals] = useState<KnowledgeProposal[]>([])
-  const [busy, setBusy] = useState<string | null>(null)
+  const [busy, setBusy] = useState<{ branch: string; action: string } | null>(null)
   const [msgs, setMsgs] = useState<Record<string, { ok: boolean; text: string; url?: string }>>({})
   const setMsg = (branch: string, m: { ok: boolean; text: string; url?: string } | null) =>
     setMsgs((prev) => { const next = { ...prev }; if (m) next[branch] = m; else delete next[branch]; return next })
@@ -298,7 +298,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
             <div className=”flex items-center gap-1.5”>
               <button
                 onClick={async () => {
-                  setBusy(p.branch); setMsg(p.branch, null)
+                  setBusy({ branch: p.branch, action: “merge” }); setMsg(p.branch, null)
                   const r = await mergeKnowledgeProposal(p.branch)
                   setBusy(null)
                   if (r.ok) { onMerged(); void refresh() }
@@ -307,10 +307,10 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
                 }}
                 disabled={busy !== null}
                 className=”px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40”
-              >{busy === p.branch ? “merging…” : “merge”}</button>
+              >{busy?.branch === p.branch && busy.action === “merge” ? “merging…” : “merge”}</button>
               <button
                 onClick={async () => {
-                  setBusy(p.branch); setMsg(p.branch, null)
+                  setBusy({ branch: p.branch, action: “review” }); setMsg(p.branch, null)
                   const r = await requestKnowledgeReview(p.branch)
                   setBusy(null); void refresh()
                   if (r.ok && r.url) setMsg(p.branch, { ok: true, text: “review opened”, url: r.url })
@@ -319,17 +319,17 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
                 }}
                 disabled={busy !== null}
                 className=”px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40”
-              >request review</button>
+              >{busy?.branch === p.branch && busy.action === “review” ? “requesting…” : “request review”}</button>
               <button
                 onClick={async () => {
-                  setBusy(p.branch); setMsg(p.branch, null)
+                  setBusy({ branch: p.branch, action: “discard” }); setMsg(p.branch, null)
                   const r = await discardKnowledgeProposal(p.branch)
                   setBusy(null); void refresh()
                   if (!r.ok) setMsg(p.branch, { ok: false, text: r.needsAdmin ? “only an admin can discard a remote proposal” : (r.error ?? “discard failed”) })
                 }}
                 disabled={busy !== null}
                 className=”ml-auto px-1.5 h-5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-40”
-              >discard</button>
+              >{busy?.branch === p.branch && busy.action === “discard” ? “discarding…” : “discard”}</button>
             </div>
             {m && (
               <div className={`break-words ${m.ok ? “text-emerald-600” : “text-red-600”}`}>
