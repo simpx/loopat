@@ -672,8 +672,8 @@
           "updating": "更新中…",
           "plugins_unit": "插件",
           "skills_unit": "技能",
-          "agents_unit": "智能体",
-          "hooks_unit": "钩子",
+          "agents_unit": "agents",
+          "hooks_unit": "hooks",
           "toolchain_unit": "工具链",
           "context_hint": "加载哪个版本的 personal / knowledge / notes。",
           "freshness_latest_desc": "同步到最新——约多花 1-2 秒",
@@ -865,7 +865,7 @@
           "delete": "删除"
         },
         "KanbanBoard": {
-          "no_kanban_columns_in_notes_focus_boards": "notes/focus/boards/ 中没有看板列",
+          "no_kanban_columns_in_notes_focus_boards": "notes/focus/boards/ 中没有 kanban 列",
           "column_name": "列名称",
           "create": "创建",
           "create_first_column": "+ 创建第一列",
@@ -975,7 +975,7 @@
           "no_plugins_configured_in_this_tier": "此层级未配置插件",
           "mcp_servers": "MCP 服务器",
           "marketplaces": "Marketplaces 市场",
-          "hooks": "Hooks 钩子",
+          "hooks": "Hooks",
           "hook_groups_configured": "个 hook 组已配置。",
           "delete_profile": "删除 profile",
           "save": "保存",
@@ -1018,7 +1018,7 @@
           "alias": "别名",
           "settings": "设置",
           "plugins": "插件",
-          "hooks": "Hooks 钩子",
+          "hooks": "Hooks",
           "raw_toml": "原始 TOML",
           "loading_tiers": "正在加载分层…",
           "mise_config": "Mise 配置",
@@ -1348,9 +1348,9 @@
         "no_repos_yet": "暂无仓库。"
       },
       "KanbanPage": {
-        "rename_board": "重命名看板",
-        "board_name": "看板名称",
-        "new_board": "新建看板",
+        "rename_board": "重命名 board",
+        "board_name": "board 名称",
+        "new_board": "新建 board",
         "hide_archived": "隐藏已归档",
         "archived": "已归档",
         "edit_files_in_notes_focus": "编辑 notes/focus/ 中的文件",
@@ -1416,7 +1416,7 @@
         "configure": "配置 →",
         "quick_links": "快捷链接",
         "settings": "设置",
-        "focus_kanban": "Focus / Kanban 看板",
+        "focus_kanban": "Focus / Kanban",
         "token_usage": "Token 用量",
         "api_tokens": "API Key",
         "dark": "深色",
@@ -1795,7 +1795,7 @@
         "description": "asdf 插件源"
       },
       "hooks": {
-        "label": "Hooks 钩子",
+        "label": "Hooks",
         "description": "生命周期 hook 命令"
       },
       "raw": {
