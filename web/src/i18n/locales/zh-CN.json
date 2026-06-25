@@ -1313,6 +1313,7 @@
         "review_opened": "review 已打开",
         "branch_pushed_open_a_pr_mr_by_hand": "分支已推送，请手动打开 PR/MR",
         "request_review": "请求 review",
+        "merged_successfully": "合并成功。",
         "new_file": "新建文件",
         "new_folder": "新建文件夹",
         "delete": "删除",
