@@ -678,23 +678,23 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
           className="flex items-center gap-2 w-full text-left"
         >
           <AlertCircle size={16} className="text-gray-500 shrink-0" />
-          <span className="text-[13px] font-medium text-gray-700 flex-1">Per-tier model overrides</span>
+          <span className="text-[13px] font-medium text-gray-700 flex-1">{i18nT("auto.pages.SettingsPage.per_tier_model_overrides")}</span>
           {tierHintOpen
             ? <ChevronDown size={15} className="text-gray-400 shrink-0" />
             : <ChevronRight size={15} className="text-gray-400 shrink-0" />}
         </button>
         {tierHintOpen && (
           <div className="text-[12px] text-gray-600 mt-2 pl-6">
-            By default, every Claude Code model tier (Opus, Sonnet, Haiku, and subagents) uses the model you select in the composer. If you need to pin a specific tier to a different model, set the corresponding environment variable as described in the{" "}
+            {i18nT("auto.pages.SettingsPage.per_tier_model_overrides_desc")}
             <a
               href="https://docs.claude.com/en/docs/claude-code/settings#environment-variables"
               target="_blank"
               rel="noreferrer"
               className="underline"
             >
-              Claude Code docs
-            </a>{" "}
-            (e.g. <code className="rounded bg-gray-200/70 px-1 py-0.5 font-mono text-[11px] text-gray-800">ANTHROPIC_DEFAULT_SONNET_MODEL</code>, <code className="rounded bg-gray-200/70 px-1 py-0.5 font-mono text-[11px] text-gray-800">CLAUDE_CODE_SUBAGENT_MODEL</code>). When such a model env var is present, it takes precedence over the selected model.
+              {i18nT("auto.pages.SettingsPage.per_tier_model_overrides_docs")}
+            </a>
+            {i18nT("auto.pages.SettingsPage.per_tier_model_overrides_suffix")}<code className="rounded bg-gray-200/70 px-1 py-0.5 font-mono text-[11px] text-gray-800">ANTHROPIC_DEFAULT_SONNET_MODEL</code>, <code className="rounded bg-gray-200/70 px-1 py-0.5 font-mono text-[11px] text-gray-800">CLAUDE_CODE_SUBAGENT_MODEL</code>{i18nT("auto.pages.SettingsPage.per_tier_model_overrides_suffix2")}
           </div>
         )}
       </div>

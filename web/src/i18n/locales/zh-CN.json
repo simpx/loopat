@@ -366,10 +366,10 @@
           "view_earlier_messages": "查看更早的消息",
           "driving_by": "驾驶者",
           "questionspanel": "问题面板",
-          "normal": "普通",
-          "think": "思考",
-          "hard": "深度",
-          "ultrathink": "超深度思考",
+          "normal": "Normal",
+          "think": "Think",
+          "hard": "Hard",
+          "ultrathink": "Ultrathink",
           "this_loop_is_archived_read_only": "此 Loop 已归档（只读）。",
           "unarchive": "取消归档",
           "released_for_drive": "已释放驾驶权",
@@ -497,11 +497,11 @@
           "no_plugins_available": "没有可用插件"
         },
         "SlashCommand": {
-          "think": "思考",
+          "think": "Think",
           "extended_thinking_16k_token_budget": "扩展思考（16k token 预算）",
-          "think_hard": "深度思考",
+          "think_hard": "Think Hard",
           "deep_thinking_32k_token_budget": "深度思考（32k token 预算）",
-          "ultrathink": "超深度思考",
+          "ultrathink": "Ultrathink",
           "maximum_thinking_no_budget_limit": "最大思考（无限预算）",
           "permission": "权限",
           "cycle_permission_mode": "切换权限模式",
@@ -1348,7 +1348,7 @@
         "unsaved_changes": "未保存变更",
         "repo_roster": "仓库清单",
         "declared_in_the_knowledge_repo_s": "声明在你的 personal 仓库的",
-        "repos_are_cloned_on_demand_when_a_loop_s": " 的 repos 字段。当 Loop 选择仓库时会按需 clone。保存会 commit 并 push 回 personal 仓库（需要你的 key 有写权限）。",
+        "repos_are_cloned_on_demand_when_a_loop_s": " 的 repos 字段。当 Loop 选择仓库时会按需 clone。保存会 commit 并 push 回 personal 仓库。",
         "add_repo": "+ 添加仓库",
         "no_repos_yet": "暂无仓库。"
       },
@@ -1396,9 +1396,9 @@
         "stop_sharing": "停止分享",
         "share_publicly_anyone_with_the_link_can_v": "公开分享（任何有链接的人都可查看）",
         "drive": "驾驶",
-        "request_for_drive_this_will_tear_down_the": "请求驾驶权：这会销毁沙箱并释放此 Loop，让其他人可以接管。继续吗？",
+        "request_for_drive_this_will_tear_down_the": "释放驾驶权：这会销毁沙箱并释放此 Loop，让其他人可以接管。继续吗？",
         "release_this_loop_so_someone_else_can_driv": "释放此 Loop，让其他人可以驾驶",
-        "request_for_drive": "请求驾驶权",
+        "request_for_drive": "释放驾驶权",
         "preparing_this_loop_s_sandbox": "正在准备此 Loop 的沙箱…",
         "installing_the_toolchain_from": "正在安装工具链，来源：",
         "terminal_and_chat_are_paused_until_tools": "。工具准备好之前，终端和聊天会暂停，这只会在首次发生。",
@@ -1496,6 +1496,11 @@
         "provider_name": "provider 名称",
         "add_custom_provider": "添加自定义 provider",
         "save_providers": "保存 providers",
+        "per_tier_model_overrides": "按层覆盖模型",
+        "per_tier_model_overrides_desc": "默认情况下，Claude Code 的每个模型层（Opus、Sonnet、Haiku 和 subagents）都使用你在编辑器中选择的模型。如果需要将某个层固定到不同的模型，请设置相应的环境变量，详见 ",
+        "per_tier_model_overrides_docs": "Claude Code 文档",
+        "per_tier_model_overrides_suffix": "（例如 ",
+        "per_tier_model_overrides_suffix2": "）。当设置了此类环境变量时，它会优先于所选模型。",
         "default_bash": "默认（bash）",
         "posix_guaranteed_works_everywhere": "POSIX 保证，到处可用",
         "friendly_interactive_shell_with_autosugges": "友好的交互式 shell，带自动建议",
@@ -1697,15 +1702,15 @@
       "skill": "技能"
     },
     "think": {
-      "name": "思考",
+      "name": "Think",
       "description": "扩展思考（16k token 预算）"
     },
     "thinkHard": {
-      "name": "深度思考",
+      "name": "Think Hard",
       "description": "深度思考（32k token 预算）"
     },
     "ultrathink": {
-      "name": "超深度思考",
+      "name": "Ultrathink",
       "description": "最大思考（不限预算）"
     },
     "permission": {
