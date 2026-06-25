@@ -275,21 +275,18 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
   const [proposals, setProposals] = useState<KnowledgeProposal[]>([])
   const [busy, setBusy] = useState<{ branch: string; action: string } | null>(null)
   const [msgs, setMsgs] = useState<Record<string, { ok: boolean; text: string; url?: string }>>({})
-  const [toast, setToast] = useState<string | null>(null)
   const setMsg = (branch: string, m: { ok: boolean; text: string; url?: string } | null) =>
     setMsgs((prev) => { const next = { ...prev }; if (m) next[branch] = m; else delete next[branch]; return next })
-  const flashToast = (text: string) => { setToast(text); setTimeout(() => setToast(null), 5000) }
 
   const refresh = useCallback(async () => {
     setProposals(await listKnowledgeProposals())
   }, [])
   useEffect(() => { void refresh() }, [refresh])
 
-  if (proposals.length === 0 && !toast) return null
+  if (proposals.length === 0) return null
   return (
     <div className="px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1.5 text-[11px]">
       <div className="text-gray-500 font-medium">proposals (review &amp; merge)</div>
-      {toast && <div className="text-emerald-600">{toast}</div>}
       {proposals.map((p) => {
         const m = msgs[p.branch]
         return (
@@ -304,7 +301,10 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
                   setBusy({ branch: p.branch, action: "merge" }); setMsg(p.branch, null)
                   const r = await mergeKnowledgeProposal(p.branch)
                   setBusy(null)
-                  if (r.ok) { flashToast("merged successfully"); onMerged(); void refresh() }
+                  if (r.ok) {
+                    setMsg(p.branch, { ok: true, text: "merged" }); onMerged()
+                    setTimeout(() => { setProposals((prev) => prev.filter((q) => q.branch !== p.branch)); setMsg(p.branch, null) }, 5000)
+                  }
                   else if (r.needsReview) setMsg(p.branch, { ok: false, text: 'no write access — use "request review"' })
                   else setMsg(p.branch, { ok: false, text: r.error ?? "merge failed" })
                 }}
