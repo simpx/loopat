@@ -349,6 +349,7 @@
           "json": "JSON 数据",
           "thinking": "思考中",
           "used": "已使用",
+          "usedTools_one": "已使用 {{count}} 个工具",
           "usedTools_other": "已使用 {{count}} 个工具",
           "running": "运行中",
           "unknown": "未知",
