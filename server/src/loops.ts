@@ -2921,7 +2921,11 @@ export async function pushKnowledgeProposal(
     await execFileP("git", ["-C", repo, "push", "origin", `${ref}:refs/heads/${branch}`], { env: sshEnv, timeout: 30_000 })
   } catch (e: any) {
     const raw = (e?.stderr ?? e?.message ?? String(e)).toString()
-    return { ok: false, pushed: false, error: raw.split("\n").map((s: string) => s.trim()).filter(Boolean).pop() ?? "push failed", needsAuth: true }
+    const lines = raw.split("\n").map((s: string) => s.trim()).filter(Boolean)
+    const remoteLines = lines.filter((l: string) => /^remote:\s/.test(l)).map((l: string) => l.replace(/^remote:\s*/, ""))
+    const error = remoteLines.join("; ") || lines.pop() || "push failed"
+    const isAuthFailure = /permission denied|authentication failed|could not read from remote|access denied|host key|no such identity/i.test(raw)
+    return { ok: false, pushed: false, error, ...(isAuthFailure && { needsAuth: true }) }
   }
   const provider = await resolveProvider()
   const repoRef = await knowledgeRepoRef(user)

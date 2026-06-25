@@ -314,7 +314,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
               setBusy(null); void refresh()
               if (r.ok && r.url) setMsg({ ok: true, text: i18nT("auto.pages.ContextPage.review_opened"), url: r.url })
               else if (r.ok) setMsg({ ok: true, text: i18nT("auto.pages.ContextPage.branch_pushed_open_a_pr_mr_by_hand") })
-              else setMsg({ ok: false, text: r.needsAuth ? `no access — request access to the knowledge repo${r.error ? ` (${r.error})` : ""}` : (r.error ?? "request failed") })
+              else setMsg({ ok: false, text: r.needsAuth ? `no access — ${r.error ?? "request access to the knowledge repo"}` : (r.error ?? "request failed") })
             }}
             disabled={busy !== null}
             className="px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40"
