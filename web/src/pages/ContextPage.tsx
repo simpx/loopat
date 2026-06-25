@@ -274,7 +274,9 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
   const { t: i18nT } = useTranslation()
   const [proposals, setProposals] = useState<KnowledgeProposal[]>([])
   const [busy, setBusy] = useState<string | null>(null)
-  const [msg, setMsg] = useState<{ ok: boolean; text: string; url?: string } | null>(null)
+  const [msgs, setMsgs] = useState<Record<string, { ok: boolean; text: string; url?: string }>>({})
+  const setMsg = (branch: string, m: { ok: boolean; text: string; url?: string } | null) =>
+    setMsgs((prev) => { const next = { ...prev }; if (m) next[branch] = m; else delete next[branch]; return next })
 
   const refresh = useCallback(async () => {
     setProposals(await listKnowledgeProposals())
@@ -283,60 +285,61 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
 
   if (proposals.length === 0) return null
   return (
-    <div className="px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1 text-[11px]">
-      <div className="text-gray-500 font-medium">{i18nT("auto.pages.ContextPage.proposals_review_amp_merge")}</div>
-      {proposals.map((p) => (
-        <div key={p.branch} className="flex items-center gap-1.5">
-          <span className="truncate flex-1 min-w-0 text-gray-700" title={p.subjects.join("\n")}>
-            {p.remote && <span className="text-amber-600" title={i18nT("auto.pages.ContextPage.proposal_pushed_from_another_machine")}>⇅ </span>}
-            {p.branch.replace(/^loop\//, "").slice(0, 8)} · {p.subjects[0] ?? ""} {p.ahead > 1 ? `(+${p.ahead - 1})` : ""}
-          </span>
-          {/* merge — direct landing for users with write access; on no-write it
-              reports needsReview and points to “request review”. */}
-          <button
-            onClick={async () => {
-              setBusy(p.branch); setMsg(null)
-              const r = await mergeKnowledgeProposal(p.branch)
-              setBusy(null)
-              if (r.ok) { onMerged(); void refresh() }
-              else if (r.needsReview) setMsg({ ok: false, text: i18nT("auto.pages.ContextPage.no_write_access_use_request_review") })
-              else setMsg({ ok: false, text: r.error ?? "merge failed" })
-            }}
-            disabled={busy !== null}
-            className="px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40"
-          >{busy === p.branch ? "merging…" : "merge"}</button>
-          {/* request review — always available (even write-access users may want
-              a human review before landing). Pushes the branch + opens a PR/MR. */}
-          <button
-            onClick={async () => {
-              setBusy(p.branch); setMsg(null)
-              const r = await requestKnowledgeReview(p.branch)
-              setBusy(null); void refresh()
-              if (r.ok && r.url) setMsg({ ok: true, text: i18nT("auto.pages.ContextPage.review_opened"), url: r.url })
-              else if (r.ok) setMsg({ ok: true, text: i18nT("auto.pages.ContextPage.branch_pushed_open_a_pr_mr_by_hand") })
-              else setMsg({ ok: false, text: r.needsAuth ? `no access — ${r.error ?? "request access to the knowledge repo"}` : (r.error ?? "request failed") })
-            }}
-            disabled={busy !== null}
-            className="px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40"
-          >{i18nT("auto.pages.ContextPage.request_review")}</button>
-          <button
-            onClick={async () => {
-              setBusy(p.branch); setMsg(null)
-              const r = await discardKnowledgeProposal(p.branch)
-              setBusy(null); void refresh()
-              if (!r.ok) setMsg({ ok: false, text: r.needsAdmin ? "only an admin can discard a remote proposal" : (r.error ?? "discard failed") })
-            }}
-            disabled={busy !== null}
-            className="px-1.5 h-5 rounded border border-gray-200 text-gray-500 hover:bg-gray-100 disabled:opacity-40"
-          >discard</button>
-        </div>
-      ))}
-      {msg && (
-        <span className={`truncate ${msg.ok ? "text-emerald-600" : "text-red-600"}`} title={msg.text}>
-          {msg.text}
-          {msg.url && <> · <a href={msg.url} target="_blank" rel="noreferrer" className="underline">open</a></>}
-        </span>
-      )}
+    <div className=”px-3 py-1.5 border-t border-gray-200 flex flex-col gap-1.5 text-[11px]”>
+      <div className=”text-gray-500 font-medium”>proposals (review &amp; merge)</div>
+      {proposals.map((p) => {
+        const m = msgs[p.branch]
+        return (
+          <div key={p.branch} className=”flex flex-col gap-0.5 rounded border border-gray-100 px-2 py-1.5”>
+            <div className=”text-gray-700 break-words”>
+              {p.remote && <span className=”text-amber-600” title=”proposal pushed from another machine”>⇅ </span>}
+              {p.branch.replace(/^loop\//, “”).slice(0, 8)} · {p.subjects[0] ?? “”} {p.ahead > 1 ? `(+${p.ahead - 1})` : “”}
+            </div>
+            <div className=”flex items-center gap-1.5”>
+              <button
+                onClick={async () => {
+                  setBusy(p.branch); setMsg(p.branch, null)
+                  const r = await mergeKnowledgeProposal(p.branch)
+                  setBusy(null)
+                  if (r.ok) { onMerged(); void refresh() }
+                  else if (r.needsReview) setMsg(p.branch, { ok: false, text: “no write access — use “request review”” })
+                  else setMsg(p.branch, { ok: false, text: r.error ?? “merge failed” })
+                }}
+                disabled={busy !== null}
+                className=”px-1.5 h-5 rounded border border-emerald-300 text-emerald-700 hover:bg-emerald-50 disabled:opacity-40”
+              >{busy === p.branch ? “merging…” : “merge”}</button>
+              <button
+                onClick={async () => {
+                  setBusy(p.branch); setMsg(p.branch, null)
+                  const r = await requestKnowledgeReview(p.branch)
+                  setBusy(null); void refresh()
+                  if (r.ok && r.url) setMsg(p.branch, { ok: true, text: “review opened”, url: r.url })
+                  else if (r.ok) setMsg(p.branch, { ok: true, text: “branch pushed — open a PR/MR by hand” })
+                  else setMsg(p.branch, { ok: false, text: r.needsAuth ? `no access — ${r.error ?? “request access to the knowledge repo”}` : (r.error ?? “request failed”) })
+                }}
+                disabled={busy !== null}
+                className=”px-1.5 h-5 rounded border border-sky-300 text-sky-700 hover:bg-sky-50 disabled:opacity-40”
+              >request review</button>
+              <button
+                onClick={async () => {
+                  setBusy(p.branch); setMsg(p.branch, null)
+                  const r = await discardKnowledgeProposal(p.branch)
+                  setBusy(null); void refresh()
+                  if (!r.ok) setMsg(p.branch, { ok: false, text: r.needsAdmin ? “only an admin can discard a remote proposal” : (r.error ?? “discard failed”) })
+                }}
+                disabled={busy !== null}
+                className=”ml-auto px-1.5 h-5 rounded border border-red-200 text-red-600 hover:bg-red-50 disabled:opacity-40”
+              >discard</button>
+            </div>
+            {m && (
+              <div className={`break-words ${m.ok ? “text-emerald-600” : “text-red-600”}`}>
+                {m.text}
+                {m.url && <> · <a href={m.url} target=”_blank” rel=”noreferrer” className=”underline”>open</a></>}
+              </div>
+            )}
+          </div>
+        )
+      })}
     </div>
   )
 }
