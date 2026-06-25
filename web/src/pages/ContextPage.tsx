@@ -345,6 +345,7 @@ function ProposalsWidget({ onMerged }: { onMerged: () => void }) {
 // behind origin you are (every 5s — a hint, never an auto-refresh) and offers a
 // manual Refresh (ff-pull). On open it pulls once to start from the latest.
 function NotesSyncBar({ onRefreshed }: { onRefreshed: () => void }) {
+  const { t: i18nT } = useTranslation()
   const [behind, setBehind] = useState(0)
   const [busy, setBusy] = useState(false)
   const [msg, setMsg] = useState<string | null>(null)
