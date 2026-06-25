@@ -1398,6 +1398,8 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
               // input_tokens is the context-window usage for this request.
               contextTokensRef.current = u.input_tokens
               setContextTokensVersion((v) => v + 1)
+              // Request precise context usage from SDK after each main-model turn.
+              try { wsRef.current?.send(JSON.stringify({ type: "get_context_usage" })) } catch {}
             }
             // Reset live streaming counters — the turn is complete.
             streamingInputRef.current = 0
@@ -1586,16 +1588,8 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
             for (const bufMsg of replayBufRef.current) {
               dispatchMsg(bufMsg)
             }
-            // If no result with usage was replayed (contextTokensRef still 0),
-            // fall back to estimating from raw message body size.
-            if (contextTokensRef.current === 0 && replayBufRef.current.length > 0) {
-              let chars = 0
-              for (const bufMsg of replayBufRef.current) {
-                chars += JSON.stringify(bufMsg).length
-              }
-              contextTokensRef.current = Math.round(chars / 3.5)
-              setContextTokensVersion((v) => v + 1)
-            }
+            // Request precise context usage from SDK after replay completes.
+            try { wsRef.current?.send(JSON.stringify({ type: "get_context_usage" })) } catch {}
             // On reconnect, output token counter starts at 0 — precise value
             // arrives with the next message_delta. No chars/3.5 estimation.
             // Detect whether a main-model turn was in-flight when we

@@ -90,8 +90,9 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
   );
   const composerText = useAuiState((s) => s.composer.text);
 
-  const { provider, permissionMode, setPermissionMode, enqueueMessage, queue, clearQueue, removeFromQueue, loopId, contextTokens, cumulativeTokens, getStreamingTokenCount, getWaitingForResponse, suppressSlashRef, goal, setGoal, goalStatus, completeGoal, backgroundTasks } = useLoopRuntimeExtra();
-  const contextWindow = provider?.contextWindow ?? FALLBACK_CONTEXT_WINDOW;
+  const { provider, permissionMode, setPermissionMode, enqueueMessage, queue, clearQueue, removeFromQueue, loopId, contextUsage, contextTokens, cumulativeTokens, getStreamingTokenCount, getWaitingForResponse, suppressSlashRef, goal, setGoal, goalStatus, completeGoal, backgroundTasks } = useLoopRuntimeExtra();
+  const contextWindow = contextUsage?.maxTokens || provider?.contextWindow || FALLBACK_CONTEXT_WINDOW;
+  const contextUsed = contextUsage ? contextUsage.totalTokens : contextTokens;
 
   const aui = useAui();
 
@@ -551,7 +552,7 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
           <div className="flex items-center justify-between gap-0.5 border-t border-gray-100 pt-2 overflow-hidden">
             <div className="flex items-center gap-0.5 min-w-0">
               <TokenUsagePie
-                used={Math.min(contextTokens, contextWindow)}
+                used={Math.min(contextUsed, contextWindow)}
                 total={contextWindow}
               />
 
