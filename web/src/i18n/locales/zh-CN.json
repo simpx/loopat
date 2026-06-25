@@ -444,8 +444,8 @@
           "no_messages_yet": "暂无消息"
         },
         "ModelSelector": {
-          "fail_signature_validation": "签名校验失败。",
-          "click_ok_to_remove_them_from_the_ai_s_cont": "点击 OK 将它们从 AI 上下文中移除（聊天历史会保留）。",
+          "fail_signature_validation": "签名校验失败。\n\n",
+          "click_ok_to_remove_them_from_the_ai_s_cont": "点击 OK 将它们从 AI 上下文中移除（聊天历史会保留）。 ",
           "cancel_to_keep_the_current_provider": "取消以保留当前 provider。",
           "arrowdown": "ArrowDown",
           "arrowup": "ArrowUp",
@@ -992,7 +992,7 @@
           "add": "添加",
           "cancel": "取消",
           "add_marketplace_source": "添加 marketplace 源",
-          "profiles": "Profiles（配置",
+          "profiles": "Profiles (",
           "create_profile": "创建 profile",
           "profile_name": "profile 名称",
           "create": "创建"
@@ -1030,7 +1030,7 @@
           "mise_toml_per_tier_tools_env_tasks_al": "按层级配置 mise.toml：tools、env、tasks、aliases、settings、plugins、hooks",
           "0_tools": "0 个工具",
           "select_a_profile_to_expand": "选择一个 profile 展开",
-          "profiles": "Profiles（配置",
+          "profiles": "Profiles (",
           "create_profile": "创建 profile",
           "profile_name": "profile 名称",
           "create": "创建",
@@ -1222,10 +1222,10 @@
           "启用": "启用",
           "删除": "删除",
           "删除定时任务": "删除定时任务「{{label}}」?",
-          "下次": "下次",
-          "上次": "上次",
+          "下次": "下次 ",
+          "上次": "上次 ",
           "失败": "失败",
-          "ok": "· ok",
+          "ok": " · ok",
           "只读挂载到新_loop_cross_loop_distill_用_admin_onl": "只读挂载到新 loop（cross-loop 蒸馏 用，admin only）",
           "cross_loop_distill_挂载_loopat_loops_只读": "cross-loop 蒸馏: 挂载 /loopat/loops/ 只读",
           "all_loops_ro": "all-loops ro"
@@ -1266,7 +1266,8 @@
         "register": "注册",
         "username": "用户名",
         "password": "密码",
-        "logging_in": "登录中…"
+        "logging_in": "登录中…",
+        "registering": "注册中…"
       },
       "ChatListPage": {
         "channel_name": "频道名称：",
@@ -1476,7 +1477,7 @@
         "stored_encrypted_in_vault": "•••••• 已加密保存在 vault 中",
         "paste_api_key": "粘贴 API key",
         "auth_header": "认证头",
-        "send_key_as": "发送 key 的方式",
+        "send_key_as": "发送 key 的方式 ",
         "authorization_bearer": "Authorization: Bearer 认证头",
         "for_anthropic_compatible_gateways": "（用于 Anthropic 兼容网关）",
         "models": "模型（",
@@ -1542,8 +1543,8 @@
         "no_daily_data_for_this_time_range": "此时间范围内无每日数据",
         "daily_trend": "每日趋势",
         "date": "日期",
-        "loops": "Loop · 会话",
-        "total_tokens_2": "总 token",
+        "loops": " 个 Loop ·",
+        "total_tokens_2": " 总 token",
         "loop": "Loop 会话",
         "models": "模型",
         "last_active": "最后活跃",

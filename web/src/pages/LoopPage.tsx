@@ -847,7 +847,7 @@ function PreparingOverlay({ detail }: { detail?: string }) {
           <span className="text-sm font-medium text-gray-900">{i18nT("auto.pages.LoopPage.preparing_this_loop_s_sandbox")}</span>
         </div>
         <p className="text-[12px] text-gray-600 leading-relaxed">{i18nT("auto.pages.LoopPage.installing_the_toolchain_from")}<code className="font-mono text-[11px] bg-gray-100 px-1 rounded">mise.toml</code>{i18nT("auto.pages.LoopPage.terminal_and_chat_are_paused_until_tools")}</p>
-        {detail && detail !== "ready" && (
+        {detail && detail !== "Ready" && (
           <p className="mt-2 text-[11px] font-mono text-blue-700 break-words">{detail}</p>
         )}
       </div>

@@ -56,7 +56,7 @@
   },
   "kanban": {
     "saveAndPush": "Save and push to remote",
-    "remoteUpdates": "Remote has {{count}} updates — click ↻ to pull",
+    "remoteUpdates": "Remote has updates — click ↻ to pull",
     "remotePlus": "Remote +{{count}}",
     "pullAndRefresh": "Pull latest from remote and refresh",
     "conflictAlert": "Saved locally, but conflict with remote ({{files}}). Local copy kept — go to Notes to take remote or resolve manually.",
@@ -445,8 +445,8 @@
           "no_messages_yet": "No messages yet"
         },
         "ModelSelector": {
-          "fail_signature_validation": "fail signature validation.",
-          "click_ok_to_remove_them_from_the_ai_s_cont": "Click OK to remove them from the AI's context (chat history stays).",
+          "fail_signature_validation": "fail signature validation.\n\n",
+          "click_ok_to_remove_them_from_the_ai_s_cont": "Click OK to remove them from the AI's context (chat history stays). ",
           "cancel_to_keep_the_current_provider": "Cancel to keep the current provider.",
           "arrowdown": "ArrowDown",
           "arrowup": "ArrowUp",
@@ -1226,7 +1226,7 @@
           "下次": "next ",
           "上次": "last ",
           "失败": "failed",
-          "ok": "· ok",
+          "ok": " · ok",
           "只读挂载到新_loop_cross_loop_distill_用_admin_onl": "只读挂载到新 loop（cross-loop distill 用，admin only）",
           "cross_loop_distill_挂载_loopat_loops_只读": "cross-loop distill: 挂载 /loopat/loops/ 只读",
           "all_loops_ro": "all-loops ro"
@@ -1267,7 +1267,8 @@
         "register": "Register",
         "username": "Username",
         "password": "Password",
-        "logging_in": "logging in…"
+        "logging_in": "logging in…",
+        "registering": "registering…"
       },
       "ChatListPage": {
         "channel_name": "Channel name:",
@@ -1465,8 +1466,8 @@
         "admin_settings": "Admin Settings",
         "no_match": "no match",
         "set_up_your_personal_repo_first": "Set up your personal repo first",
-        "these_settings_live_in_your_personal_repo": "These settings live in your personal repo. Complete setup in the",
-        "tab_this_section_will_unlock_automaticall": "tab; this section will unlock automatically.",
+        "these_settings_live_in_your_personal_repo": "These settings live in your personal repo. Complete setup in the ",
+        "tab_this_section_will_unlock_automaticall": " tab; this section will unlock automatically.",
         "default_is_reserved": "'default' is reserved",
         "drag_to_reorder": "drag to reorder",
         "click_to_rename": "click to rename",
@@ -1477,9 +1478,9 @@
         "stored_encrypted_in_vault": "•••••• stored encrypted in vault",
         "paste_api_key": "paste API key",
         "auth_header": "Auth header",
-        "send_key_as": "Send key as",
+        "send_key_as": "Send key as ",
         "authorization_bearer": "Authorization: Bearer",
-        "for_anthropic_compatible_gateways": "(for Anthropic-compatible gateways)",
+        "for_anthropic_compatible_gateways": " (for Anthropic-compatible gateways)",
         "models": "Models (",
         "add_model": "add model",
         "model_id_e_g_claude_sonnet_4_20250514": "model ID (e.g. claude-sonnet-4-20250514)",
@@ -1543,8 +1544,8 @@
         "no_daily_data_for_this_time_range": "No daily data for this time range",
         "daily_trend": "Daily Trend",
         "date": "Date",
-        "loops": "loops ·",
-        "total_tokens_2": "total tokens",
+        "loops": " loops ·",
+        "total_tokens_2": " total tokens",
         "loop": "Loop",
         "models": "Models",
         "last_active": "Last active",

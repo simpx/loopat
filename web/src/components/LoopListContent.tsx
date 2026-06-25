@@ -103,7 +103,7 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
           const archived = loop.archived === true
           const isOwner = ws.currentUser?.id === loop.createdBy
           const entry = statusMap[loop.id]
-          const isDone = entry?.status === "done" || entry?.status === "ready"
+          const isDone = entry?.status === "Done" || entry?.status === "Ready"
           const isRunning = entry !== undefined && !isDone
           return (
             <div

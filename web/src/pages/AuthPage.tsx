@@ -146,7 +146,7 @@ export function AuthPage({ onClose }: { onClose?: () => void } = {}) {
             disabled={busy || !username || !password}
             className="px-3 h-9 text-sm rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-50"
           >
-            {busy ? (mode === "login" ? i18nT("auto.pages.AuthPage.logging_in") : "registering…") : mode === "login" ? i18nT("auto.pages.AuthPage.login") : i18nT("auto.pages.AuthPage.register")}
+            {busy ? (mode === "login" ? i18nT("auto.pages.AuthPage.logging_in") : i18nT("auto.pages.AuthPage.registering")) : mode === "login" ? i18nT("auto.pages.AuthPage.login") : i18nT("auto.pages.AuthPage.register")}
           </button>
           {/* External SSO button — shown only when an extension provider
               declares externalAuth. Label comes from the API (no hardcoded
