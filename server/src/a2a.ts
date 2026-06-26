@@ -524,6 +524,10 @@ function taskEvent(reqId: unknown, taskId: string, contextId: string, state: "wo
   return { jsonrpc: "2.0", id: reqId, result: { kind: "task", id: taskId, contextId, status: { state }, history: [], artifacts: [] } }
 }
 
+// Short ack sent as the first artifact chunk of a streaming A2A turn, so a
+// caller gets a first token in <1s instead of waiting out the real turn's TTFT.
+const A2A_ACK_TEXT = "收到，正在排查中，请稍候…\n\n"
+
 async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
   return streamSSE(c, async (stream) => {
     const artifactId = `artifact_${randomBytes(8).toString("hex")}`
@@ -549,12 +553,24 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         void stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "working", false)) }).catch(() => {})
       }, 4000)
       let gotDelta = false
+      // `started` = the artifact has emitted its initial (append=false) chunk.
+      // Decoupled from `gotDelta` (= the real turn produced content) so the
+      // ack below can open the artifact without suppressing the fallback path.
+      let started = false
       let fallbackText: string | null = null
       let errMsg: string | undefined
+      // Immediate first content token. The real turn's TTFT is often 10-60s
+      // (sandbox cold-start + agent ramp); an orchestrator calling this agent
+      // (e.g. 研小喵's main agent) can stall waiting for content. Emit a short
+      // ack as the first artifact chunk right away (<1s); the real answer
+      // streams in (append) after it.
+      await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, A2A_ACK_TEXT, false, false, meow)) })
+      started = true
+      lastActivity = Date.now()
       const finish = async () => {
         if (errMsg) {
           if (meow) {
-            await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, errMsg, gotDelta, true, meow, 1, errMsg)) })
+            await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, errMsg, started, true, meow, 1, errMsg)) })
             await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
           } else {
             await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "failed", true, errMsg)) })
@@ -562,15 +578,16 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           return
         }
         if (!gotDelta && fallbackText) {
-          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, fallbackText, false, false, meow)) })
+          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, fallbackText, started, false, meow)) })
         }
         await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, "", true, true, meow)) })
         await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
       }
       for await (const ev of loopbackTurn(loopId, wrapForMeow(parsed.text, meow), taskId, callerAuth)) {
         if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") {
-          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, gotDelta, false, meow)) })
+          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, started, false, meow)) })
           gotDelta = true
+          started = true
           lastActivity = Date.now()
         } else if (ev.event === "sdk_message") {
           const t = extractAssistantText(ev.data); if (t) fallbackText = t
