@@ -191,6 +191,14 @@ export type LoopMeta = {
      * driver of this loop. Don't ship a UI that lets non-admins flip it.
      */
     mount_all_loops?: boolean
+    /**
+     * Per-loop runtime environment supplied by the v1 create-loop API.
+     * Values are injected into SDK and terminal `podman exec` processes for
+     * this loop only. They are intentionally separate from top-level
+     * metadata, which is caller-visible bookkeeping and not exposed to the
+     * sandbox.
+     */
+    runtime_env?: Record<string, string>
     /** Session-scoped goal set via /goal. Displayed in UI and injected into the system prompt. */
     goal?: string
     goalSetAt?: string
@@ -2601,6 +2609,7 @@ export async function createLoop(opts: {
   createdBy: string
   profiles?: string[]
   vault?: string
+  runtimeEnv?: Record<string, string>
   mountAllLoops?: boolean
   /** Per-component git ref for context freshness; default "HEAD" (cached, fast). */
   context?: ContextRefs
@@ -2629,6 +2638,9 @@ export async function createLoop(opts: {
   }
   if (opts.mountAllLoops) {
     meta.config = { ...(meta.config ?? {}), mount_all_loops: true }
+  }
+  if (opts.runtimeEnv && Object.keys(opts.runtimeEnv).length > 0) {
+    meta.config = { ...(meta.config ?? {}), runtime_env: opts.runtimeEnv }
   }
   return withSpan("createLoop", async (rootSpan) => {
     rootSpan.setAttribute("loop.repo", opts.repo ?? "none")

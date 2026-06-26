@@ -57,6 +57,11 @@ export const v1OpenApiSpec = {
             additionalProperties: { type: "string" },
             description: "Caller-supplied k/v, ≤16 KB JSON-stringified. Not visible to the agent.",
           },
+          runtime_env_keys: {
+            type: "array",
+            items: { type: "string" },
+            description: "Only on POST /loops and GET /loops/{id}. Names of per-loop runtime env vars; values are never returned.",
+          },
           profiles: { type: "array", items: { type: "string" } },
           vault: { type: "string", example: "default" },
           repo: { type: "string", nullable: true, example: "myproject" },
@@ -259,6 +264,11 @@ export const v1OpenApiSpec = {
                 properties: {
                   title: { type: "string", default: "untitled", maxLength: 200 },
                   metadata: { type: "object", additionalProperties: { type: "string" } },
+                  env: {
+                    type: "object",
+                    additionalProperties: { type: "string" },
+                    description: "Environment variables injected into this loop runtime only. Values are available to agent/tool/terminal processes and may override default runtime variables. Values are stored in loop metadata but never returned by the API.",
+                  },
                   profiles: { type: "array", items: { type: "string" } },
                   vault: { type: "string", default: "default" },
                   repo: { type: "string" },

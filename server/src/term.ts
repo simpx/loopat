@@ -60,11 +60,12 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
     // Only flips `preparing` on once a build/pull actually emits progress —
     // a warm loop (image cached) never fires onProgress, so the UI shows no
     // gate. After ensureContainer returns we clear it back to `ready`.
-    const loopEnv = await buildLoopEnv({
+    const baseLoopEnv = await buildLoopEnv({
       loopId,
       driver,
       vault: meta.config?.vault,
     })
+    const runtimeEnv = meta.config?.runtime_env ?? {}
 
     let building = false
     await ensureContainer({
@@ -73,7 +74,7 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
       vaultName: meta.config?.vault,
       mountAllLoops: meta.config?.mount_all_loops,
       repo: meta.repo,
-      extraEnv: loopEnv,
+      extraEnv: baseLoopEnv,
       ephemeralPorts: loopEphemeralPorts(meta),
     }, {
       onProgress: (msg) => {
@@ -90,10 +91,11 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
       command: "/bin/bash",
       args: ["-c", innerCmd],
       env: {
-        ...loopEnv,
+        ...baseLoopEnv,
         TERM: "xterm-256color",
         XDG_DATA_HOME: fishData,
         XDG_RUNTIME_DIR: fishRuntime,
+        ...runtimeEnv,
       },
       tty: true,
       interactive: true,

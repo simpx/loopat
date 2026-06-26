@@ -73,6 +73,7 @@ Turn 只在以下情况终止：
   "archived": false,
   "archived_at": null,
   "metadata": { "slack_thread": "C123:1234" },
+  "runtime_env_keys": ["TASK_ID", "API_TOKEN"], // POST /loops and GET /loops/{id} only
 
   // 创建时确定的配置
   "profiles": ["base", "coding"],
@@ -96,6 +97,7 @@ Turn 只在以下情况终止：
 | `id` | UUIDv4，前缀 `loop_` |
 | `title` | ≤ 200 字符 |
 | `metadata` | 自由 `Record<string, string>`，总大小 ≤ 16 KB。**Loopat 不解析；沙箱内的 agent 也看不到。**纯粹是 caller 自己的 escape hatch |
+| `runtime_env_keys` | 创建时传入的 `env` 的 key 列表，只在 `POST /loops` 和 `GET /loops/{id}` 返回；永不返回 value |
 | `profiles` | 创建时选定的 profile 列表 |
 | `vault` | 创建时选定的 vault 名 |
 | `repo` | 创建时选定的 repo（loop workdir 从 `context/repos/<repo>` 派生），可为 `null` |
@@ -115,6 +117,10 @@ POST /api/v1/loops
 {
   "title": "kanban refactor",            // 可选，默认 "untitled"
   "metadata": { "slack_thread": "..." }, // 可选
+  "env": {                               // 可选；只注入当前 loop runtime
+    "TASK_ID": "123",
+    "API_TOKEN": "short-lived secret"
+  },
   "profiles": ["base", "coding"],        // 可选，默认 = user 的 default_profiles
   "vault": "default",                    // 可选，默认 = user 的 default_vault
   "repo": "myproject"                    // 可选；为空则 workdir 为空目录
@@ -122,6 +128,19 @@ POST /api/v1/loops
 ```
 
 `201 Created` 返回完整 Loop 对象。
+
+`env` 是 loop-scoped runtime 参数，不是 token 权限的一部分。它会被注入该 loop 的 agent / tool / terminal 进程，只影响当前 loop，不影响 Loopat 服务进程或其他 loop。第一版只允许创建时写入，不提供修改接口。
+
+校验规则：
+
+- key 必须匹配 `^[A-Za-z_][A-Za-z0-9_]*$`
+- key 最长 128 字符
+- value 必须是字符串，允许空字符串
+- 单个 value 最大 32 KB UTF-8
+- 最多 200 个变量
+- 总大小最大 256 KB UTF-8
+
+Loopat 不禁止覆盖 `PATH`、`HOME`、`ANTHROPIC_API_KEY` 等变量；调用方传入的 `env` 可以覆盖当前 loop runtime 内的默认变量。`env` value 会明文保存在 loop meta 中以支持 runtime restart 后继续注入，但 API 响应只返回 `runtime_env_keys`，不返回 value。调用方应优先传短期凭证。
 
 字段语义与 web 上的"New Loop"对话框完全等价 —— web 也调用这个端点。
 
@@ -600,7 +619,7 @@ Content-Type: application/json
 
 | HTTP | `type` | `code` 举例 |
 |---|---|---|
-| 400 | `invalid_request_error` | `missing_content`、`content_too_large`、`loop_archived` |
+| 400 | `invalid_request_error` | `missing_content`、`content_too_large`、`loop_archived`、`invalid_env_key`、`invalid_env_value`、`too_many_env_vars`、`env_too_large` |
 | 401 | `authentication_error` | `invalid_token`、`missing_credentials` |
 | 403 | `permission_error` | `not_loop_owner` |
 | 404 | `not_found_error` | `loop_not_found`、`choice_not_found` |
@@ -616,6 +635,8 @@ Content-Type: application/json
 |---|---|
 | `title` | 200 字符 |
 | `metadata` | 16 KB（JSON 序列化后）|
+| `env` key | 128 字符，匹配 `^[A-Za-z_][A-Za-z0-9_]*$` |
+| `env` value | 单个 32 KB UTF-8；总计 256 KB UTF-8；最多 200 个变量 |
 | `content`（单条消息）| 1 MB |
 | `Idempotency-Key` | 256 字符 |
 | 幂等性窗口 | 24 小时 |
