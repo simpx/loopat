@@ -68,7 +68,7 @@ async function setupLoop(loopId: string): Promise<void> {
 }
 
 async function setupUserAndTeam() {
-  try { await createUser({ id: USER, password: "pw" }) } catch {}
+  try { await createUser({ id: USER, password: "test1234" }) } catch {}
   SESSION_COOKIE = createSession(USER)
   await mkdir(personalLoopatDir(USER), { recursive: true })
   await mkdir(personalVaultDir(USER, "default"), { recursive: true })

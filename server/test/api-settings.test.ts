@@ -38,7 +38,7 @@ async function authed(): Promise<Record<string, string>> {
 }
 
 beforeAll(async () => {
-  try { await createUser({ id: USER, password: "pw" }) } catch {}
+  try { await createUser({ id: USER, password: "test1234" }) } catch {}
   COOKIE = createSession(USER)
   await mkdir(personalLoopatDir(USER), { recursive: true })
   await mkdir(personalVaultEnvsDir(USER, "default"), { recursive: true })

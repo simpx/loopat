@@ -54,8 +54,8 @@ async function ensureUser(id: string, opts: { password: string, role: string, st
 }
 
 beforeAll(async () => {
-  await ensureUser(USER_A, { password: "pw", role: "admin", status: "active" })
-  await ensureUser(USER_B, { password: "pw", role: "member", status: "active" })
+  await ensureUser(USER_A, { password: "test1234", role: "admin", status: "active" })
+  await ensureUser(USER_B, { password: "test1234", role: "member", status: "active" })
   // The loop-CRUD tests exercise CRUD mechanics, not onboarding. Mark both test
   // users as onboarded so the (provider-driven) onboarding gate on POST /loops
   // doesn't 403 every create — real interactive users complete onboarding first;

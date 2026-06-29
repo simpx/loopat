@@ -39,7 +39,7 @@ const USER = "pf-user"
 let SESSION = ""
 
 beforeAll(async () => {
-  try { await createUser({ id: USER, password: "pw" }) } catch {}
+  try { await createUser({ id: USER, password: "test1234" }) } catch {}
   await dismissOnboarding(USER)
   SESSION = createSession(USER)
   // Prepare personal directory with various files
