@@ -32,6 +32,27 @@ const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 10001}`
 // fresh conversation (acceptable for v1).
 const ctxToLoop = new Map<string, string>()
 
+// ── A2A async task store (message/send) ──────────────────────────────────
+// A message/send turn can run for minutes (e.g. an SRE diagnosis querying SLS).
+// A single JSON-RPC response can't keepalive, so a blocking send sits silent
+// past client/proxy read timeouts (~60s) → the caller reports "Connection
+// closed" even though the turn finishes server-side. Per the A2A task model we
+// instead return a non-terminal task once the turn crosses a budget and let the
+// client poll `tasks/get`; the turn keeps running in the background. Short turns
+// still complete synchronously within the budget — no behavior change.
+// In-memory: a server restart drops in-flight tasks (acceptable for v1).
+type A2ATaskRecord = { state: "working" | "completed" | "failed"; contextId: string; artifacts: any[]; updatedAt: number }
+const taskStore = new Map<string, A2ATaskRecord>()
+const TASK_TTL_MS = 30 * 60 * 1000
+// Block message/send up to this long before returning a "working" task. Kept
+// under typical 60s client/proxy read timeouts.
+const SEND_SYNC_BUDGET_MS = Number(process.env.LOOPAT_A2A_SEND_SYNC_MS) || 45000
+
+function sweepTasks() {
+  const cutoff = Date.now() - TASK_TTL_MS
+  for (const [id, r] of taskStore) if (r.updatedAt < cutoff) taskStore.delete(id)
+}
+
 function resolvePublicUrl(c: Context): string {
   const configured = process.env.LOOPAT_A2A_PUBLIC_URL
   if (configured) return configured.replace(/\/+$/, "")
@@ -611,6 +632,46 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
   })
 }
 
+// Run one message/send turn to completion, writing the result into the task
+// store record. Safe to run unawaited (background) — the record is module-level
+// and survives the request handler returning. Mirrors the synchronous turn
+// assembly so a sync (in-budget) and async (polled) result are identical.
+async function runSendTurnIntoStore(taskId: string, loopId: string, contextId: string, text: string, callerAuth: string, meow: boolean, importResults: ImportResult[]) {
+  const rec = taskStore.get(taskId)
+  if (!rec) return
+  const artifactId = `artifact_${randomBytes(8).toString("hex")}`
+  let full = ""
+  let fallbackText: string | null = null
+  let errMsg: string | undefined
+  try {
+    for await (const ev of loopbackTurn(loopId, wrapForMeow(text, meow), taskId, callerAuth)) {
+      if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
+      else if (ev.event === "sdk_message") {
+        const t = extractAssistantText(ev.data); if (t) fallbackText = t
+        const e = resultError(ev.data); if (e) errMsg = e
+      }
+      else if (ev.event === "error" || ev.event === "interrupted") errMsg = ev.data?.message ?? ev.event
+      else if (ev.event === "requires_choice") await autoResolveChoice(loopId, ev.data, callerAuth)
+      else if (ev.event === "done") break
+    }
+  } catch (e: any) {
+    errMsg = errMsg ?? (e?.message ?? String(e))
+  }
+  if (!full && fallbackText) full = fallbackText
+  if (errMsg && !full) full = errMsg
+  const success = !errMsg
+  const artifacts: any[] = []
+  if (importResults.length > 0) {
+    artifacts.push({ artifactId: `artifact_${randomBytes(8).toString("hex")}`, name: "import_result", parts: [{ kind: "data", data: { imports: importResults, loop_id: loopId } }] })
+  }
+  artifacts.push(meow
+    ? { artifactId, name: "response", metadata: { success, forward: true, type: "DEFAULT", taskId, ...(errMsg ? { errorMsg: errMsg } : {}) }, parts: [{ kind: "data", data: { message: full } }] }
+    : { artifactId, name: "response", parts: [{ kind: "text", text: full }] })
+  rec.artifacts = artifacts
+  rec.state = success ? "completed" : "failed"
+  rec.updatedAt = Date.now()
+}
+
 async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
   const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
@@ -664,34 +725,21 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
     }
 
     // ── Normal turn (with or without preceding imports) ────────────────
-    let full = ""
-    let fallbackText: string | null = null
-    let errMsg: string | undefined
-    for await (const ev of loopbackTurn(loopId, wrapForMeow(parsed.text, meow), taskId, callerAuth)) {
-      if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
-      else if (ev.event === "sdk_message") {
-        const t = extractAssistantText(ev.data); if (t) fallbackText = t
-        const e = resultError(ev.data); if (e) errMsg = e
-      }
-      else if (ev.event === "error" || ev.event === "interrupted") errMsg = ev.data?.message ?? ev.event
-      else if (ev.event === "requires_choice") await autoResolveChoice(loopId, ev.data, callerAuth)
-      else if (ev.event === "done") break
-    }
-    if (!full && fallbackText) full = fallbackText
-    if (errMsg && !full) full = errMsg
-    const success = !errMsg
-    // Build artifacts: import result (if any) + turn response.
-    const artifacts: any[] = []
-    if (importResults.length > 0) {
-      artifacts.push({
-        artifactId: `artifact_${randomBytes(8).toString("hex")}`,
-        name: "import_result",
-        parts: [{ kind: "data", data: { imports: importResults, loop_id: loopId } }],
-      })
-    }
-    artifacts.push(meow
-      ? { artifactId, name: "response", metadata: { success, forward: true, type: "DEFAULT", taskId, ...(errMsg ? { errorMsg: errMsg } : {}) }, parts: [{ kind: "data", data: { message: full } }] }
-      : { artifactId, name: "response", parts: [{ kind: "text", text: full }] })
+    // Run via the task store so a long turn doesn't block a silent JSON-RPC
+    // connection past client read timeouts. Short turns finish within the
+    // budget and return a terminal task synchronously (unchanged). Long turns
+    // return "working" and keep running in the background; the client retrieves
+    // the result via tasks/get(taskId).
+    sweepTasks()
+    const rec: A2ATaskRecord = { state: "working", contextId, artifacts: [], updatedAt: Date.now() }
+    taskStore.set(taskId, rec)
+    const exec = runSendTurnIntoStore(taskId, loopId, contextId, parsed.text, callerAuth, meow, importResults)
+      .catch(() => { rec.state = "failed"; rec.updatedAt = Date.now() })
+    const finishedInBudget = await Promise.race([
+      exec.then(() => true),
+      new Promise<boolean>((resolve) => setTimeout(() => resolve(false), SEND_SYNC_BUDGET_MS)),
+    ])
+    const cur = taskStore.get(taskId) ?? rec
     return c.json({
       jsonrpc: "2.0",
       id: reqId,
@@ -699,8 +747,8 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
         kind: "task",
         id: taskId,
         contextId,
-        status: { state: success ? "completed" : "failed" },
-        artifacts,
+        status: { state: finishedInBudget ? cur.state : "working" },
+        artifacts: cur.artifacts,
       },
     })
   } catch (e: any) {
@@ -762,6 +810,15 @@ export function buildA2A() {
       ...userCfg,
       profiles: tok.profiles && tok.profiles.length ? tok.profiles : userCfg.profiles,
       vault: tok.vault || userCfg.vault,
+    }
+    // tasks/get — poll a task started by message/send (A2A async task model).
+    // Handled before parseMessage: its params carry a task id, not a message.
+    if (rpc.method === "tasks/get") {
+      sweepTasks()
+      const id = (rpc.params && (rpc.params.id || rpc.params.taskId)) as string | undefined
+      const rec = id ? taskStore.get(id) : undefined
+      if (!rec) return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32001, message: "task not found" } }, 404)
+      return c.json({ jsonrpc: "2.0", id: reqId, result: { kind: "task", id, contextId: rec.contextId, status: { state: rec.state }, artifacts: rec.artifacts } })
     }
     const parsed = parseMessage(rpc.params)
     // Allow import-only messages (no text, only import data parts).
