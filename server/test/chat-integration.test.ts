@@ -43,7 +43,7 @@ process.env.LOOPAT_CLAUDE_BIN = MOCK_CLAUDE
 
 const TEST_HOME = process.env.LOOPAT_HOME!
 const USER = "alice"
-const PASSWORD = "test123"
+const PASSWORD = "test1234"
 
 await rm(TEST_HOME, { recursive: true, force: true })
 await mkdir(TEST_HOME, { recursive: true })

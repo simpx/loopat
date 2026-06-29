@@ -42,7 +42,7 @@ const USER = "binding-test-user"
 let SESSION = ""
 
 async function ensureUser(id: string) {
-  try { await createUser({ id, password: "pw" }) } catch {}
+  try { await createUser({ id, password: "test1234" }) } catch {}
 }
 
 beforeAll(async () => {

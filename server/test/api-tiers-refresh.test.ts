@@ -29,7 +29,7 @@ const USER = "tiersrefresh"
 let COOKIE = ""
 
 beforeAll(async () => {
-  try { await createUser({ id: USER, password: "pw" }) } catch {}
+  try { await createUser({ id: USER, password: "test1234" }) } catch {}
   COOKIE = createSession(USER)
 })
 

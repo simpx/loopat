@@ -50,7 +50,7 @@ process.env.LOOPAT_CONTAINER_IDLE_MS ??= "60000"
 
 const TEST_HOME = process.env.LOOPAT_HOME!
 export const USER = "alice"
-export const PASSWORD = "test123"
+export const PASSWORD = "test1234"
 
 // Start mock anthropic server (random free port).
 export const mockServer: MockServer = await startMockServer()
