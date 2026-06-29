@@ -500,13 +500,15 @@ class LoopSession {
       }
     }
 
-    const extraEnv = await buildLoopEnv({
+    const runtimeEnv = meta.config?.runtime_env ?? {}
+    const baseLoopEnv = await buildLoopEnv({
       loopId,
       driver,
       vault: meta.config?.vault,
       providerOverride: this.providerOverride ?? meta.config?.default_model,
       modelIdOverride: meta.config?.default_model_id,
     })
+    const extraEnv = { ...baseLoopEnv, ...runtimeEnv }
 
     // Per-loop egress gateway: claude → gateway (plaintext over bridge) →
     // provider (https). Records full req/resp to trace.jsonl. Lives with the
@@ -518,6 +520,7 @@ class LoopSession {
     // above, so rebuild the gateway whenever the resolved upstream changes —
     // otherwise requests for the new provider keep hitting the first provider's
     // endpoint (e.g. a deepseek model forwarded to idealab → "模型不存在").
+    const runtimeOverridesAnthropicBaseUrl = Object.prototype.hasOwnProperty.call(runtimeEnv, "ANTHROPIC_BASE_URL")
     const gatewayUpstream = extraEnv.ANTHROPIC_BASE_URL ?? provider.baseUrl
     const tag = loopId.slice(0, 8)
     // A referenced gateway can be silently DEAD: `bun run --hot` reloads the
@@ -542,7 +545,14 @@ class LoopSession {
     // already covered by restartOnNextMessage() nulling this.gateway /
     // this.gatewayUpstream, so a genuine provider switch still rebuilds here via
     // the upstream diff; a same-provider next turn reuses the live gateway.
-    if (gatewayNeedsRebuild(this.gateway, this.gatewayUpstream, gatewayUpstream)) {
+    if (runtimeOverridesAnthropicBaseUrl) {
+      // Caller-supplied runtime env is intentionally allowed to override any
+      // key for this loop. Respect ANTHROPIC_BASE_URL literally instead of
+      // rewriting it to the per-loop egress gateway.
+      if (this.gateway) { try { this.gateway.stop() } catch {} }
+      this.gateway = null
+      this.gatewayUpstream = null
+    } else if (gatewayNeedsRebuild(this.gateway, this.gatewayUpstream, gatewayUpstream)) {
       if (this.gateway) { try { this.gateway.stop() } catch {} }
       // Pass the loop's resolved provider key so the gateway can reject requests
       // bearing a different key (a tell-tale of OS-port recycling — another
@@ -552,7 +562,9 @@ class LoopSession {
       this.gatewayUpstream = gatewayUpstream
       console.log(`[gw:${tag}] gateway port=${this.gateway.port} upstream=${gatewayUpstream.slice(0, 40)}`)
     }
-    extraEnv.ANTHROPIC_BASE_URL = `http://host.containers.internal:${this.gateway!.port}`
+    if (this.gateway) {
+      extraEnv.ANTHROPIC_BASE_URL = `http://host.containers.internal:${this.gateway.port}`
+    }
 
     let modelId: string | undefined = meta.config?.default_model_id
     if (!modelId) {
@@ -591,7 +603,7 @@ class LoopSession {
       vaultName: meta.config?.vault,
       mountAllLoops: meta.config?.mount_all_loops,
       repo: meta.repo,
-      extraEnv,
+      extraEnv: baseLoopEnv,
       ephemeralPorts: loopEphemeralPorts(meta),
     }, {
       onProgress: (msg) => {

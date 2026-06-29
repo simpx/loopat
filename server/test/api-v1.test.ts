@@ -39,8 +39,9 @@ await writeFile(join(HOME, "config.json"), JSON.stringify({
 const { app } = await import("../src/index")
 const { createUser, createSession, COOKIE_NAME } = await import("../src/auth")
 const { _resetCache } = await import("../src/api-tokens")
-const { dismissOnboarding } = await import("../src/loops")
+const { dismissOnboarding, getLoop } = await import("../src/loops")
 const { personalDir } = await import("../src/paths")
+const { buildLoopEnv } = await import("../src/podman")
 
 const USER_A = "alice"
 const USER_B = "bob"
@@ -255,6 +256,49 @@ describe("loop CRUD (/loops)", () => {
     createdLoopId = j.id
   })
 
+  test("POST /loops stores runtime env and only exposes keys", async () => {
+    const r = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({
+        title: "runtime env",
+        env: {
+          FOO: "bar",
+          EMPTY: "",
+          ANTHROPIC_API_KEY: "runtime-secret",
+        },
+      }),
+    })
+    expect(r.status).toBe(201)
+    const text = await r.text()
+    expect(text).not.toContain("runtime-secret")
+    const j = JSON.parse(text)
+    expect(j.runtime_env_keys.sort()).toEqual(["ANTHROPIC_API_KEY", "EMPTY", "FOO"])
+
+    const rawId = String(j.id).replace(/^loop_/, "")
+    const meta = await getLoop(rawId)
+    expect(meta?.config?.runtime_env).toEqual({
+      FOO: "bar",
+      EMPTY: "",
+      ANTHROPIC_API_KEY: "runtime-secret",
+    })
+
+    const detail = await app.request(`/api/v1/loops/${j.id}`, { headers: cookieHeader(SESSION_A) })
+    const detailJson = await detail.json()
+    expect(detailJson.runtime_env_keys.sort()).toEqual(["ANTHROPIC_API_KEY", "EMPTY", "FOO"])
+    expect(JSON.stringify(detailJson)).not.toContain("runtime-secret")
+
+    const list = await app.request("/api/v1/loops", { headers: cookieHeader(SESSION_A) })
+    const listJson = await list.json()
+    const listed = listJson.data.find((l: any) => l.id === j.id)
+    expect(listed.runtime_env_keys).toBeUndefined()
+
+    const env = await buildLoopEnv({ loopId: rawId, driver: USER_A, runtimeEnv: meta?.config?.runtime_env })
+    expect(env.FOO).toBe("bar")
+    expect(env.EMPTY).toBe("")
+    expect(env.ANTHROPIC_API_KEY).toBe("runtime-secret")
+  })
+
   test("POST /loops with empty body uses defaults", async () => {
     const r = await app.request("/api/v1/loops", {
       method: "POST",
@@ -275,6 +319,26 @@ describe("loop CRUD (/loops)", () => {
     })
     expect(r.status).toBe(400)
     expect((await r.json()).error.code).toBe("metadata_too_large")
+  })
+
+  test("POST /loops rejects invalid runtime env", async () => {
+    const cases: Array<{ body: any; code: string }> = [
+      { body: { env: [] }, code: "invalid_env_value" },
+      { body: { env: { "1BAD": "x" } }, code: "invalid_env_key" },
+      { body: { env: { BAD: 123 } }, code: "invalid_env_value" },
+      { body: { env: Object.fromEntries(Array.from({ length: 201 }, (_, i) => [`K${i}`, "v"])) }, code: "too_many_env_vars" },
+      { body: { env: { BIG: "x".repeat(32 * 1024 + 1) } }, code: "env_too_large" },
+      { body: { env: Object.fromEntries(Array.from({ length: 9 }, (_, i) => [`BIG${i}`, "x".repeat(31 * 1024)])) }, code: "env_too_large" },
+    ]
+    for (const tc of cases) {
+      const r = await app.request("/api/v1/loops", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+        body: JSON.stringify(tc.body),
+      })
+      expect(r.status).toBe(400)
+      expect((await r.json()).error.code).toBe(tc.code)
+    }
   })
 
   test("POST /loops rejects long title", async () => {

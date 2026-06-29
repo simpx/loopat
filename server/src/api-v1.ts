@@ -114,9 +114,52 @@ function apiError(c: Context, status: number, type: string, code: string, messag
   return c.json({ error: { type, code, message } }, status as any)
 }
 
+class RuntimeEnvValidationError extends Error {
+  constructor(public code: string, message: string) {
+    super(message)
+  }
+}
+
+const RUNTIME_ENV_KEY_RE = /^[A-Za-z_][A-Za-z0-9_]*$/
+const RUNTIME_ENV_MAX_KEY_CHARS = 128
+const RUNTIME_ENV_MAX_VALUE_BYTES = 32 * 1024
+const RUNTIME_ENV_MAX_COUNT = 200
+const RUNTIME_ENV_MAX_TOTAL_BYTES = 256 * 1024
+
+function validateRuntimeEnv(raw: unknown): Record<string, string> | undefined {
+  if (raw == null) return undefined
+  if (typeof raw !== "object" || Array.isArray(raw)) {
+    throw new RuntimeEnvValidationError("invalid_env_value", "env must be an object with string values")
+  }
+  const entries = Object.entries(raw as Record<string, unknown>)
+  if (entries.length > RUNTIME_ENV_MAX_COUNT) {
+    throw new RuntimeEnvValidationError("too_many_env_vars", `env may contain at most ${RUNTIME_ENV_MAX_COUNT} variables`)
+  }
+
+  const env: Record<string, string> = {}
+  for (const [key, value] of entries) {
+    if (key.length > RUNTIME_ENV_MAX_KEY_CHARS || !RUNTIME_ENV_KEY_RE.test(key)) {
+      throw new RuntimeEnvValidationError("invalid_env_key", `invalid env key: ${key}`)
+    }
+    if (typeof value !== "string") {
+      throw new RuntimeEnvValidationError("invalid_env_value", `env value for ${key} must be a string`)
+    }
+    if (Buffer.byteLength(value, "utf8") > RUNTIME_ENV_MAX_VALUE_BYTES) {
+      throw new RuntimeEnvValidationError("env_too_large", `env value for ${key} exceeds 32 KB`)
+    }
+    env[key] = value
+  }
+
+  const totalBytes = Buffer.byteLength(JSON.stringify(env), "utf8")
+  if (totalBytes > RUNTIME_ENV_MAX_TOTAL_BYTES) {
+    throw new RuntimeEnvValidationError("env_too_large", "env exceeds 256 KB")
+  }
+  return Object.keys(env).length > 0 ? env : undefined
+}
+
 // ── Loop resource shape ──────────────────────────────────────────────────
 
-function metaToApi(meta: LoopMeta, opts: { withRuntime: boolean } = { withRuntime: false }) {
+function metaToApi(meta: LoopMeta, opts: { withRuntime?: boolean; withRuntimeEnvKeys?: boolean } = {}) {
   const base: Record<string, unknown> = {
     id: loopIdToApi(meta.id),
     title: meta.title,
@@ -129,6 +172,9 @@ function metaToApi(meta: LoopMeta, opts: { withRuntime: boolean } = { withRuntim
     vault: meta.config?.vault ?? "default",
     repo: meta.repo ?? null,
     versions: meta.versions ?? null,
+  }
+  if (opts.withRuntimeEnvKeys) {
+    base.runtime_env_keys = Object.keys(meta.config?.runtime_env ?? {})
   }
   if (opts.withRuntime) {
     const session = getSession(meta.id)
@@ -735,6 +781,15 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     if (metadata && JSON.stringify(metadata).length > 16 * 1024) {
       return apiError(c, 400, "invalid_request_error", "metadata_too_large", "metadata exceeds 16 KB")
     }
+    let runtimeEnv: Record<string, string> | undefined
+    try {
+      runtimeEnv = validateRuntimeEnv((body as any).env)
+    } catch (e: any) {
+      if (e instanceof RuntimeEnvValidationError) {
+        return apiError(c, 400, "invalid_request_error", e.code, e.message)
+      }
+      throw e
+    }
 
     // context: freshness as pure git refs. string → applies to all; object →
     // per-component { personal, knowledge, notes }. Omit → "HEAD" (cached, fast).
@@ -757,6 +812,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
         profiles,
         vault,
         repo,
+        runtimeEnv,
         context,
       })
     } catch (e: any) {
@@ -772,9 +828,9 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     }
     if (metadata) {
       const patched = await patchLoopMeta(meta.id, { metadata })
-      if (patched) return c.json(metaToApi(patched), 201)
+      if (patched) return c.json(metaToApi(patched, { withRuntimeEnvKeys: true }), 201)
     }
-    return c.json(metaToApi(meta), 201)
+    return c.json(metaToApi(meta, { withRuntimeEnvKeys: true }), 201)
   })
 
   v1.get("/loops", requireApiAuth, async (c) => {
@@ -813,7 +869,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
-    return c.json(metaToApi(meta, { withRuntime: true }))
+    return c.json(metaToApi(meta, { withRuntime: true, withRuntimeEnvKeys: true }))
   })
 
   v1.get("/loops/:id/model", requireApiAuth, async (c) => {

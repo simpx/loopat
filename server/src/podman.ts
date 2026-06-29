@@ -427,6 +427,7 @@ export async function buildLoopEnv(opts: {
   vault?: string
   providerOverride?: string | null
   modelIdOverride?: string
+  runtimeEnv?: Record<string, string>
 }): Promise<Record<string, string>> {
   const pCfg = await loadPersonalConfig(opts.driver, opts.vault)
   const wCfg = await loadConfig()
@@ -503,7 +504,10 @@ export async function buildLoopEnv(opts: {
     }
   }
 
-  return env
+  return {
+    ...env,
+    ...(opts.runtimeEnv ?? {}),
+  }
 }
 
 /**
