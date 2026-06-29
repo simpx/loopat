@@ -31,6 +31,8 @@ export const COOKIE_NAME = "loopat_session"
 const COOKIE_MAX_AGE = 30 * 24 * 60 * 60 // 30 days
 const SCRYPT_KEYLEN = 64
 const USERNAME_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/
+const PASSWORD_MIN_LENGTH = 8
+const PASSWORD_MAX_LENGTH = 72
 
 export type UserRole = "admin" | "member"
 export type UserStatus = "active" | "pending"
@@ -130,6 +132,21 @@ export function isValidUsername(id: string): boolean {
 }
 
 /**
+ * Validate password strength. Enforces:
+ * - Minimum 8 characters (OWASP recommendation)
+ * - Maximum 72 characters (scrypt DoS guard; also avoids bcrypt's 72-byte limit pitfalls)
+ * - Must not be all whitespace
+ */
+export function validatePassword(password: string): void {
+  if (!password || password.length < PASSWORD_MIN_LENGTH)
+    throw new Error(`password must be at least ${PASSWORD_MIN_LENGTH} characters`)
+  if (password.length > PASSWORD_MAX_LENGTH)
+    throw new Error(`password must be at most ${PASSWORD_MAX_LENGTH} characters`)
+  if (password.trim().length === 0)
+    throw new Error("password must not be all whitespace")
+}
+
+/**
  * Open registration. Anyone with a valid username + password can create an
  * account. New accounts default to status:"pending" — they cannot log in
  * until an admin activates them. The very first account ever created
@@ -142,7 +159,7 @@ export async function createUser(input: {
   personalRepo?: string
 }): Promise<User> {
   if (!isValidUsername(input.id)) throw new Error("invalid username (lowercase a-z0-9_- , 1-32 chars, leading alnum)")
-  if (!input.password || input.password.length < 1) throw new Error("password required")
+  validatePassword(input.password)
   const f = await readUsersFile()
   if (f.users.some((u) => u.id === input.id)) throw new Error("username taken")
   const { salt, hash } = await hashPassword(input.password)
@@ -192,7 +209,7 @@ export async function setUserRole(id: string, role: UserRole): Promise<User | nu
 }
 
 export async function resetPassword(id: string, newPassword: string): Promise<User | null> {
-  if (!newPassword || newPassword.length < 1) throw new Error("password required")
+  validatePassword(newPassword)
   const f = await readUsersFile()
   const idx = f.users.findIndex((u) => u.id === id)
   if (idx < 0) return null
@@ -213,7 +230,7 @@ export async function resetPassword(id: string, newPassword: string): Promise<Us
  * password) — refusing them here keeps this from becoming a bypass.
  */
 export async function setInitialPassword(id: string, password: string): Promise<User> {
-  if (!password || password.length < 1) throw new Error("password required")
+  validatePassword(password)
   const f = await readUsersFile()
   const idx = f.users.findIndex((u) => u.id === id)
   if (idx < 0) throw new Error("user not found")
@@ -282,6 +299,7 @@ export async function createOAuthUser(input: {
   email?: string
 }): Promise<User> {
   if (!isValidUsername(input.id)) throw new Error("invalid username (lowercase a-z0-9_- , 1-32 chars, leading alnum)")
+  if (!input.oauthProvider || !input.oauthId) throw new Error("oauthProvider and oauthId required")
   const f = await readUsersFile()
   if (f.users.some((u) => u.id === input.id)) throw new Error("username taken")
   const now = new Date().toISOString()
