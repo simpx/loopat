@@ -595,6 +595,24 @@ app.get("/api/admin/profiles", requireAdmin, async (c) => {
   return c.json({ profiles: await listProfilesRich(u) })
 })
 
+// Usage stats: offline tally of tool / skill / MCP usage across every loop's
+// persisted message log. Read-only, admin-only. `since`/`until` accept ms
+// epoch or ISO; `subagents=1` also scans sub-agent transcripts.
+app.get("/api/admin/usage-stats", requireAdmin, async (c) => {
+  const parseTs = (v: string | undefined): number | null => {
+    if (!v) return null
+    const n = /^\d+$/.test(v) ? Number(v) : Date.parse(v)
+    return Number.isFinite(n) ? n : null
+  }
+  const { collectUsageStats } = await import("./usage-stats")
+  const stats = await collectUsageStats({
+    since: parseTs(c.req.query("since")),
+    until: parseTs(c.req.query("until")),
+    subagents: c.req.query("subagents") === "1",
+  })
+  return c.json(stats)
+})
+
 app.post("/api/admin/profiles", requireAdmin, async (c) => {
   const u = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
