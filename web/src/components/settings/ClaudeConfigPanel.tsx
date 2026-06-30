@@ -275,6 +275,19 @@ function TierDetail({
   onSaved: () => void
 }) {
   const { t: i18nT } = useTranslation()
+  const [draft, setDraft] = useState<Record<string, any>>({})
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+  const navigate = useNavigate()
+  const focusMarketplaceRef = useRef<(() => void) | null>(null)
+
+  useEffect(() => {
+    setDraft(tier.settings ? { ...tier.settings } : {})
+    setErr(null)
+    setSaved(false)
+  }, [tier.settings, tier.id])
+
   if (!isExpanded) return null
 
   const meta = getTierMeta(tier.id)
@@ -285,20 +298,7 @@ function TierDetail({
   const profileName = isProfile ? tier.id.slice("profile:".length) : ""
   const lockReason = !canEdit && tier.managedBy === "admin" && !isAdmin ? i18nT("auto.components.settings.ClaudeConfigPanel.admin_access_required") : null
 
-  const [draft, setDraft] = useState<Record<string, any>>({})
-  const [saving, setSaving] = useState(false)
-  const [err, setErr] = useState<string | null>(null)
-  const [saved, setSaved] = useState(false)
-  const navigate = useNavigate()
-  const focusMarketplaceRef = useRef<(() => void) | null>(null)
-
   const ctxUrl = tierContextUrl(tier)
-
-  useEffect(() => {
-    setDraft(tier.settings ? { ...tier.settings } : {})
-    setErr(null)
-    setSaved(false)
-  }, [tier.settings, tier.id])
 
   const handleSave = async () => {
     setSaving(true)
