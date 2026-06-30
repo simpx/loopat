@@ -1212,6 +1212,7 @@ export type UsageStats = {
   loopsScanned: number
   toolCalls: number
   tools: Record<string, number>
+  cli: Record<string, number>
   mcp: Record<string, number>
   mcpByServer: Record<string, number>
   skills: Array<{ name: string; module: string; count: number }>

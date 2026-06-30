@@ -41,6 +41,8 @@ export type UsageStats = {
   toolCalls: number
   /** Built-in tools (Bash/Read/Edit/...) by name. */
   tools: Record<string, number>
+  /** CLIs invoked via Bash: leading binary of each command → count. */
+  cli: Record<string, number>
   /** MCP tools: full `mcp__server__tool` name → count. */
   mcp: Record<string, number>
   /** MCP usage rolled up to the server. */
@@ -59,6 +61,37 @@ export type UsageStats = {
 
 const inc = (m: Record<string, number>, k: string, n = 1) => {
   m[k] = (m[k] ?? 0) + n
+}
+
+const SHELL_BUILTINS = new Set([
+  "cd", "echo", "export", "set", "unset", "true", "false", ":", "source", ".",
+  "eval", "exec", "test", "[", "read", "pwd", "printf", "alias", "wait",
+])
+
+/** Best-effort: extract the primary CLI binary a Bash command runs. Strips
+ *  leading `cd … &&`, env-var assignments and sudo/time/nohup wrappers, then
+ *  takes the first token and basenames it. Returns null for shell builtins or
+ *  when nothing meaningful is found. */
+function extractCli(command: string): string | null {
+  let s = (command ?? "").split("\n").find((l) => l.trim()) ?? ""
+  s = s.trim()
+  // strip a leading `cd <dir> && ` / `cd <dir>;`
+  s = s.replace(/^cd\s+[^\s;&|]+\s*(&&|;)\s*/, "")
+  // strip leading env-var assignments: FOO=bar BAZ="x" …
+  // and sudo/time/nohup/exec wrappers
+  for (;;) {
+    const next = s
+      .replace(/^[A-Za-z_][A-Za-z0-9_]*=(?:"[^"]*"|'[^']*'|\S+)\s+/, "")
+      .replace(/^(?:sudo|time|nohup|exec|command|env)\s+/, "")
+    if (next === s) break
+    s = next
+  }
+  const m = s.match(/^([^\s;|&<>()]+)/)
+  if (!m) return null
+  let bin = m[1]
+  if (bin.includes("/")) bin = bin.slice(bin.lastIndexOf("/") + 1)
+  if (!bin || SHELL_BUILTINS.has(bin)) return null
+  return bin.slice(0, 64)
 }
 
 /** Build skillName → module index from the on-disk skill dirs across tiers. */
@@ -179,6 +212,7 @@ export async function collectUsageStats(opts: {
     loopsScanned: 0,
     toolCalls: 0,
     tools: {},
+    cli: {},
     mcp: {},
     mcpByServer: {},
     skills: [],
@@ -246,6 +280,10 @@ export async function collectUsageStats(opts: {
             inc(stats.byModule, mod)
           } else {
             inc(stats.tools, tu.name)
+            if (tu.name === "Bash" && typeof tu.input?.command === "string") {
+              const cli = extractCli(tu.input.command)
+              if (cli) inc(stats.cli, cli)
+            }
           }
         }
       }

@@ -1701,8 +1701,12 @@
         "description": "管理默认预设，包括 AI 服务商和 Mise 工具建议。"
       },
       "usageOverview": {
-        "label": "用量概览",
+        "label": "Token 用量概览",
         "description": "按成员聚合 token 消耗和关注领域。"
+      },
+      "toolUsageOverview": {
+        "label": "工具用量概览",
+        "description": "按 MCP / 技能 / CLI 统计工具调用量。"
       },
       "schedules": {
         "label": "定时任务",

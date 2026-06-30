@@ -40,6 +40,7 @@ import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
 import { PresetsPanel } from "../components/settings/PresetsPanel"
 import { AdminUsagePanel } from "../components/settings/AdminUsagePanel"
+import { ToolUsagePanel } from "../components/settings/ToolUsagePanel"
 import { getAdminPresets, normalizePresetModel, type ProviderPreset } from "../api"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
@@ -68,7 +69,7 @@ function providerEnvVarName(providerName: string): string {
   return `${sanitized || "PROVIDER"}_API_KEY`
 }
 
-type TabId = "personal-repo" | "providers" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "schedules" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-presets" | "admin-usage"
+type TabId = "personal-repo" | "providers" | "claude-config" | "mise-config" | "token-usage" | "api-tokens" | "schedules" | "admin-users" | "admin-workspace" | "admin-serve" | "admin-presets" | "admin-usage" | "admin-tool-usage"
 
 const TABS: { id: TabId; labelKey: string; gated: boolean; descriptionKey: string; icon: typeof User }[] = [
   { id: "personal-repo", labelKey: "settingsPage.tabs.personalRepo.label",          gated: false, descriptionKey: "settingsPage.tabs.personalRepo.description", icon: User },
@@ -84,6 +85,8 @@ const TABS: { id: TabId; labelKey: string; gated: boolean; descriptionKey: strin
   { id: "admin-presets",  labelKey: "settingsPage.tabs.presets.label",                gated: false, descriptionKey: "settingsPage.tabs.presets.description", icon: Bookmark },
   // Enterprise: token/member aggregate usage overview.
   { id: "admin-usage",    labelKey: "settingsPage.tabs.usageOverview.label",          gated: false, descriptionKey: "settingsPage.tabs.usageOverview.description",   icon: BarChart3 },
+  // Tool / skill / MCP / CLI usage overview.
+  { id: "admin-tool-usage", labelKey: "settingsPage.tabs.toolUsageOverview.label",    gated: false, descriptionKey: "settingsPage.tabs.toolUsageOverview.description", icon: Wrench },
 ]
 
 // ────────────────────────────────────────────────────────────────────────────
@@ -360,6 +363,9 @@ export function SettingsPage() {
                   )}
                   {active === "admin-usage" && (
                     <AdminUsagePanel />
+                  )}
+                  {active === "admin-tool-usage" && (
+                    <ToolUsagePanel />
                   )}
                 </div>
                 </div>

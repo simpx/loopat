@@ -1701,8 +1701,12 @@
         "description": "Manage preset defaults — AI providers and Mise tool suggestions."
       },
       "usageOverview": {
-        "label": "Usage Overview",
+        "label": "Token Usage",
         "description": "Token consumption and focus areas by member."
+      },
+      "toolUsageOverview": {
+        "label": "Tool Usage",
+        "description": "Tool calls by MCP / skill / CLI."
       },
       "schedules": {
         "label": "Schedules",
