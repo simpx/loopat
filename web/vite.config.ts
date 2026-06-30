@@ -141,6 +141,7 @@ export default defineConfig({
         ws: true,
       },
       "/__deploy": { target: `http://${process.env.HOST ?? "localhost"}:${DEPLOY_WEBHOOK_PORT}` },
+      "/__health": { target: `http://${process.env.HOST ?? "localhost"}:${DEPLOY_WEBHOOK_PORT}` },
       // External-auth callback paths are matched by the server's catch-all
       // middleware (before the SPA fallback). They must be proxied in dev so
       // Vite doesn't intercept them and serve index.html instead.
