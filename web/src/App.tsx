@@ -22,7 +22,6 @@ import { KanbanPage } from "./pages/KanbanPage"
 import { ChatPage } from "./pages/ChatPage"
 import { SettingsPage } from "./pages/SettingsPage"
 import { AdminSystemPage } from "./pages/AdminSystemPage"
-import { AdminUsagePage } from "./pages/AdminUsagePage"
 import { AuthPage } from "./pages/AuthPage"
 import { FloatingDm } from "./components/FloatingDm"
 import { TabBar } from "./components/TabBar"
@@ -333,17 +332,6 @@ function Shell({ ws }: { ws: WorkspaceState }) {
                 {isAdmin && (
                   <button
                     type="button"
-                    onClick={() => {
-                      setMenuOpen(false)
-                      navigate("/admin/usage")
-                    }}
-                    className="w-full text-left px-3 py-1.5 text-sm text-gray-700 hover:bg-gray-100"
-                    title="工具 / 技能 / MCP 使用量统计"
-                  >使用量</button>
-                )}
-                {isAdmin && (
-                  <button
-                    type="button"
                     onClick={async () => {
                       setMenuOpen(false)
                       try {
@@ -591,7 +579,6 @@ export function App() {
               <Route path="/settings" element={<Navigate to="/settings/personal-repo" replace />} />
               <Route path="/settings/:tab" element={<SettingsPage />} />
               <Route path="/admin/system" element={<AdminSystemPage />} />
-              <Route path="/admin/usage" element={<AdminUsagePage />} />
             </Route>
           </Routes>
         </BrowserRouter>
