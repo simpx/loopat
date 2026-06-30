@@ -17,6 +17,7 @@ import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markIna
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
+import { recordEvent, classifyToolUse } from "./tool-events"
 import { SpanStatusCode, type Span } from "@opentelemetry/api"
 import { maybeAutoName } from "./auto-name"
 
@@ -288,6 +289,11 @@ class LoopSession {
   private queueProcessing = false
   private turnSpan: Span | null = null
   private ttfbSpan: Span | null = null
+  // tool-events / agent-trace: per-turn id + monotonic seq + driver/profiles.
+  private traceTurnId = ""
+  private traceSeq = 0
+  private traceUser = ""
+  private traceProfiles: string[] = []
   private usageSession = 0
   private currentDriver: string | null = null
   private gateway: LoopGateway | null = null
@@ -906,6 +912,18 @@ class LoopSession {
           this.ttfbSpan.end()
           this.ttfbSpan = null
         }
+        // Trace/usage: emit one tool_use event per tool call (non-blocking).
+        if (msg.type === "assistant" && this.traceTurnId) {
+          const content = (msg as any).message?.content
+          if (Array.isArray(content)) {
+            for (const b of content) {
+              if (b && b.type === "tool_use" && typeof b.name === "string") {
+                const { bucket, evkey } = classifyToolUse(b.name, b.input)
+                recordEvent({ loopId: this.id, user: this.traceUser, profiles: this.traceProfiles, turnId: this.traceTurnId, seq: this.traceSeq++, type: "tool_use", tool: b.name, bucket, evkey })
+              }
+            }
+          }
+        }
         if (msg.type === "system" && (msg as any).subtype === "init") {
           this.generating = true
         } else if (msg.type === "result") {
@@ -916,6 +934,11 @@ class LoopSession {
           resultReceived = true
           this.turnSpan?.end()
           this.turnSpan = null
+          // Trace: close the turn (turn_end) with duration + ok.
+          if (this.traceTurnId) {
+            recordEvent({ loopId: this.id, user: this.traceUser, profiles: this.traceProfiles, turnId: this.traceTurnId, seq: this.traceSeq++, type: "turn_end", durationMs: (msg as any).duration_ms ?? null, ok: (msg as any).is_error ? 0 : 1, detail: (msg as any).subtype ?? null })
+            this.traceTurnId = ""
+          }
           // Fire-and-forget: try to auto-name the loop if title is still
           // "untitled". maybeAutoName() is fully idempotent + best-effort
           // (no-ops if title is already set or user has opted out).
@@ -1451,6 +1474,13 @@ class LoopSession {
       await patchLoopMeta(this.id, { pendingDriverNote: undefined }).catch(() => {})
     }
     await this.ensureStarted()
+    // Trace: open a new turn. id + reset seq + capture driver/profiles for the
+    // tool_use/turn_end events emitted from consume(). recordEvent is non-blocking.
+    this.traceTurnId = randomUUID()
+    this.traceSeq = 0
+    this.traceUser = (meta?.createdBy as string) ?? "unknown"
+    this.traceProfiles = Array.isArray(meta?.config?.profiles) ? (meta!.config!.profiles as string[]) : []
+    recordEvent({ loopId: this.id, user: this.traceUser, profiles: this.traceProfiles, turnId: this.traceTurnId, seq: this.traceSeq++, type: "turn_start", detail: typeof text === "string" ? text.slice(0, 200) : null })
     // No images → preserve the historical string-content shape so jsonl
     // replay stays byte-identical with pre-image sessions.
     let content: SDKUserMessage["message"]["content"]

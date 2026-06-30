@@ -91,6 +91,7 @@ export const loopChatHistoryPath = (id: string) => join(loopDir(id), "chat_histo
 
 export const chatDbPath = () => join(LOOPAT_HOME, "chat.db")
 export const usageDbPath = () => join(LOOPAT_HOME, "usage.db")
+export const toolEventsDbPath = () => join(LOOPAT_HOME, "tool-events.db")
 
 export const personalMemoryDir = (user: string) => join(personalDir(user), "memory")
 export const workspaceMemoryDir = () => join(workspaceNotesDir(), "memory")

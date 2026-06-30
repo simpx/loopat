@@ -1231,6 +1231,26 @@ export async function getUsageStats(params?: { since?: number; subagents?: boole
   return (await r.json()) as UsageStats
 }
 
+export type TraceEvent = {
+  ts: number
+  turnId: string
+  seq: number
+  type: "turn_start" | "tool_use" | "turn_end"
+  tool: string | null
+  bucket: string | null
+  evkey: string | null
+  durationMs: number | null
+  ok: number | null
+  detail: string | null
+}
+export type LoopTrace = { loopId: string; turns: number; events: TraceEvent[] }
+
+export async function getLoopTrace(id: string): Promise<LoopTrace | null> {
+  const r = await apiFetch(`/api/loops/${id}/trace`)
+  if (!r.ok) return null
+  return (await r.json()) as LoopTrace
+}
+
 export async function adminCheckForUpdates(): Promise<{ ok: boolean; error?: string }> {
   const r = await apiFetch("/api/admin/system/check", { method: "POST" })
   return (await r.json()) as { ok: boolean; error?: string }

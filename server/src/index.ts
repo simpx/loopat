@@ -599,22 +599,40 @@ app.get("/api/admin/profiles", requireAdmin, async (c) => {
   return c.json({ profiles: await listProfilesRich(u) })
 })
 
-// Usage stats: offline tally of tool / skill / MCP usage across every loop's
-// persisted message log. Read-only, admin-only. `since`/`until` accept ms
-// epoch or ISO; `subagents=1` also scans sub-agent transcripts.
+// Usage stats: aggregated tool / skill / MCP / CLI usage. Read-only, admin-only.
+// Default source = persisted tool-events DB (real-time instrumentation, fast,
+// survives loop deletion). `scan=1` falls back to the live messages.jsonl scan
+// (the old offline path; also used to seed via backfill). `since`/`until` accept
+// ms epoch or ISO.
+const parseTsQ = (v: string | undefined): number | null => {
+  if (!v) return null
+  const n = /^\d+$/.test(v) ? Number(v) : Date.parse(v)
+  return Number.isFinite(n) ? n : null
+}
 app.get("/api/admin/usage-stats", requireAdmin, async (c) => {
-  const parseTs = (v: string | undefined): number | null => {
-    if (!v) return null
-    const n = /^\d+$/.test(v) ? Number(v) : Date.parse(v)
-    return Number.isFinite(n) ? n : null
+  const since = parseTsQ(c.req.query("since"))
+  const until = parseTsQ(c.req.query("until"))
+  if (c.req.query("scan") === "1") {
+    const { collectUsageStats } = await import("./usage-stats")
+    return c.json(await collectUsageStats({ since, until, subagents: c.req.query("subagents") === "1" }))
   }
-  const { collectUsageStats } = await import("./usage-stats")
-  const stats = await collectUsageStats({
-    since: parseTs(c.req.query("since")),
-    until: parseTs(c.req.query("until")),
-    subagents: c.req.query("subagents") === "1",
-  })
-  return c.json(stats)
+  const { aggregateUsageFromDb } = await import("./tool-events")
+  return c.json(await aggregateUsageFromDb({ since, until }))
+})
+
+// Seed the tool-events DB from historical messages.jsonl (loops created before
+// instrumentation). Idempotent: clears prior backfill rows, skips loops with
+// live rows. Admin-only.
+app.post("/api/admin/usage-stats/backfill", requireAdmin, async (c) => {
+  const { backfillToolEvents } = await import("./tool-events")
+  return c.json(await backfillToolEvents())
+})
+
+// Agent trace: ordered event chain (turn_start → tool_use… → turn_end) for one
+// loop, from the tool-events DB. Read-only.
+app.get("/api/loops/:id/trace", requireAuth, async (c) => {
+  const { getLoopTrace } = await import("./tool-events")
+  return c.json(getLoopTrace(c.req.param("id") ?? ""))
 })
 
 app.post("/api/admin/profiles", requireAdmin, async (c) => {
@@ -4183,6 +4201,8 @@ if (podmanProbe.ok) {
 // isn't left with orphaned sandbox processes after the server dies.
 const stopAllOnExit = async () => {
   try {
+    const { flushToolEvents } = await import("./tool-events")
+    flushToolEvents()
     await Promise.all([
       stopAllWorkspaceContainers(),
       shutdownTracing(),
