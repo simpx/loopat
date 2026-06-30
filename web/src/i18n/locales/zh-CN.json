@@ -1255,6 +1255,24 @@
           "只读挂载到新_loop_cross_loop_distill_用_admin_onl": "只读挂载到新 loop（cross-loop 蒸馏 用，admin only）",
           "cross_loop_distill_挂载_loopat_loops_只读": "cross-loop 蒸馏: 挂载 /loopat/loops/ 只读",
           "all_loops_ro": "all-loops ro"
+        },
+        "ToolUsagePanel": {
+          "subtab_skill": "技能",
+          "scanned": "扫描 {{loops}} loop · {{calls}} 次调用",
+          "loading": "加载用量数据…",
+          "load_failed": "加载失败（需要 admin 权限）",
+          "mcp_title": "MCP（按 server）",
+          "mcp_sub": "{{servers}} 个 server · {{tools}} 个工具",
+          "mcp_empty": "窗口内无 MCP 调用",
+          "cli_title": "CLI（Bash 命令的主程序）",
+          "cli_empty": "窗口内无 CLI 调用",
+          "count_sub": "{{n}} 个",
+          "skill_title": "各模块技能用量",
+          "skill_sub": "{{n}} 个被调用",
+          "skill_empty": "窗口内无技能调用",
+          "module_total": "{{module}} · 合计 {{total}}",
+          "unused_title": "未使用的技能（已定义、窗口内 0 调用）",
+          "unused_empty": "无（或未定义任何技能）"
         }
       },
       "ui": {
