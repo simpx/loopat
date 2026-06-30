@@ -1255,6 +1255,24 @@
           "只读挂载到新_loop_cross_loop_distill_用_admin_onl": "只读挂载到新 loop（cross-loop distill 用，admin only）",
           "cross_loop_distill_挂载_loopat_loops_只读": "cross-loop distill: 挂载 /loopat/loops/ 只读",
           "all_loops_ro": "all-loops ro"
+        },
+        "ToolUsagePanel": {
+          "subtab_skill": "Skills",
+          "scanned": "scanned {{loops}} loops · {{calls}} calls",
+          "loading": "Loading usage…",
+          "load_failed": "Failed to load (admin required)",
+          "mcp_title": "MCP (by server)",
+          "mcp_sub": "{{servers}} servers · {{tools}} tools",
+          "mcp_empty": "No MCP calls in window",
+          "cli_title": "CLI (Bash command program)",
+          "cli_empty": "No CLI calls in window",
+          "count_sub": "{{n}}",
+          "skill_title": "Skill usage by module",
+          "skill_sub": "{{n}} invoked",
+          "skill_empty": "No skill calls in window",
+          "module_total": "{{module}} · total {{total}}",
+          "unused_title": "Unused skills (defined, 0 calls in window)",
+          "unused_empty": "None (or no skills defined)"
         }
       },
       "ui": {
@@ -1701,8 +1719,12 @@
         "description": "Manage preset defaults — AI providers and Mise tool suggestions."
       },
       "usageOverview": {
-        "label": "Usage Overview",
+        "label": "Token Usage",
         "description": "Token consumption and focus areas by member."
+      },
+      "toolUsageOverview": {
+        "label": "Tool Usage",
+        "description": "Tool calls by MCP / skill / CLI."
       },
       "schedules": {
         "label": "Schedules",
