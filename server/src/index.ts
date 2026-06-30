@@ -145,18 +145,19 @@ app.route("/", buildA2A())
 
 // Webhook reverse-proxy — bridge the public front-door to the ops deploy
 // webhook receiver (loopat-ops/deploy/webhook/webhook-server.ts) running on
-// the same box.
+// the same box. The receiver exposes POST /__deploy and GET /__health; both
+// are proxied here so they're reachable through the public front-door.
 //
-// In dev mode Vite's proxy forwards POST /__deploy → the webhook port. In prod
-// the single bun server IS the front-door (no Vite), so the same request would
-// otherwise fall through to the SPA catch-all. This route restores parity.
+// In dev mode Vite's proxy forwards these → the webhook port. In prod the
+// single bun server IS the front-door (no Vite), so the same request would
+// otherwise fall through to the SPA catch-all. These routes restore parity.
 //
 // The webhook port is per-env (daily=9000, pre=9001) — the SAME mapping as
 // webhook-server.ts's DEFAULT_PORT_BY_ENV. The box's app.env injects DEPLOY_ENV
 // (or an explicit DEPLOY_WEBHOOK_PORT override) so this resolves to the local
 // receiver. Auth is unchanged: the X-Deploy-Token header is passed straight
-// through and validated by the webhook server — this route adds no new trust,
-// it only forwards to an already-protected endpoint.
+// through and validated by the webhook server — these routes add no new trust,
+// they only forward to an already-protected endpoint (/__health needs none).
 const WEBHOOK_PORT_BY_ENV: Record<string, number> = { daily: 9000, pre: 9001 }
 const DEPLOY_WEBHOOK_PORT = Number(
   process.env.DEPLOY_WEBHOOK_PORT ??
@@ -165,7 +166,7 @@ const DEPLOY_WEBHOOK_PORT = Number(
 )
 const DEPLOY_WEBHOOK_TARGET_HOST = process.env.DEPLOY_WEBHOOK_PROXY_HOST ?? "127.0.0.1"
 
-app.all("/__deploy", async (c) => {
+const proxyToWebhook = async (c: Context) => {
   const url = new URL(c.req.url)
   const target = `http://${DEPLOY_WEBHOOK_TARGET_HOST}:${DEPLOY_WEBHOOK_PORT}${url.pathname}${url.search}`
   try {
@@ -185,7 +186,10 @@ app.all("/__deploy", async (c) => {
       502,
     )
   }
-})
+}
+
+app.all("/__deploy", proxyToWebhook)
+app.all("/__health", proxyToWebhook)
 
 // ── workspace serve config ──
 
