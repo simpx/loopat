@@ -72,7 +72,7 @@ const SHELL_BUILTINS = new Set([
  *  leading `cd … &&`, env-var assignments and sudo/time/nohup wrappers, then
  *  takes the first token and basenames it. Returns null for shell builtins or
  *  when nothing meaningful is found. */
-function extractCli(command: string): string | null {
+export function extractCli(command: string): string | null {
   let s = (command ?? "").split("\n").find((l) => l.trim()) ?? ""
   s = s.trim()
   // strip a leading `cd <dir> && ` / `cd <dir>;`
@@ -95,7 +95,7 @@ function extractCli(command: string): string | null {
 }
 
 /** Build skillName → module index from the on-disk skill dirs across tiers. */
-async function buildSkillModuleIndex(): Promise<Map<string, string>> {
+export async function buildSkillModuleIndex(): Promise<Map<string, string>> {
   const idx = new Map<string, string>()
   const addDir = async (dir: string, module: string) => {
     if (!existsSync(dir)) return
@@ -156,7 +156,7 @@ function skillModule(name: string, idx: Map<string, string>): string {
 }
 
 /** Extract tool_use blocks from one JSONL line (loopat or CC-native shape). */
-function toolUsesInLine(line: string): Array<{ name: string; input: any }> {
+export function toolUsesInLine(line: string): Array<{ name: string; input: any }> {
   let d: any
   try {
     d = JSON.parse(line)
