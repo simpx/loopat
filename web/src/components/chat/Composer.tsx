@@ -93,8 +93,23 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
   const composerText = useAuiState((s) => s.composer.text);
 
   const { provider, permissionMode, setPermissionMode, enqueueMessage, queue, clearQueue, removeFromQueue, loopId, contextUsage, contextTokens, cumulativeTokens, getStreamingTokenCount, getWaitingForResponse, suppressSlashRef, goal, setGoal, goalStatus, completeGoal, backgroundTasks } = useLoopRuntimeExtra();
-  const contextWindow = contextUsage?.maxTokens || provider?.contextWindow || FALLBACK_CONTEXT_WINDOW;
-  const contextUsed = contextUsage ? contextUsage.totalTokens : contextTokens;
+  // Provider contextWindow is resolved from user config (per-model > per-provider > 200k default).
+  // SDK contextUsage.maxTokens comes from the CLI's own model table, which defaults to 200k for
+  // models it doesn't explicitly know. Prefer the user-configured value; fall back to SDK only
+  // when provider config is absent or equals the 200k default.
+  const providerWindow = provider?.contextWindow;
+  const sdkWindow = contextUsage?.maxTokens;
+  const contextWindow =
+    (providerWindow && providerWindow !== FALLBACK_CONTEXT_WINDOW) ? providerWindow
+    : sdkWindow || providerWindow || FALLBACK_CONTEXT_WINDOW;
+  // Prefer SDK-precise totalTokens when it looks realistic (>= 100 — even a bare
+  // system prompt is thousands of tokens). Fall back to streaming/replay-derived
+  // contextTokens when the SDK hasn't reported, reports 0, or returns a tiny
+  // transitional value (race: a new query just started and hasn't loaded yet).
+  const sdkTokens = contextUsage?.totalTokens ?? 0;
+  const contextUsed =
+    sdkTokens >= 100 ? sdkTokens
+    : contextTokens || sdkTokens;
 
   const aui = useAui();
 

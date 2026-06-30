@@ -293,6 +293,8 @@ class LoopSession {
   private gateway: LoopGateway | null = null
   private gatewayUpstream: string | null = null
   private childPid: number | null = null
+  /** Configured context window from provider/model maxContextTokens (set during ensureStarted). */
+  private configuredContextWindow: number | null = null
 
   constructor(id: string) {
     this.id = id
@@ -579,6 +581,7 @@ class LoopSession {
     const autoCompactWindow = activeModel?.maxContextTokens && activeModel.maxContextTokens > 0
       ? activeModel.maxContextTokens
       : (provider.maxContextTokens && provider.maxContextTokens > 0 ? provider.maxContextTokens : undefined)
+    this.configuredContextWindow = autoCompactWindow ?? null
     // Non-Claude models are reached via an OpenAI-compatible gateway whose
     // Anthropic→OpenAI conversion rejects images carried in a tool_result
     // (image_url is only valid on a role:user message → "Unexpected item type
@@ -1525,7 +1528,23 @@ class LoopSession {
   async getContextUsage() {
     if (!this.q) return null
     try {
-      return await this.q.getContextUsage()
+      const usage = await this.q.getContextUsage()
+      if (!usage) return null
+      // Guard: if the SDK is still initializing (e.g. a new query just started
+      // via processNextInQueue before the conversation is loaded), totalTokens
+      // can be nonsensically small. Even a bare system prompt is thousands of
+      // tokens, so anything under 100 is transitional noise — suppress it.
+      if (usage.totalTokens < 100) return null
+      // The SDK's maxTokens comes from the CLI's hardcoded model table, which
+      // defaults to 200k for models it doesn't explicitly know. Override with
+      // the user-configured context window when available.
+      if (this.configuredContextWindow && this.configuredContextWindow > 0) {
+        usage.maxTokens = this.configuredContextWindow
+        if (usage.maxTokens > 0) {
+          usage.percentage = Math.round((usage.totalTokens / usage.maxTokens) * 100)
+        }
+      }
+      return usage
     } catch {
       return null
     }
