@@ -18,6 +18,7 @@ import { useLoopStatus } from "../useLoopStatus"
 import { LoopListContent } from "../components/LoopListContent"
 import { FileTree } from "../FileTree"
 import { GitDiffSidebar } from "../components/GitDiffSidebar"
+import { TracePanel } from "../components/TracePanel"
 import { ShareArtifactDialog } from "../components/ShareArtifactDialog"
 import { useClipboard } from "../lib/useClipboard"
 import { LazyBoundary } from "../components/LazyBoundary"
@@ -26,7 +27,7 @@ import { useTranslation } from "react-i18next"
 const Editor = lazy(() => import("../Editor").then(m => ({ default: m.Editor })))
 const Terminal = lazy(() => import("../Terminal").then(m => ({ default: m.Terminal })))
 
-type RightMode = "info" | "workdir" | "editor" | "terminal" | "git"
+type RightMode = "info" | "workdir" | "editor" | "terminal" | "git" | "trace"
 
 export function LoopPage() {
   const { id } = useParams<{ id: string }>()
@@ -446,9 +447,9 @@ function LoopMain({ meta }: { meta: LoopMeta }) {
       ))}
       {isMobile && mobileChromeVisible && (
         <div className="fixed bottom-0 left-0 z-30 w-9 flex flex-col items-center gap-0.5 pb-2">
-          {(["terminal", "editor", "workdir", "git"] as const).map((m) => {
+          {(["terminal", "editor", "workdir", "git", "trace"] as const).map((m) => {
             const active = openPanels.includes(m)
-            const sym = m === "terminal" ? "▷" : m === "editor" ? "✎" : m === "workdir" ? "▤" : "⑂"
+            const sym = m === "terminal" ? "▷" : m === "editor" ? "✎" : m === "workdir" ? "▤" : m === "trace" ? "◷" : "⑂"
             return (
               <button
                 key={m}
@@ -670,6 +671,7 @@ function LoopHeader({
           {modeBtn(i18nT("auto.pages.LoopPage.workdir"), "workdir")}
           {modeBtn(i18nT("auto.pages.LoopPage.editor"), "editor")}
           {modeBtn(i18nT("auto.pages.LoopPage.terminal"), "terminal")}
+          {modeBtn("Trace", "trace")}
           <button
             className={
               outlineOpen
@@ -1056,6 +1058,7 @@ function RightPanel({
         {mode === "git" && (
           <GitDiffSidebar loopId={loopId} onClose={onClose} onPickFile={onPickFile} />
         )}
+        {mode === "trace" && <TracePanel loopId={loopId} />}
       </LazyBoundary>
     </aside>
   )
