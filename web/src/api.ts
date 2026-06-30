@@ -1205,6 +1205,31 @@ export async function getAdminSystem(): Promise<AdminSystemInfo | null> {
   return (await r.json()) as AdminSystemInfo
 }
 
+export type UsageStats = {
+  generatedAt: string
+  window: { since: string | null; until: string | null }
+  subagents: boolean
+  loopsScanned: number
+  toolCalls: number
+  tools: Record<string, number>
+  mcp: Record<string, number>
+  mcpByServer: Record<string, number>
+  skills: Array<{ name: string; module: string; count: number }>
+  byModule: Record<string, number>
+  byUser: Record<string, number>
+  byProfile: Record<string, number>
+  unusedSkills: Array<{ name: string; module: string }>
+}
+
+export async function getUsageStats(params?: { since?: number; subagents?: boolean }): Promise<UsageStats | null> {
+  const qs = new URLSearchParams()
+  if (params?.since) qs.set("since", String(params.since))
+  if (params?.subagents) qs.set("subagents", "1")
+  const r = await apiFetch(`/api/admin/usage-stats${qs.toString() ? `?${qs}` : ""}`)
+  if (!r.ok) return null
+  return (await r.json()) as UsageStats
+}
+
 export async function adminCheckForUpdates(): Promise<{ ok: boolean; error?: string }> {
   const r = await apiFetch("/api/admin/system/check", { method: "POST" })
   return (await r.json()) as { ok: boolean; error?: string }
