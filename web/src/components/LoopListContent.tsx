@@ -168,14 +168,15 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
                       const id = typeof m?.a2a_caller_id === "string" ? m.a2a_caller_id : ""
                       const label = name || id
                       if (!label) return null
+                      const suffix = id ? ` (${id})` : ""
                       return (
                         <>
                           <span className="text-gray-300">·</span>
                           <span
                             className="truncate text-indigo-500"
-                            title={`调用人 ${name || "?"}${id ? ` (${id})` : ""}`}
+                            title={i18nT("auto.components.LoopListContent.caller_title", { name: name || "?", suffix })}
                           >
-                            调用人 {label}
+                            {i18nT("auto.components.LoopListContent.caller", { name: label })}
                           </span>
                         </>
                       )
