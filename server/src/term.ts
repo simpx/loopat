@@ -2,7 +2,7 @@ import { spawn, type IPty } from "bun-pty"
 import type { WSContext } from "hono/ws"
 import { mkdir, chmod } from "node:fs/promises"
 import { join } from "node:path"
-import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, V_LOOP_WORKDIR, getLoopWarning } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, V_LOOP_WORKDIR, getLoopWarning } from "./podman"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
 import { effectiveDriver, getLoop, loopEphemeralPorts } from "./loops"
 import { withSpan } from "./tracer"
@@ -23,6 +23,25 @@ const SCROLLBACK_MAX_BYTES = 64 * 1024
 
 const terms = new Map<string, Term>()
 const pending = new Map<string, Promise<Term>>()
+
+/**
+ * Drop a loop's terminal from the registry and release its "pty" activity
+ * source so the sandbox container can idle-stop. EVERY teardown path (detach,
+ * kill, PTY self-exit, failed spawn) must funnel through here: a leaked "pty"
+ * source keeps the loop marked active forever, so `markInactive` never
+ * schedules an idle-stop and the container's RSS accumulates until the process
+ * exits — the root cause of the deploy-host memory leak. `markActive(loopId,
+ * "pty")` is paired with exactly one `markInactive` via this helper. Idempotent.
+ */
+function releaseTerm(loopId: string): void {
+  terms.delete(loopId)
+  markInactive(loopId, "pty")
+}
+
+// Backstop for the reaper: a "pty" source is only genuinely held while the loop
+// has a live terminal (spawned or spawning). If the registry lists "pty" but
+// neither map has the loop, the source is stale and the reaper releases it.
+registerActivityLivenessCheck("pty", (loopId) => terms.has(loopId) || pending.has(loopId))
 
 async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise<Term> {
   const existing = terms.get(loopId)
@@ -139,7 +158,11 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
           ws.close()
         } catch {}
       }
-      terms.delete(loopId)
+      // Only tear down if this proc is still the loop's current term. onExit
+      // fires asynchronously, so a detach/kill + respawn for the same loop may
+      // have already installed a newer term — don't clobber it or release its
+      // freshly-marked "pty" source.
+      if (terms.get(loopId) === t) releaseTerm(loopId)
     })
 
     return t
@@ -150,6 +173,9 @@ async function getOrSpawn(loopId: string, initCols = 80, initRows = 24): Promise
     return await p
   } catch (e: any) {
     console.error(`[term:${tag}] spawn failed: ${e?.message ?? e}`)
+    // markActive("pty") may have fired before the failure (it runs mid-spawn);
+    // release it so a failed spawn doesn't pin the container.
+    releaseTerm(loopId)
     throw e
   } finally {
     pending.delete(loopId)
@@ -182,8 +208,7 @@ export function detachTerm(loopId: string, ws: WSContext) {
   t.subscribers.delete(ws)
   if (t.subscribers.size === 0) {
     try { t.proc.kill() } catch {}
-    terms.delete(loopId)
-    markInactive(loopId, "pty")
+    releaseTerm(loopId)
   }
 }
 
@@ -205,18 +230,17 @@ export function killTerm(loopId: string) {
   const inflight = pending.get(loopId)
   if (inflight) {
     inflight.then((t) => {
-      terms.delete(loopId)
       for (const ws of t.subscribers) {
         try { ws.send(JSON.stringify({ type: "exit", code: -1 })); ws.close() } catch {}
       }
       try { t.proc.kill() } catch {}
+      releaseTerm(loopId)
     }).catch(() => {})
     pending.delete(loopId)
     return
   }
   const t = terms.get(loopId)
   if (!t) return
-  terms.delete(loopId)
   for (const ws of t.subscribers) {
     try {
       ws.send(JSON.stringify({ type: "exit", code: -1 }))
@@ -225,5 +249,5 @@ export function killTerm(loopId: string) {
   }
   t.subscribers.clear()
   try { t.proc.kill() } catch {}
-  markInactive(loopId, "pty")
+  releaseTerm(loopId)
 }

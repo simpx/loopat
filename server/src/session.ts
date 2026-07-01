@@ -13,7 +13,7 @@ import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
 import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
-import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
@@ -1748,6 +1748,12 @@ class LoopSession {
 }
 
 const sessions = new Map<string, LoopSession>()
+
+// Backstop for the reaper: the "sdk" activity source is held for a session's
+// whole lifetime (markActive on start, markInactive in destroy()). It's
+// genuinely live iff the session object still exists in the map. If the
+// registry lists "sdk" but the session is gone, the source is stale.
+registerActivityLivenessCheck("sdk", (loopId) => sessions.has(loopId))
 
 /**
  * Snapshot of in-memory session activity for the admin dashboard.
