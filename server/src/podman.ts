@@ -1698,11 +1698,119 @@ export function _resetActivityRegistryForTests(): void {
   for (const t of registry.idleTimers.values()) clearTimeout(t)
   registry.idleTimers.clear()
   registry.active.clear()
+  activityLivenessChecks.clear()
 }
 
 /** Test-only: read current active sources for a loop. */
 export function _getActiveSourcesForTests(loopId: string): string[] {
   return [...(registry.active.get(loopId) ?? [])]
+}
+
+/** Test-only: whether a loop currently has an idle-stop timer armed. */
+export function _hasIdleTimerForTests(loopId: string): boolean {
+  return registry.idleTimers.has(loopId)
+}
+
+// ── idle container reaper (backstop) ──────────────────────────────────────
+// The per-source idle-stop above is only correct if every teardown path
+// faithfully calls markInactive. A single missed release ("stale source")
+// keeps a loop marked active forever, so its container never idle-stops and
+// its RSS accumulates until the process exits — the deploy-host memory leak.
+// The reaper is defense-in-depth: it periodically reconciles podman reality
+// against the registry, releasing sources whose real owner is gone and arming
+// idle-stop for orphaned containers. It NEVER stops a container outright — it
+// only schedules the existing idle-stop, which re-checks activity at fire time.
+
+type ActivityLivenessCheck = (loopId: string) => boolean
+const activityLivenessChecks = new Map<string, ActivityLivenessCheck>()
+
+/**
+ * Register a predicate reporting whether an activity `source` is still
+ * genuinely held for a loop — e.g. "pty" ⇔ a live terminal exists, "sdk" ⇔ a
+ * live session exists. The reaper uses these to detect and release STALE
+ * sources (registry lists the source, but its owner is gone). Owners register
+ * once at module load; last registration for a source wins.
+ */
+export function registerActivityLivenessCheck(source: string, check: ActivityLivenessCheck): void {
+  activityLivenessChecks.set(source, check)
+}
+
+/** Loop IDs of containers podman currently reports RUNNING for this workspace,
+ *  or null if the query failed (callers MUST treat null as "unknown" and skip
+ *  reaping — never act on an unconfirmed state). Only loop sandbox containers
+ *  carry LABEL_WORKSPACE, so serve/port-proxy are already excluded; their
+ *  reserved names are also filtered defensively. */
+async function runningWorkspaceLoopIds(): Promise<string[] | null> {
+  const r = await runPodman(
+    ["ps", "--filter", `label=${LABEL_WORKSPACE}=${WORKSPACE}`, "--format", "{{.Names}}"],
+    { allowFail: true },
+  )
+  if (r.code !== 0) return null
+  const prefix = `loopat-${WORKSPACE}-`
+  const reserved = new Set(["serve", "port-proxy"])
+  return r.stdout
+    .split("\n")
+    .map((s) => s.trim())
+    .filter((n) => n.startsWith(prefix))
+    .map((n) => n.slice(prefix.length))
+    .filter((id) => id.length > 0 && !reserved.has(id))
+}
+
+/** Pure reconciliation step (no podman I/O) — exported for tests. Given the
+ *  loop IDs whose containers are currently running, release stale sources and
+ *  arm idle-stop for orphans. Returns the number of orphan containers newly
+ *  scheduled for idle-stop. */
+export function reconcileRunningContainers(running: string[]): number {
+  let scheduled = 0
+  for (const loopId of running) {
+    // 1) Release STALE sources: registry says active, but the owner is gone.
+    //    markInactive arms idle-stop itself if this empties the set.
+    const sources = registry.active.get(loopId)
+    if (sources) {
+      for (const src of [...sources]) {
+        const check = activityLivenessChecks.get(src)
+        if (check && !check(loopId)) {
+          console.warn(`[podman] reaper: releasing stale '${src}' source for loop ${loopId.slice(0, 8)}`)
+          markInactive(loopId, src)
+        }
+      }
+    }
+    // 2) Orphan container with no active source and no pending idle-stop
+    //    (leftover from an unclean shutdown or a failed stop): arm idle-stop,
+    //    which re-checks at fire time so a re-activated loop is spared.
+    if ((registry.active.get(loopId)?.size ?? 0) > 0) continue
+    if (registry.idleTimers.has(loopId)) continue
+    scheduleIdleStop(loopId)
+    scheduled++
+  }
+  return scheduled
+}
+
+/** One reaper pass over live podman state. Returns orphans newly scheduled, or
+ *  0 when the podman query failed (never act on an unknown state). */
+export async function reapOrphanContainersOnce(): Promise<number> {
+  const running = await runningWorkspaceLoopIds()
+  if (running === null) return 0
+  return reconcileRunningContainers(running)
+}
+
+let _idleReaperTimer: ReturnType<typeof setInterval> | null = null
+const REAPER_INTERVAL_MS = Number(process.env.LOOPAT_CONTAINER_REAPER_INTERVAL_MS) || 5 * 60_000
+
+/** Start the periodic orphan/stale-source container reaper. Idempotent; runs
+ *  once immediately to clear pre-existing buildup (e.g. after an unclean
+ *  restart). */
+export function startIdleContainerReaper(): void {
+  if (_idleReaperTimer) return
+  const tick = async () => {
+    try {
+      const n = await reapOrphanContainersOnce()
+      if (n) console.log(`[podman] reaper: scheduled idle-stop for ${n} idle container(s)`)
+    } catch (e: any) { console.warn(`[podman] reaper failed: ${e?.message ?? e}`) }
+  }
+  _idleReaperTimer = setInterval(tick, REAPER_INTERVAL_MS)
+  if (typeof (_idleReaperTimer as any).unref === "function") (_idleReaperTimer as any).unref()
+  void tick()
 }
 
 // ── exec into the container ───────────────────────────────────────────────
