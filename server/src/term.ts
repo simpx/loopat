@@ -234,7 +234,13 @@ export function killTerm(loopId: string) {
         try { ws.send(JSON.stringify({ type: "exit", code: -1 })); ws.close() } catch {}
       }
       try { t.proc.kill() } catch {}
-      releaseTerm(loopId)
+      // `pending` was deleted synchronously above, so a reattach during this
+      // in-flight spawn can install a NEWER term before this promise resolves.
+      // Only release if `t` is still the loop's current term — otherwise we'd
+      // clobber the replacement and arm idle-stop while it is active. Mirrors
+      // the onExit guard. `t.proc.kill()` stays unconditional: we always kill
+      // the proc this promise resolved to.
+      if (terms.get(loopId) === t) releaseTerm(loopId)
     }).catch(() => {})
     pending.delete(loopId)
     return
