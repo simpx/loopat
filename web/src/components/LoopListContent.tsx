@@ -159,6 +159,27 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
                   </div>
                   <div className="text-[11px] text-gray-500 truncate flex items-center gap-1 mt-0.5">
                     <span>{loop.driver ?? loop.createdBy}</span>
+                    {(() => {
+                      // A2A loops carry the real upstream caller (e.g. 研小喵
+                      // end-user); createdBy is just the shared token owner, so
+                      // surface the caller here for per-person attribution.
+                      const m = loop.metadata as Record<string, unknown> | undefined
+                      const name = typeof m?.a2a_caller_name === "string" ? m.a2a_caller_name : ""
+                      const id = typeof m?.a2a_caller_id === "string" ? m.a2a_caller_id : ""
+                      const label = name || id
+                      if (!label) return null
+                      return (
+                        <>
+                          <span className="text-gray-300">·</span>
+                          <span
+                            className="truncate text-indigo-500"
+                            title={`调用人 ${name || "?"}${id ? ` (${id})` : ""}`}
+                          >
+                            调用人 {label}
+                          </span>
+                        </>
+                      )
+                    })()}
                     <span className="text-gray-300">·</span>
                     <span className="font-mono text-[10px] text-gray-400">
                       {loop.id.slice(0, 6)}

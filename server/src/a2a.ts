@@ -135,6 +135,14 @@ type ParsedMsg = {
   sessionId?: string
   taskId?: string
   source?: string
+  /** Originating human caller (the person who triggered this A2A call on the
+   *  upstream side, e.g. 研小喵). Not the loopat token owner. Captured from
+   *  message.metadata (caller_id/caller_name and aliases) or, failing that,
+   *  parsed out of a `[structured input]` block in the turn text. Persisted to
+   *  loop metadata (a2a_caller_id / a2a_caller_name) so the UI/aggregation can
+   *  attribute loops to real callers instead of the shared token owner. */
+  callerId?: string
+  callerName?: string
   loopTitle?: string
   /** Per-message override for the loop's repo (name from caller's repo roster).
    *  Falls through to A2AUserConfig.repo when absent. Only consulted when
@@ -185,13 +193,30 @@ export function parseMessage(params: any): ParsedMsg {
   const sessionId =
     (typeof message.sessionId === "string" && message.sessionId ? message.sessionId : undefined)
     ?? (typeof meta.sessionId === "string" && meta.sessionId ? meta.sessionId : undefined)
+  const trimmedText = text.trim()
+  // Caller identity: prefer explicit metadata fields, else parse the
+  // `[structured input]` block (upstream, e.g. 研小喵, adds `- caller_id: …`
+  // / `- caller_name: …` there — see the field contract). Values are capped so
+  // a malformed line can't bloat loop metadata (16 KB server limit).
+  const firstStr = (...vals: unknown[]): string | undefined => {
+    for (const v of vals) if (typeof v === "string" && v.trim()) return v.trim().slice(0, 128)
+    return undefined
+  }
+  const fromText = (key: string): string | undefined => {
+    const m = trimmedText.match(new RegExp(`(?:^|\\n)\\s*[-*]?\\s*${key}\\s*[:：]\\s*([^\\n]+)`, "i"))
+    return m ? m[1].trim().slice(0, 128) : undefined
+  }
+  const callerId = firstStr(meta.caller_id, meta.callerId, meta.userId, meta.uid) ?? fromText("caller_id")
+  const callerName = firstStr(meta.caller_name, meta.callerName, meta.userName, meta.nick) ?? fromText("caller_name")
   return {
-    text: text.trim(),
+    text: trimmedText,
     contextId: typeof message.contextId === "string" && message.contextId ? message.contextId : undefined,
     sessionId,
     taskId: (typeof meta.taskId === "string" && meta.taskId) ? meta.taskId
       : (typeof message.taskId === "string" && message.taskId ? message.taskId : undefined),
     source: typeof meta.source === "string" ? meta.source : undefined,
+    callerId,
+    callerName,
     loopTitle: typeof meta.loopTitle === "string" && meta.loopTitle ? meta.loopTitle : undefined,
     repo: typeof meta.repo === "string" && meta.repo ? meta.repo : undefined,
     importParts,
@@ -397,7 +422,12 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
       profiles: cfg.profiles && cfg.profiles.length ? cfg.profiles : undefined,
       vault: cfg.vault || undefined,
       repo,
-      metadata: { a2a_context_id: contextId },
+      metadata: {
+        a2a_context_id: contextId,
+        ...(parsed.source ? { a2a_source: parsed.source } : {}),
+        ...(parsed.callerId ? { a2a_caller_id: parsed.callerId } : {}),
+        ...(parsed.callerName ? { a2a_caller_name: parsed.callerName } : {}),
+      },
     }),
   })
   if (!res.ok) {

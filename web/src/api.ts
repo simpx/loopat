@@ -42,6 +42,12 @@ export type LoopMeta = {
     vault?: string
     [k: string]: unknown
   }
+  /** Free-form loop metadata. For A2A-originated loops this carries
+   *  a2a_context_id and, when the upstream caller forwards it, the originating
+   *  human caller (a2a_caller_id / a2a_caller_name) plus a2a_source. Used by the
+   *  loop list to attribute the loop to the real caller rather than the shared
+   *  API-token owner shown in createdBy. */
+  metadata?: Record<string, unknown>
 }
 
 export type UserRole = "admin" | "member"
