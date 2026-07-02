@@ -36,6 +36,22 @@ function getClaudeBinary(): string {
 }
 const DEBUG = !!process.env.LOOPAT_DEBUG || !!process.env.LOOPAT_DEBUG_SPAWN
 
+const MCP_ENV_REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}/g
+
+export function expandMcpServerEnvRefs(value: unknown, env: Record<string, string | undefined>): unknown {
+  if (typeof value === "string") {
+    if (!value.includes("${")) return value
+    return value.replace(MCP_ENV_REF_RE, (_match, name: string, fallback?: string) => env[name] ?? fallback ?? "")
+  }
+  if (Array.isArray(value)) return value.map((item) => expandMcpServerEnvRefs(item, env))
+  if (value && typeof value === "object") {
+    return Object.fromEntries(
+      Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, expandMcpServerEnvRefs(v, env)]),
+    )
+  }
+  return value
+}
+
 function parseSkillDescription(content: string): string | undefined {
   const fm = content.match(/^---\s*\n([\s\S]*?)\n---/)
   if (!fm) return undefined
@@ -527,6 +543,10 @@ class LoopSession {
       modelIdOverride: meta.config?.default_model_id,
     })
     const extraEnv = { ...baseLoopEnv, ...runtimeEnv }
+    const sdkEnv = Object.fromEntries(
+      Object.entries({ ...process.env, ...extraEnv }).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
+    )
+    mcpServers = expandMcpServerEnvRefs(mcpServers, sdkEnv) as Record<string, any>
 
     // Per-loop egress gateway: claude → gateway (plaintext over bridge) →
     // provider (https). Records full req/resp to trace.jsonl. Lives with the
@@ -647,10 +667,7 @@ class LoopSession {
       prompt: this.input.iter,
       options: {
         cwd: V_LOOP_WORKDIR(loopId),
-        env: {
-          ...process.env,
-          ...extraEnv,
-        },
+        env: sdkEnv,
         model: activeModel?.id ?? "",
         thinking: { type: "adaptive" },
         settings: {
