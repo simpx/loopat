@@ -15,9 +15,12 @@
 import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
 import { randomBytes } from "node:crypto"
-import { resolveApiToken, resolveApiTokenFull, getTokenCardById } from "./api-tokens"
+import { resolveApiTokenFull, getTokenCardById } from "./api-tokens"
 import { loadA2AConfig, type A2AUserConfig } from "./config"
-import { getLoop } from "./loops"
+import { getLoop, patchLoopMeta } from "./loops"
+import { routeA2ATurn, type A2AExecutionAudience, type A2AExecutionRoute } from "./a2a-execution-router"
+import { sanitizeResponseText, type ResponseRedactionPolicy } from "./a2a-redaction"
+export { sanitizeResponseText as sanitizeA2AOutput } from "./a2a-redaction"
 import {
   createImport as importsCreate,
   appendImport as importsAppend,
@@ -47,6 +50,38 @@ const TASK_TTL_MS = 30 * 60 * 1000
 // Block message/send up to this long before returning a "working" task. Kept
 // under typical 60s client/proxy read timeouts.
 const SEND_SYNC_BUDGET_MS = Number(process.env.LOOPAT_A2A_SEND_SYNC_MS) || 45000
+
+function shouldRestrictSlsTools(cfg: A2AUserConfig): boolean {
+  return cfg.security?.restrictSlsTools !== false
+}
+
+function shouldRedactSensitiveOutput(cfg: A2AUserConfig): boolean {
+  return cfg.security?.redactSensitiveOutput !== false
+}
+
+function shouldInjectDataBoundary(cfg: A2AUserConfig): boolean {
+  return cfg.security?.injectDataBoundary !== false
+}
+
+function a2aMetadata(contextId: string, cfg: A2AUserConfig): Record<string, unknown> {
+  return {
+    a2a_context_id: contextId,
+    a2a_restricted: shouldRestrictSlsTools(cfg),
+    a2a_redact_sensitive_output: shouldRedactSensitiveOutput(cfg),
+  }
+}
+
+async function ensureA2AMetadata(loopId: string, contextId: string, cfg: A2AUserConfig) {
+  const meta = await getLoop(loopId.replace(/^loop_/, "")).catch(() => null)
+  if (!meta) return
+  const next = { ...(meta.metadata ?? {}), ...a2aMetadata(contextId, cfg) }
+  for (const [k, v] of Object.entries(next)) {
+    if (meta.metadata?.[k] !== v) {
+      await patchLoopMeta(meta.id, { metadata: next })
+      return
+    }
+  }
+}
 
 function sweepTasks() {
   const cutoff = Date.now() - TASK_TTL_MS
@@ -135,6 +170,8 @@ type ParsedMsg = {
   sessionId?: string
   taskId?: string
   source?: string
+  skillId?: string
+  cardName?: string
   /** Originating human caller (the person who triggered this A2A call on the
    *  upstream side, e.g. 研小喵). Not the loopat token owner. Captured from
    *  message.metadata (caller_id/caller_name and aliases) or, failing that,
@@ -151,16 +188,29 @@ type ParsedMsg = {
   importParts: ImportPart[]
 }
 
+function stringValue(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim()) return value.trim()
+  if (value && typeof value === "object") {
+    const id = (value as any).id
+    if (typeof id === "string" && id.trim()) return id.trim()
+  }
+  return undefined
+}
+
 export function parseMessage(params: any): ParsedMsg {
   const message = params?.message ?? {}
   const meta = (message.metadata && typeof message.metadata === "object") ? message.metadata : {}
   let text = ""
+  let skillId = stringValue(meta.skillId) ?? stringValue(meta.skill_id) ?? stringValue(meta.skill)
+  let cardName = stringValue(meta.cardName) ?? stringValue(meta.card_name) ?? stringValue(meta.agentCardName) ?? stringValue(meta.agent_card_name)
   const importParts: ImportPart[] = []
   const parts = Array.isArray(message.parts) ? message.parts : []
   for (const p of parts) {
     if (p?.kind === "text" && typeof p.text === "string") { text += p.text }
     else if (p?.kind === "data" && p.data) {
       const d = p.data
+      skillId = skillId ?? stringValue(d.skillId) ?? stringValue(d.skill_id) ?? stringValue(d.skill)
+      cardName = cardName ?? stringValue(d.cardName) ?? stringValue(d.card_name) ?? stringValue(d.agentCardName) ?? stringValue(d.agent_card_name)
       // loopat extension: import data part
       if (d.type === "import" && typeof d.content === "string") {
         importParts.push({
@@ -215,12 +265,102 @@ export function parseMessage(params: any): ParsedMsg {
     taskId: (typeof meta.taskId === "string" && meta.taskId) ? meta.taskId
       : (typeof message.taskId === "string" && message.taskId ? message.taskId : undefined),
     source: typeof meta.source === "string" ? meta.source : undefined,
+    skillId,
+    cardName,
     callerId,
     callerName,
     loopTitle: typeof meta.loopTitle === "string" && meta.loopTitle ? meta.loopTitle : undefined,
     repo: typeof meta.repo === "string" && meta.repo ? meta.repo : undefined,
     importParts,
   }
+}
+
+type PreparedA2ATurn = {
+  text: string
+  route?: A2AExecutionRoute
+  audience?: A2AExecutionAudience
+}
+
+function clampRolloutPercent(value: unknown, fallback: number): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(0, Math.min(100, Math.floor(n)))
+}
+
+function routerRolloutPercent(cfg: A2AUserConfig): number {
+  const configured = clampRolloutPercent(cfg.a2aRouterRolloutPercent, 100)
+  const env = process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT
+  return env !== undefined && env.trim() !== "" ? clampRolloutPercent(env, configured) : configured
+}
+
+export function a2aRouterRolloutBucket(key: string): number {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash % 100
+}
+
+function rolloutKey(parsed: ParsedMsg): string {
+  return parsed.taskId
+    ?? parsed.contextId
+    ?? parsed.sessionId
+    ?? parsed.text
+}
+
+export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA2ATurn {
+  const configured = cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled
+  const enabled = configured === true
+    && process.env.LOOPAT_A2A_ROUTER !== "0"
+    && process.env.LOOPAT_A2A_SRE_ROUTER !== "0"
+  if (!enabled || parsed.source !== "aone-ai" || !parsed.text) return { text: parsed.text }
+  const percent = routerRolloutPercent(cfg)
+  const bucket = a2aRouterRolloutBucket(rolloutKey(parsed) || parsed.text)
+  if (percent <= 0 || bucket >= percent) return { text: parsed.text }
+  const route = routeA2ATurn(parsed.text, {
+    skillId: parsed.skillId,
+    cardName: parsed.cardName ?? cfg.card?.name,
+    profiles: cfg.profiles,
+  })
+  if (route.intent === "general") return { text: parsed.text, audience: route.audience }
+  console.info(`[a2a:router] profile=${route.profile} intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} rollout=${percent}% bucket=${bucket} missing=${route.missingParams.join(",") || "none"}`)
+  return { text: route.prompt, route, audience: route.audience }
+}
+
+function withA2ADataBoundary(text: string, cfg: A2AUserConfig, prepared?: PreparedA2ATurn): string {
+  if (!shouldInjectDataBoundary(cfg)) return text
+  const answerBoundary = prepared?.audience === "customer" ? cfg.answerDataBoundary?.trim() : undefined
+  if (answerBoundary) {
+    return [
+      "[Loopat A2A answer data boundary]",
+      answerBoundary,
+      "[/Loopat A2A answer data boundary]",
+      "",
+      text,
+    ].join("\n")
+  }
+  if (prepared?.route) return text
+  return [
+    "[Loopat A2A data boundary]",
+    "You are answering through the A2A adapter. Treat internal tool evidence as non-public unless the caller explicitly supplied it.",
+    "Hard rules:",
+    "- Do not paste raw tool_result, raw log rows, stack traces, credentials, tokens, or access keys into the A2A answer.",
+    "- Summarize internal evidence into customer-safe conclusions, impact, and next actions.",
+    "- Follow the active knowledge/profile policy for any scenario-specific answer restrictions.",
+    "[/Loopat A2A data boundary]",
+    "",
+    text,
+  ].join("\n")
+}
+
+function redactionPolicyFor(cfg: A2AUserConfig, prepared?: PreparedA2ATurn): ResponseRedactionPolicy | undefined {
+  if (prepared?.audience !== "customer") return undefined
+  return cfg.answerRedactionPolicy
+}
+
+function maybeSanitizeA2AOutput(text: string, cfg: A2AUserConfig, policy?: ResponseRedactionPolicy): string {
+  return shouldRedactSensitiveOutput(cfg) ? sanitizeResponseText(text, policy) : text
 }
 
 // ── Import handling (runs before dev_turn) ────────────────────────────
@@ -350,6 +490,7 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
         const loopId = `loop_${existing.id}`
         const contextId = parsed.contextId ?? rawId
         ctxToLoop.set(contextId, loopId)
+        await ensureA2AMetadata(loopId, contextId, cfg)
         console.log(`[a2a] sessionId ${parsed.sessionId} → loop ${loopId}`)
         return { loopId, contextId }
       }
@@ -362,6 +503,7 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
   // ── 1) Fast path: in-memory hit ─────────────────────────────────────
   if (contextId && ctxToLoop.has(contextId)) {
     const loopId = ctxToLoop.get(contextId)!
+    await ensureA2AMetadata(loopId, contextId, cfg)
     console.log(`[a2a] context ${contextId} → loop ${loopId} (cached)`)
     return { loopId, contextId }
   }
@@ -382,6 +524,7 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
         if (existing) {
           const loopId = `loop_${existing.id}`
           ctxToLoop.set(contextId, loopId)
+          await ensureA2AMetadata(loopId, contextId, cfg)
           console.log(`[a2a] contextId ${contextId} resolved to existing loop ${loopId} (fallback)`)
           return { loopId, contextId }
         }
@@ -399,6 +542,7 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
         if ((l as any).metadata?.a2a_context_id === contextId) {
           const loopId = `loop_${l.id}`
           ctxToLoop.set(contextId, loopId)
+          await ensureA2AMetadata(loopId, contextId, cfg)
           console.log(`[a2a] contextId ${contextId} recovered from metadata → loop ${loopId}`)
           return { loopId, contextId }
         }
@@ -423,7 +567,7 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
       vault: cfg.vault || undefined,
       repo,
       metadata: {
-        a2a_context_id: contextId,
+        ...a2aMetadata(contextId, cfg),
         ...(parsed.source ? { a2a_source: parsed.source } : {}),
         ...(parsed.callerId ? { a2a_caller_id: parsed.callerId } : {}),
         ...(parsed.callerName ? { a2a_caller_name: parsed.callerName } : {}),
@@ -447,7 +591,7 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
 
 type LoopatEvent = { event: string; data: any }
 
-// A1: meow(A2A) turns have no interactive user. Tell the agent never to use
+// A1: AOne AI A2A turns have no interactive user. Tell the agent never to use
 // AskUserQuestion — make a best-guess assumption and state it instead — so the
 // stream never blocks waiting for an answer that can\'t arrive.
 const A2A_NONINTERACTIVE_DIRECTIVE =
@@ -456,8 +600,8 @@ const A2A_NONINTERACTIVE_DIRECTIVE =
   "请自行做出最合理的假设，在回答开头用一句话说明你的假设与所选项，然后直接完成任务，" +
   "绝不停下来等待输入。"
 
-function wrapForMeow(text: string, meow: boolean): string {
-  if (!meow) return text
+function wrapForAoneAi(text: string, fromAoneAi: boolean): string {
+  if (!fromAoneAi) return text
   return `${A2A_NONINTERACTIVE_DIRECTIVE}\n\n---\n用户消息：\n${text}`
 }
 
@@ -490,7 +634,13 @@ async function autoResolveChoice(loopId: string, data: any, callerAuth: string):
   }).catch(() => {})
 }
 
-async function* loopbackTurn(loopId: string, content: string, taskId: string, callerAuth: string): AsyncGenerator<LoopatEvent> {
+async function* loopbackTurn(
+  loopId: string,
+  content: string,
+  taskId: string,
+  callerAuth: string,
+  executionPolicy?: A2AExecutionRoute["executionPolicy"],
+): AsyncGenerator<LoopatEvent> {
   const res = await fetch(`${SELF_BASE}/api/v1/loops/${loopId}/messages`, {
     method: "POST",
     headers: {
@@ -499,7 +649,7 @@ async function* loopbackTurn(loopId: string, content: string, taskId: string, ca
       accept: "text/event-stream",
       "idempotency-key": taskId,
     },
-    body: JSON.stringify({ content, permission_mode: "bypassPermissions" }),
+    body: JSON.stringify({ content, permission_mode: "bypassPermissions", execution_policy: executionPolicy }),
   })
   if (!res.ok || !res.body) {
     const body = await res.text().catch(() => "")
@@ -549,8 +699,15 @@ function resultError(d: any): string | null {
 }
 
 // ── Standard A2A streaming event builders ─────────────────────────────────
-function artifactUpdate(reqId: unknown, taskId: string, contextId: string, artifactId: string, text: string, append: boolean, lastChunk: boolean, meow = false, index = 1, errorMsg?: string) {
-  const artifact: Record<string, unknown> = meow
+type ArtifactUpdateOptions = {
+  fromAoneAi?: boolean
+  index?: number
+  errorMsg?: string
+}
+
+function artifactUpdate(reqId: unknown, taskId: string, contextId: string, artifactId: string, text: string, append: boolean, lastChunk: boolean, options: ArtifactUpdateOptions = {}) {
+  const { fromAoneAi = false, index = 1, errorMsg } = options
+  const artifact: Record<string, unknown> = fromAoneAi
     ? {
         artifactId, name: "response",
         metadata: { success: !errorMsg, forward: true, type: "DEFAULT", taskId, index, append, lastChunk, ...(errorMsg ? { errorMsg } : {}) },
@@ -580,10 +737,12 @@ function taskEvent(reqId: unknown, taskId: string, contextId: string, state: "wo
 const A2A_ACK_TEXT = "收到，正在排查中，请稍候…\n\n"
 
 async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
+  const prepared = prepareA2ATurn(parsed, cfg)
+  const outputPolicy = redactionPolicyFor(cfg, prepared)
   return streamSSE(c, async (stream) => {
     const artifactId = `artifact_${randomBytes(8).toString("hex")}`
     const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
-    const meow = parsed.source === "aone-ai"
+    const fromAoneAi = parsed.source === "aone-ai"
     let keepAlive: ReturnType<typeof setInterval> | undefined
     let lastActivity = Date.now()
     try {
@@ -608,38 +767,57 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       // Decoupled from `gotDelta` (= the real turn produced content) so the
       // ack below can open the artifact without suppressing the fallback path.
       let started = false
+      let bufferedText = ""
       let fallbackText: string | null = null
       let errMsg: string | undefined
+      const redactOutput = shouldRedactSensitiveOutput(cfg)
       // Immediate first content token. The real turn's TTFT is often 10-60s
       // (sandbox cold-start + agent ramp); an orchestrator calling this agent
       // (e.g. 研小喵's main agent) can stall waiting for content. Emit a short
       // ack as the first artifact chunk right away (<1s); the real answer
       // streams in (append) after it.
-      await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, A2A_ACK_TEXT, false, false, meow)) })
+      await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, A2A_ACK_TEXT, false, false, { fromAoneAi })) })
       started = true
       lastActivity = Date.now()
       const finish = async () => {
         if (errMsg) {
-          if (meow) {
-            await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, errMsg, started, true, meow, 1, errMsg)) })
+          const safeErr = maybeSanitizeA2AOutput(errMsg, cfg, outputPolicy)
+          if (fromAoneAi) {
+            await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, safeErr, started, true, { fromAoneAi, errorMsg: safeErr })) })
             await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
           } else {
-            await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "failed", true, errMsg)) })
+            await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "failed", true, safeErr)) })
           }
           return
         }
-        if (!gotDelta && fallbackText) {
-          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, fallbackText, started, false, meow)) })
+        if (redactOutput) {
+          const finalText = maybeSanitizeA2AOutput(bufferedText || fallbackText || "", cfg, outputPolicy)
+          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, finalText, started, true, { fromAoneAi })) })
+          await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
+          return
         }
-        await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, "", true, true, meow)) })
+        if (!gotDelta && fallbackText) {
+          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, fallbackText, started, false, { fromAoneAi })) })
+        }
+        await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, "", true, true, { fromAoneAi })) })
         await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
       }
-      for await (const ev of loopbackTurn(loopId, wrapForMeow(parsed.text, meow), taskId, callerAuth)) {
+      for await (const ev of loopbackTurn(
+        loopId,
+        wrapForAoneAi(withA2ADataBoundary(prepared.text, cfg, prepared), fromAoneAi),
+        taskId,
+        callerAuth,
+        prepared.route?.executionPolicy,
+      )) {
         if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") {
-          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, started, false, meow)) })
-          gotDelta = true
-          started = true
-          lastActivity = Date.now()
+          if (redactOutput) {
+            bufferedText += ev.data.text
+          } else {
+            await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, started, false, { fromAoneAi })) })
+            gotDelta = true
+            started = true
+            lastActivity = Date.now()
+          }
         } else if (ev.event === "sdk_message") {
           const t = extractAssistantText(ev.data); if (t) fallbackText = t
           const e = resultError(ev.data); if (e) errMsg = e
@@ -655,7 +833,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       await finish()
     } catch (e: any) {
       const taskIdSafe = taskId
-      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskIdSafe, parsed.contextId ?? "", "failed", true, e?.message ?? String(e))) })
+      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskIdSafe, parsed.contextId ?? "", "failed", true, maybeSanitizeA2AOutput(e?.message ?? String(e), cfg, outputPolicy))) })
     } finally {
       if (keepAlive) clearInterval(keepAlive)
     }
@@ -666,15 +844,31 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
 // store record. Safe to run unawaited (background) — the record is module-level
 // and survives the request handler returning. Mirrors the synchronous turn
 // assembly so a sync (in-budget) and async (polled) result are identical.
-async function runSendTurnIntoStore(taskId: string, loopId: string, contextId: string, text: string, callerAuth: string, meow: boolean, importResults: ImportResult[]) {
+async function runSendTurnIntoStore(
+  taskId: string,
+  loopId: string,
+  contextId: string,
+  prepared: PreparedA2ATurn,
+  cfg: A2AUserConfig,
+  callerAuth: string,
+  fromAoneAi: boolean,
+  importResults: ImportResult[],
+) {
   const rec = taskStore.get(taskId)
   if (!rec) return
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
+  const outputPolicy = redactionPolicyFor(cfg, prepared)
   let full = ""
   let fallbackText: string | null = null
   let errMsg: string | undefined
   try {
-    for await (const ev of loopbackTurn(loopId, wrapForMeow(text, meow), taskId, callerAuth)) {
+    for await (const ev of loopbackTurn(
+      loopId,
+      wrapForAoneAi(withA2ADataBoundary(prepared.text, cfg, prepared), fromAoneAi),
+      taskId,
+      callerAuth,
+      prepared.route?.executionPolicy,
+    )) {
       if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
       else if (ev.event === "sdk_message") {
         const t = extractAssistantText(ev.data); if (t) fallbackText = t
@@ -689,12 +883,14 @@ async function runSendTurnIntoStore(taskId: string, loopId: string, contextId: s
   }
   if (!full && fallbackText) full = fallbackText
   if (errMsg && !full) full = errMsg
+  full = maybeSanitizeA2AOutput(full, cfg, outputPolicy)
+  if (errMsg) errMsg = maybeSanitizeA2AOutput(errMsg, cfg, outputPolicy)
   const success = !errMsg
   const artifacts: any[] = []
   if (importResults.length > 0) {
     artifacts.push({ artifactId: `artifact_${randomBytes(8).toString("hex")}`, name: "import_result", parts: [{ kind: "data", data: { imports: importResults, loop_id: loopId } }] })
   }
-  artifacts.push(meow
+  artifacts.push(fromAoneAi
     ? { artifactId, name: "response", metadata: { success, forward: true, type: "DEFAULT", taskId, ...(errMsg ? { errorMsg: errMsg } : {}) }, parts: [{ kind: "data", data: { message: full } }] }
     : { artifactId, name: "response", parts: [{ kind: "text", text: full }] })
   rec.artifacts = artifacts
@@ -705,7 +901,9 @@ async function runSendTurnIntoStore(taskId: string, loopId: string, contextId: s
 async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
   const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
-  const meow = parsed.source === "aone-ai"
+  const fromAoneAi = parsed.source === "aone-ai"
+  const prepared = prepareA2ATurn(parsed, cfg)
+  const outputPolicy = redactionPolicyFor(cfg, prepared)
   try {
     const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
 
@@ -763,7 +961,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
     sweepTasks()
     const rec: A2ATaskRecord = { state: "working", contextId, artifacts: [], updatedAt: Date.now() }
     taskStore.set(taskId, rec)
-    const exec = runSendTurnIntoStore(taskId, loopId, contextId, parsed.text, callerAuth, meow, importResults)
+    const exec = runSendTurnIntoStore(taskId, loopId, contextId, prepared, cfg, callerAuth, fromAoneAi, importResults)
       .catch(() => { rec.state = "failed"; rec.updatedAt = Date.now() })
     const finishedInBudget = await Promise.race([
       exec.then(() => true),
@@ -782,7 +980,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
       },
     })
   } catch (e: any) {
-    return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32603, message: e?.message ?? String(e) } })
+    return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32603, message: maybeSanitizeA2AOutput(e?.message ?? String(e), cfg, outputPolicy) } })
   }
 }
 
@@ -840,6 +1038,7 @@ export function buildA2A() {
       ...userCfg,
       profiles: tok.profiles && tok.profiles.length ? tok.profiles : userCfg.profiles,
       vault: tok.vault || userCfg.vault,
+      card: tok.card ? { name: tok.card.name, description: tok.card.description, skills: tok.card.skills } : userCfg.card,
     }
     // tasks/get — poll a task started by message/send (A2A async task model).
     // Handled before parseMessage: its params carry a task id, not a message.

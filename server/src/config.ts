@@ -15,6 +15,7 @@ import {
   personalSettingsPath,
 } from "./paths"
 import { DEFAULT_VAULT, loadVaultEnvs } from "./vaults"
+import type { ResponseRedactionPolicy } from "./a2a-redaction"
 
 /**
  * MCP server config — shape matches Claude Agent SDK `McpServerConfig`.
@@ -626,6 +627,23 @@ export type A2AUserConfig = {
   card?: { name?: string; description?: string; skills?: A2ASkill[] }
   profiles?: string[]
   vault?: string
+  /** Optional scene policy prepended only to customer-support A2A answer turns. */
+  answerDataBoundary?: string
+  /** Optional scene-specific output sanitizer. Generic A2A does not infer fields. */
+  answerRedactionPolicy?: ResponseRedactionPolicy
+  /** Enable per-turn execution routing for supported A2A callers. Disabled by
+   * default and never affects ordinary Loop turns. */
+  a2aRouterEnabled?: boolean
+  /** Percentage of eligible A2A turns routed through the execution router.
+   * Defaults to 100 when the router is enabled. */
+  a2aRouterRolloutPercent?: number
+  /** @deprecated Compatibility with the first SRE-specific router setting. */
+  sreRouterEnabled?: boolean
+  security?: {
+    restrictSlsTools?: boolean
+    redactSensitiveOutput?: boolean
+    injectDataBoundary?: boolean
+  }
   /** Default repo (name from PersonalConfig.repos) for loops created via A2A.
    *  Per-message metadata.repo overrides this. */
   repo?: string
@@ -641,12 +659,29 @@ export async function loadA2AConfig(user: string): Promise<A2AUserConfig> {
     return j && typeof j === "object" ? j : {}
   } catch { return {} }
 }
+export function clampA2ARouterRolloutPercent(value: unknown, fallback: number): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(0, Math.min(100, Math.floor(n)))
+}
 export async function saveA2AConfig(user: string, patch: A2AUserConfig): Promise<void> {
   const cur = await loadA2AConfig(user)
+  const a2aRouterEnabled = patch.a2aRouterEnabled
+    ?? patch.sreRouterEnabled
+    ?? cur.a2aRouterEnabled
+    ?? cur.sreRouterEnabled
+  const a2aRouterRolloutPercent = patch.a2aRouterRolloutPercent !== undefined
+    ? clampA2ARouterRolloutPercent(patch.a2aRouterRolloutPercent, 100)
+    : clampA2ARouterRolloutPercent(cur.a2aRouterRolloutPercent, 100)
   const next: A2AUserConfig = {
     card: patch.card !== undefined ? patch.card : cur.card,
     profiles: patch.profiles !== undefined ? patch.profiles : cur.profiles,
     vault: patch.vault !== undefined ? patch.vault : cur.vault,
+    answerDataBoundary: patch.answerDataBoundary !== undefined ? patch.answerDataBoundary : cur.answerDataBoundary,
+    answerRedactionPolicy: patch.answerRedactionPolicy !== undefined ? patch.answerRedactionPolicy : cur.answerRedactionPolicy,
+    a2aRouterEnabled,
+    a2aRouterRolloutPercent,
+    security: patch.security !== undefined ? patch.security : cur.security,
     repo: patch.repo !== undefined ? patch.repo : cur.repo,
   }
   const p = a2aConfigPath(user)

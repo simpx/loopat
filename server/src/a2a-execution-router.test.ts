@@ -1,0 +1,218 @@
+import { describe, expect, test } from "bun:test"
+import { routeA2ATurn } from "./a2a-execution-router"
+
+describe("routeA2ATurn", () => {
+  test("routes model availability with structured parameters to fast path", () => {
+    const route = routeA2ATurn(`查询 qwen3.7-plus 今天下午13点到14点的服务可用性指标，是否跌破99%
+
+[structured input]
+- time_window: 2026-07-01 13:00~14:00
+- model: qwen3.7-plus`)
+
+    expect(route.intent).toBe("model_availability")
+    expect(route.profile).toBe("sre-diagnostics")
+    expect(route.mode).toBe("fast_path")
+    expect(route.params.models).toContain("qwen3.7-plus")
+    expect(route.params.timeRange).toBe("2026-07-01 13:00~14:00")
+    expect(route.prompt).toContain("Execution template: model availability")
+    expect(route.prompt).toContain("spectrum-mcp tools directly")
+    expect(route.executionPolicy?.deniedTools).toContain("Skill")
+    expect(route.executionPolicy?.allowedTools).toContain("mcp__spectrum-mcp__sls_query")
+    expect(route.executionPolicy?.allowedMcpPrefixes).toEqual(["mcp__spectrum-mcp__"])
+  })
+
+  test("routes request diagnosis by request id", () => {
+    const id = "6c5f9de0-85e6-4744-935b-7e351860f8ae"
+    const route = routeA2ATurn(`查看请求 ${id}，分析重复输出和内部重试`)
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.mode).toBe("fast_path")
+    expect(route.params.requestIds).toEqual([id])
+    expect(route.prompt).toContain("retry_count")
+    expect(route.prompt).toContain("No-row budget")
+    expect(route.prompt).toContain("at most three successful SLS queries total")
+    expect(route.prompt).toContain("Hard stop condition")
+    expect(route.prompt).toContain("Do not continue with full-text search")
+  })
+
+  test("request-id throttling questions stay on request diagnosis", () => {
+    const id = "48cc5885-c66f-9084-9a3a-36f536d12f71"
+    const route = routeA2ATurn(`请帮我排查这个请求ID的限流原因：${id}`, {
+      skillId: "service_status_check",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.mode).toBe("fast_path")
+    expect(route.params.requestIds).toEqual([id])
+  })
+
+  test("request-id TTFT questions stay on request diagnosis", () => {
+    const id = "ffef861e-4baf-9748-8359-04bb9edc9689"
+    const route = routeA2ATurn(`请求 ${id} 首包慢（TTFT 偏高），帮我排查原因`, {
+      skillId: "service_status_check",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.mode).toBe("fast_path")
+    expect(route.params.requestIds).toEqual([id])
+  })
+
+  test("extracts x-request-id labels for request diagnosis", () => {
+    const id = "ccab3ca9-3e9a-9ec8-b209-7642339b3838"
+    const route = routeA2ATurn(`分析请求 x-request-id: ${id}，用户反馈被拦截`, {
+      skillId: "request_error_triage",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.mode).toBe("fast_path")
+    expect(route.params.requestIds).toEqual([id])
+  })
+
+  test("does not accept truncated request id fragments from loop titles", () => {
+    const route = routeA2ATurn("帮我排查这个 request_id 的报错原因\n\n[structured input]\n- request_id: 82", {
+      skillId: "request_error_triage",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.mode).toBe("slow_path")
+    expect(route.missingParams).toEqual(["request_id"])
+    expect(route.params.requestIds).toEqual([])
+  })
+
+  test("does not accept plain hyphenated phrases as request ids", () => {
+    const route = routeA2ATurn("帮我排查这个 request_id 的报错原因\n\n[structured input]\n- request_id: this-is-a-plain-hyphenated-phrase", {
+      skillId: "request_error_triage",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.mode).toBe("slow_path")
+    expect(route.missingParams).toEqual(["request_id"])
+    expect(route.params.requestIds).toEqual([])
+  })
+
+  test("does not mix uid tokens into request ids", () => {
+    const id = "6fbafbdb-e3d1-92db-818f-0c0c5fd9c88b"
+    const route = routeA2ATurn(`requestId:${id} uid:188501741，调用返回异常`, {
+      skillId: "request_error_triage",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.mode).toBe("fast_path")
+    expect(route.params.requestIds).toEqual([id])
+  })
+
+  test("routes TTFT comparison and extracts models and regions", () => {
+    const route = routeA2ATurn("对比 us-east-1 和 cn-beijing 的 glm-5.2 首包耗时，按 input 长度分桶")
+
+    expect(route.intent).toBe("ttft_comparison")
+    expect(route.mode).toBe("fast_path")
+    expect(route.params.models).toContain("glm-5.2")
+    expect(route.params.regions).toEqual(["us-east-1", "cn-beijing"])
+    expect(route.prompt).toContain("<=8k, 8k-16k, 16k-32k and 32k-64k")
+  })
+
+  test("routes throttling analysis", () => {
+    const route = routeA2ATurn("查询 glm-5.2 最近15分钟的 BurstRate、RPM、TPM 和并发限流配置")
+
+    expect(route.intent).toBe("throttling_analysis")
+    expect(route.mode).toBe("fast_path")
+    expect(route.prompt).toContain("incr_rate_limit")
+    expect(route.prompt).toContain("short sliding window")
+    expect(route.prompt).toMatch(/Resolved time range: from_epoch=\d+, to_epoch=\d+/)
+    expect(route.prompt).toContain("Use exactly these epoch values")
+  })
+
+  test("uses customer-support card skills as the routing contract", () => {
+    const route = routeA2ATurn("xx 模型现在是不是有问题", {
+      skillId: "service_status_check",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("model_availability")
+    expect(route.audience).toBe("customer")
+    expect(route.profile).toBe("customer-support-diagnostics")
+    expect(route.executionPolicy?.label).toBe("a2a-route:customer-support-diagnostics:model_availability")
+    expect(route.executionPolicy?.maxToolCalls).toBe(8)
+    expect(route.prompt).toContain("customer-support answer")
+    expect(route.prompt).toContain("active answer data-boundary policy")
+  })
+
+  test("keeps the internal Bailian-SRE card on the internal diagnostic profile", () => {
+    const route = routeA2ATurn("查看请求 6c5f9de0-85e6-4744-935b-7e351860f8ae 是否有内部重试", {
+      skillId: "request_diagnose",
+      cardName: "Bailian-SRE",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.audience).toBe("internal")
+    expect(route.profile).toBe("sre-diagnostics")
+    expect(route.executionPolicy?.maxToolCalls).toBe(12)
+    expect(route.prompt).toContain("internal SRE answer")
+  })
+
+  test("customer card wins over an accidentally internal skill id", () => {
+    const route = routeA2ATurn("对比 us-east-1 和 cn-beijing 的 glm-5.2 首包耗时", {
+      skillId: "sls_log_query",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("ttft_comparison")
+    expect(route.audience).toBe("customer")
+    expect(route.profile).toBe("customer-support-diagnostics")
+    expect(route.executionPolicy?.maxToolCalls).toBe(8)
+  })
+
+  test("strong text intent wins over coarse customer-support skill id", () => {
+    const route = routeA2ATurn("glm-5.2模型的增速限流配置", {
+      skillId: "service_status_check",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("throttling_analysis")
+    expect(route.audience).toBe("customer")
+    expect(route.profile).toBe("customer-support-diagnostics")
+    expect(route.executionPolicy?.maxToolCalls).toBe(8)
+  })
+
+  test("falls back when required parameters are missing", () => {
+    const route = routeA2ATurn("今天服务可用性有没有跌破 99%？")
+
+    expect(route.intent).toBe("model_availability")
+    expect(route.mode).toBe("slow_path")
+    expect(route.missingParams).toEqual(["model"])
+    expect(route.prompt).toContain("Missing parameters: model")
+  })
+
+  test("leaves general turns unchanged", () => {
+    const text = "解释一下这个仓库的架构"
+    const route = routeA2ATurn(text)
+
+    expect(route.intent).toBe("general")
+    expect(route.profile).toBe("general")
+    expect(route.mode).toBe("slow_path")
+    expect(route.prompt).toBe(text)
+  })
+
+  test("the policy isolates current-turn entities from prior turns", () => {
+    const route = routeA2ATurn("查询 qwen3.7-plus 最近 1 小时的限流情况")
+
+    expect(route.prompt).toContain("applies only to the current turn")
+    expect(route.prompt).toContain("do not inherit model, request_id, region or time range")
+  })
+})

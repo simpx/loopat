@@ -1,4 +1,4 @@
-import { query, type Query, type SDKMessage, type SDKUserMessage, type PermissionMode as SdkPermissionMode, type StopHookInput } from "@anthropic-ai/claude-agent-sdk"
+import { query, type Query, type SDKMessage, type SDKUserMessage, type PermissionMode as SdkPermissionMode, type PreToolUseHookInput, type StopHookInput } from "@anthropic-ai/claude-agent-sdk"
 import type { WSContext } from "hono/ws"
 import { appendFile, readFile, readdir, rm, writeFile, mkdir } from "node:fs/promises"
 import { createWriteStream, mkdirSync, existsSync } from "node:fs"
@@ -20,6 +20,7 @@ import { tracer, withSpan } from "./tracer"
 import { recordEvent, classifyToolUse } from "./tool-events"
 import { SpanStatusCode, type Span } from "@opentelemetry/api"
 import { maybeAutoName } from "./auto-name"
+import { executionPolicyDenial, type TurnExecutionPolicy } from "./turn-execution-policy"
 
 // Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
 // reads stream-json from stdin and writes canned messages back) so we can
@@ -178,6 +179,11 @@ const SAFE_TOOLS = new Set([
 /** Tools that edit files — auto-allowed in acceptEdits mode. */
 const EDIT_TOOLS = new Set(["Write", "Edit", "NotebookEdit"])
 
+export function isA2ARestrictedSlsTool(toolName: string): boolean {
+  const t = toolName.toLowerCase()
+  return t.startsWith("mcp__spectrum-mcp__") && t.includes("sls")
+}
+
 const IDLE_TIMEOUT_MS = Number(process.env.LOOPAT_SESSION_IDLE_MS) || 5 * 60 * 1000
 
 /** Image attached to a queued/incoming user message. Mirrors Anthropic's
@@ -200,6 +206,7 @@ type QueuedMessage = {
   text: string
   permissionMode?: SdkPermissionMode
   images?: ImageInput[]
+  executionPolicy?: TurnExecutionPolicy
 }
 
 export type LoopSessionMessageListener = (msg: any) => void
@@ -277,6 +284,8 @@ class LoopSession {
   private messageListeners = new Set<LoopSessionMessageListener>()
   private providerOverride: string | null = null
   private currentPermissionMode: SdkPermissionMode = "bypassPermissions"
+  private currentExecutionPolicy: TurnExecutionPolicy | undefined
+  private currentToolCalls = 0
   private currentGoal: string | null = null
   private goalSetAt: string | null = null
   private goalStatus: "active" | "completed" | null = null
@@ -469,6 +478,7 @@ class LoopSession {
 
     const loopatAppend = await buildLoopatAppend(meta)
     const loopId = this.id
+    const a2aRestricted = meta.metadata?.a2a_restricted === true
 
     // Compose runs ONCE at loop creation (loops.ts:createLoop). At spawn we
     // only re-compose if the snapshot is missing — this happens for loops
@@ -769,6 +779,33 @@ class LoopSession {
         // behavior — the hook fires on session-end and blocks the stop while
         // goal-related tasks are still running.
         hooks: {
+          PreToolUse: [{
+            hooks: [async (input) => {
+              const pi = input as PreToolUseHookInput
+              const policy = this.currentExecutionPolicy
+              this.currentToolCalls += 1
+              const denial = executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls)
+              if (denial) {
+                return {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse" as const,
+                    permissionDecision: "deny" as const,
+                    permissionDecisionReason: denial,
+                  },
+                }
+              }
+              if (!policy && a2aRestricted && isA2ARestrictedSlsTool(pi.tool_name)) {
+                return {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse" as const,
+                    permissionDecision: "deny" as const,
+                    permissionDecisionReason: "Raw SLS query tools are disabled for customer-facing A2A sessions. Use customer-safe inputs and return only sanitized diagnosis.",
+                  },
+                }
+              }
+              return { continue: true }
+            }],
+          }],
           Stop: [{
             hooks: [async (input) => {
               const si = input as StopHookInput
@@ -1378,10 +1415,10 @@ class LoopSession {
     this.persist(msg)
   }
 
-  async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[]) {
+  async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[], executionPolicy?: TurnExecutionPolicy) {
     updateLoopStatus(this.id, `User: ${text.slice(0, 50)}${text.length > 50 ? "..." : ""}`)
     if (this.generating || this.messageQueue.length > 0 || this.queueProcessing) {
-      this.messageQueue.push({ text, permissionMode, images })
+      this.messageQueue.push({ text, permissionMode, images, executionPolicy })
       this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
       return
     }
@@ -1396,7 +1433,7 @@ class LoopSession {
       attributes: { "loop.id": this.id.slice(0, 8) },
     })
     try {
-      await this._pushUserMessage(text, permissionMode, images)
+      await this._pushUserMessage(text, permissionMode, images, executionPolicy)
     } catch (e: any) {
       this.generating = false
       const message = e?.message ?? String(e)
@@ -1454,7 +1491,10 @@ class LoopSession {
     text: string,
     permissionMode?: SdkPermissionMode,
     images?: ImageInput[],
+    executionPolicy?: TurnExecutionPolicy,
   ) {
+    this.currentExecutionPolicy = executionPolicy
+    this.currentToolCalls = 0
     if (permissionMode && permissionMode !== this.currentPermissionMode) {
       this.currentPermissionMode = permissionMode
       patchLoopMeta(this.id, { config: { permission_mode: permissionMode } }).catch(() => {})
@@ -1521,7 +1561,7 @@ class LoopSession {
     this.queueProcessing = true
     const next = this.messageQueue.shift()!
     this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
-    this._pushUserMessage(next.text, next.permissionMode, next.images).catch((e) => {
+    this._pushUserMessage(next.text, next.permissionMode, next.images, next.executionPolicy).catch((e) => {
       console.error("[loopat] queued message failed:", e)
       this.queueProcessing = false
       // Try next message on failure

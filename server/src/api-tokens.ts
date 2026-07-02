@@ -122,14 +122,14 @@ export async function resolveApiToken(authHeader: string | null): Promise<string
 /** Like resolveApiToken but returns the token's per-token A2A overrides too. */
 export async function resolveApiTokenFull(
   authHeader: string | null,
-): Promise<{ userId: string; profiles?: string[]; vault?: string } | null> {
+): Promise<{ userId: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkillStored[] } } | null> {
   const userId = await resolveApiToken(authHeader)
   if (!userId) return null
   const bearerToken = authHeader!.slice("Bearer ".length).trim()
   const file = await readTokensFile()
   const entry = file.tokens[hashToken(bearerToken)]
   if (!entry) return null
-  return { userId: entry.userId, profiles: entry.profiles, vault: entry.vault }
+  return { userId: entry.userId, profiles: entry.profiles, vault: entry.vault, card: entry.card }
 }
 
 export async function createApiToken(
