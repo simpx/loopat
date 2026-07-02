@@ -633,6 +633,9 @@ export type A2AUserConfig = {
    *  The first route profile is SRE diagnostics. Disabled by default and never
    *  affects normal loop turns. */
   a2aRouterEnabled?: boolean
+  /** Percentage of eligible A2A turns routed through the execution router.
+   *  Defaults to 100 when the router is enabled. */
+  a2aRouterRolloutPercent?: number
   /** @deprecated Read-only compatibility for configs written before the
    *  A2A execution router was generalized. */
   sreRouterEnabled?: boolean
@@ -648,18 +651,27 @@ export async function loadA2AConfig(user: string): Promise<A2AUserConfig> {
     return j && typeof j === "object" ? j : {}
   } catch { return {} }
 }
+function clampA2ARouterRolloutPercent(value: unknown, fallback: number): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(0, Math.min(100, Math.floor(n)))
+}
 export async function saveA2AConfig(user: string, patch: A2AUserConfig): Promise<void> {
   const cur = await loadA2AConfig(user)
   const a2aRouterEnabled = patch.a2aRouterEnabled
     ?? patch.sreRouterEnabled
     ?? cur.a2aRouterEnabled
     ?? cur.sreRouterEnabled
+  const a2aRouterRolloutPercent = patch.a2aRouterRolloutPercent !== undefined
+    ? clampA2ARouterRolloutPercent(patch.a2aRouterRolloutPercent, 100)
+    : clampA2ARouterRolloutPercent(cur.a2aRouterRolloutPercent, 100)
   const next: A2AUserConfig = {
     card: patch.card !== undefined ? patch.card : cur.card,
     profiles: patch.profiles !== undefined ? patch.profiles : cur.profiles,
     vault: patch.vault !== undefined ? patch.vault : cur.vault,
     repo: patch.repo !== undefined ? patch.repo : cur.repo,
     a2aRouterEnabled,
+    a2aRouterRolloutPercent,
   }
   const p = a2aConfigPath(user)
   await mkdir(dirname(p), { recursive: true })

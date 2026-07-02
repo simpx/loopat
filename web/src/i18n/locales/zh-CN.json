@@ -106,7 +106,9 @@
     "useDefaultProfile": "用默认 profile",
     "profileCount": "{{count}} 个 profile",
     "router": "A2A 智能路由",
-    "routerHint": "对研小喵 A2A 请求启用按轮执行路由。当前首个 Profile 为 SRE 诊断；普通 Loop 和其他 A2A 调用不受影响。"
+    "routerHint": "对研小喵 A2A 请求启用按轮执行路由。当前首个 Profile 为 SRE 诊断；普通 Loop 和其他 A2A 调用不受影响。",
+    "routerRollout": "灰度比例",
+    "routerRolloutHint": "按 A2A task/message 稳定抽样；0% 等于停用，100% 全量。"
   },
   "composer": {
     "sendNowBackground": "立即发送（后台暂停 agents）"

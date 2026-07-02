@@ -1900,6 +1900,7 @@ export type A2ASettings = {
   vault: string
   repo: string
   a2aRouterEnabled: boolean
+  a2aRouterRolloutPercent: number
   cardUrl: string
   endpoint: string
   hasKey: boolean
@@ -1928,6 +1929,7 @@ export async function saveA2A(patch: {
   vault?: string
   repo?: string
   a2aRouterEnabled?: boolean
+  a2aRouterRolloutPercent?: number
 }): Promise<boolean> {
   const r = await apiFetch("/api/a2a", {
     method: "PUT",

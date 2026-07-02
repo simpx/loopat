@@ -1744,12 +1744,17 @@ app.get("/api/a2a", requireAuth, async (c) => {
     console.warn(`[loopat] /api/a2a: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
   }
   const a2aRouterEnabled = (cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled) === true
+  const rawA2ARouterRolloutPercent = Number(cfg.a2aRouterRolloutPercent ?? 100)
+  const a2aRouterRolloutPercent = Number.isFinite(rawA2ARouterRolloutPercent)
+    ? Math.max(0, Math.min(100, Math.floor(rawA2ARouterRolloutPercent)))
+    : 100
   return c.json({
     card: { name: cfg.card?.name ?? "", description: cfg.card?.description ?? "", skills: cfg.card?.skills ?? [] },
     profiles: cfg.profiles ?? [],
     vault: cfg.vault ?? "",
     repo: cfg.repo ?? "",
     a2aRouterEnabled,
+    a2aRouterRolloutPercent,
     // Keep older settings clients functional during a rolling deployment.
     sreRouterEnabled: a2aRouterEnabled,
     cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
@@ -1764,7 +1769,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
 app.put("/api/a2a", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
-  const patch: { card?: { name?: string; description?: string; skills?: any[] }; profiles?: string[]; vault?: string; repo?: string; a2aRouterEnabled?: boolean; sreRouterEnabled?: boolean } = {}
+  const patch: { card?: { name?: string; description?: string; skills?: any[] }; profiles?: string[]; vault?: string; repo?: string; a2aRouterEnabled?: boolean; a2aRouterRolloutPercent?: number; sreRouterEnabled?: boolean } = {}
   if (body.card && typeof body.card === "object") {
     patch.card = {
       name: typeof body.card.name === "string" ? body.card.name.slice(0, 200) : undefined,
@@ -1779,6 +1784,7 @@ app.put("/api/a2a", requireAuth, async (c) => {
   if (typeof body.repo === "string") patch.repo = body.repo
   if (typeof body.a2aRouterEnabled === "boolean") patch.a2aRouterEnabled = body.a2aRouterEnabled
   else if (typeof body.sreRouterEnabled === "boolean") patch.sreRouterEnabled = body.sreRouterEnabled
+  if (typeof body.a2aRouterRolloutPercent === "number") patch.a2aRouterRolloutPercent = body.a2aRouterRolloutPercent
   await saveA2AConfig(userId, patch)
   return c.json({ ok: true })
 })

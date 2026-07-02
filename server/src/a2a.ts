@@ -49,14 +49,45 @@ const TASK_TTL_MS = 30 * 60 * 1000
 // under typical 60s client/proxy read timeouts.
 const SEND_SYNC_BUDGET_MS = Number(process.env.LOOPAT_A2A_SEND_SYNC_MS) || 45000
 
+function clampRolloutPercent(value: unknown, fallback: number): number {
+  const n = Number(value)
+  if (!Number.isFinite(n)) return fallback
+  return Math.max(0, Math.min(100, Math.floor(n)))
+}
+
+function routerRolloutPercent(cfg: A2AUserConfig): number {
+  const configured = clampRolloutPercent(cfg.a2aRouterRolloutPercent, 100)
+  const env = process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT
+  return env !== undefined && env.trim() !== "" ? clampRolloutPercent(env, configured) : configured
+}
+
+export function a2aRouterRolloutBucket(key: string): number {
+  let hash = 0x811c9dc5
+  for (let i = 0; i < key.length; i++) {
+    hash ^= key.charCodeAt(i)
+    hash = Math.imul(hash, 0x01000193) >>> 0
+  }
+  return hash % 100
+}
+
+function rolloutKey(parsed: ParsedMsg): string {
+  return parsed.taskId
+    ?? parsed.messageId
+    ?? [parsed.contextId, parsed.sessionId, parsed.text].filter(Boolean).join(":")
+}
+
 export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): { text: string; route?: A2AExecutionRoute } {
   const configured = cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled
   const enabled = configured === true
     && process.env.LOOPAT_A2A_ROUTER !== "0"
     && process.env.LOOPAT_A2A_SRE_ROUTER !== "0"
   if (!enabled || parsed.source !== "aone-ai" || !parsed.text) return { text: parsed.text }
+  const percent = routerRolloutPercent(cfg)
+  const key = rolloutKey(parsed)
+  const bucket = a2aRouterRolloutBucket(key || parsed.text)
+  if (percent <= 0 || bucket >= percent) return { text: parsed.text }
   const route = routeA2ATurn(parsed.text)
-  console.info(`[a2a:router] profile=${route.profile} intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} missing=${route.missingParams.join(",") || "none"}`)
+  console.info(`[a2a:router] profile=${route.profile} intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} rollout=${percent}% bucket=${bucket} missing=${route.missingParams.join(",") || "none"}`)
   return { text: route.prompt, route }
 }
 
@@ -144,6 +175,7 @@ type ImportPart = {
 type ParsedMsg = {
   text: string
   contextId?: string
+  messageId?: string
   sessionId?: string
   taskId?: string
   source?: string
@@ -200,6 +232,7 @@ export function parseMessage(params: any): ParsedMsg {
   return {
     text: text.trim(),
     contextId: typeof message.contextId === "string" && message.contextId ? message.contextId : undefined,
+    messageId: typeof message.messageId === "string" && message.messageId ? message.messageId : undefined,
     sessionId,
     taskId: (typeof meta.taskId === "string" && meta.taskId) ? meta.taskId
       : (typeof message.taskId === "string" && message.taskId ? message.taskId : undefined),

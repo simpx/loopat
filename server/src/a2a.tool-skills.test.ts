@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { agentCard, parseMessage, prepareA2ATurn } from "./a2a"
+import { a2aRouterRolloutBucket, agentCard, parseMessage, prepareA2ATurn } from "./a2a"
 import type { A2AUserConfig } from "./config"
 
 const BASE = "https://example.test"
@@ -116,6 +116,18 @@ describe("prepareA2ATurn — settings gate", () => {
     expect(prepared.text).toContain("[Loopat A2A execution policy]")
   })
 
+  test("supports rollout percentage gates", () => {
+    const parsed = parseMessage({ message: { messageId: "msg_rollout", metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
+    expect(prepareA2ATurn(parsed, { a2aRouterEnabled: true, a2aRouterRolloutPercent: 0 }).text).toBe(text)
+    expect(prepareA2ATurn(parsed, { a2aRouterEnabled: true, a2aRouterRolloutPercent: 100 }).route?.profile).toBe("sre-diagnostics")
+  })
+
+  test("uses stable rollout buckets", () => {
+    expect(a2aRouterRolloutBucket("same-task")).toBe(a2aRouterRolloutBucket("same-task"))
+    expect(a2aRouterRolloutBucket("same-task")).toBeGreaterThanOrEqual(0)
+    expect(a2aRouterRolloutBucket("same-task")).toBeLessThan(100)
+  })
+
   test("keeps legacy SRE router settings compatible", () => {
     const parsed = parseMessage({ message: { metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
     expect(prepareA2ATurn(parsed, { sreRouterEnabled: true }).route?.profile).toBe("sre-diagnostics")
@@ -147,6 +159,18 @@ describe("prepareA2ATurn — settings gate", () => {
     } finally {
       if (previous === undefined) delete process.env.LOOPAT_A2A_SRE_ROUTER
       else process.env.LOOPAT_A2A_SRE_ROUTER = previous
+    }
+  })
+
+  test("supports an emergency rollout percentage override", () => {
+    const previous = process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT
+    process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT = "0"
+    try {
+      const parsed = parseMessage({ message: { messageId: "msg_env_rollout", metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
+      expect(prepareA2ATurn(parsed, { a2aRouterEnabled: true, a2aRouterRolloutPercent: 100 }).text).toBe(text)
+    } finally {
+      if (previous === undefined) delete process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT
+      else process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT = previous
     }
   })
 })
