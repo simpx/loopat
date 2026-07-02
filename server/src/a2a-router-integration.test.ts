@@ -18,7 +18,12 @@ describe("prepareA2ATurn", () => {
     expect(prepared.route?.intent).toBe("throttling_analysis")
     expect(prepared.route?.profile).toBe("customer-support-diagnostics")
     expect(prepared.route?.executionPolicy?.allowedMcpPrefixes).toEqual(["mcp__spectrum-mcp__"])
-    expect(prepared.text).toContain("Execution template: throttling analysis")
+    expect(prepared.route?.executionPolicy?.allowedTools).toContain("mcp__spectrum-mcp__trace_request")
+    expect(prepared.route?.executionPolicy?.allowedTools).not.toContain("mcp__spectrum-mcp__sls_query")
+    expect(prepared.route?.executionPolicy?.deniedTools).toContain("mcp__spectrum-mcp__sls_query")
+    expect(prepared.text).toContain("Execution template: customer-safe throttling analysis")
+    expect(prepared.text).toContain("Raw SLS is not allowed")
+    expect(prepared.text).toContain("Those wrappers may query SLS internally")
   })
 
   test("does not affect ordinary A2A callers or disabled settings", () => {

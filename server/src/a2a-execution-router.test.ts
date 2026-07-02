@@ -201,6 +201,12 @@ describe("routeA2ATurn", () => {
     expect(route.audience).toBe("customer")
     expect(route.profile).toBe("customer-support-diagnostics")
     expect(route.executionPolicy?.maxToolCalls).toBe(8)
+    expect(route.executionPolicy?.allowedTools).toContain("mcp__spectrum-mcp__trace_request")
+    expect(route.executionPolicy?.allowedTools).not.toContain("mcp__spectrum-mcp__sls_query")
+    expect(route.executionPolicy?.deniedTools).toContain("mcp__spectrum-mcp__sls_query")
+    expect(route.prompt).toContain("Execution template: customer-safe TTFT comparison")
+    expect(route.prompt).toContain("Raw SLS is not allowed")
+    expect(route.prompt).toContain("Those wrappers may query SLS internally")
   })
 
   test("strong text intent wins over coarse customer-support skill id", () => {
