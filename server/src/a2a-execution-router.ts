@@ -313,6 +313,10 @@ function missingFor(intent: A2AExecutionIntent, models: string[], requestIds: st
   }
 }
 
+function requiresModelAnchor(intent: A2AExecutionIntent): boolean {
+  return intent === "model_availability" || intent === "ttft_comparison" || intent === "throttling_analysis"
+}
+
 function diagnosticProfileFor(audience: A2AExecutionAudience): A2AExecutionProfile {
   return audience === "customer" ? CUSTOMER_DIAGNOSTICS_PROFILE : SRE_DIAGNOSTICS_PROFILE
 }
@@ -431,7 +435,11 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
   const regions = extractRegions(text)
   const timeRange = extractTimeRange(text)
   const audience = inferAudience(context)
-  const { intent, confidence } = classify(text, requestIds, skillId)
+  let { intent, confidence } = classify(text, requestIds, skillId)
+  if (requiresModelAnchor(intent) && models.length === 0) {
+    intent = "general"
+    confidence = 0
+  }
   const missingParams = missingFor(intent, models, requestIds, timeRange)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0

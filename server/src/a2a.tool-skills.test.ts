@@ -133,6 +133,14 @@ describe("prepareA2ATurn — settings gate", () => {
     expect(prepared.text).toContain("[Loopat A2A execution policy]")
   })
 
+  test("does not route non-model throttling alerts without a model anchor", () => {
+    const alertText = "如何在uniops上查询RocketMQ实例的标签？告警是关于每分钟(Topic)发送被限流次数"
+    const parsed = parseMessage({ message: { metadata: { source: "aone-ai", cardName: "Bailian-SRE" }, parts: [{ kind: "text", text: alertText }] } })
+    const prepared = prepareA2ATurn(parsed, { a2aRouterEnabled: true })
+    expect(prepared.route).toBeUndefined()
+    expect(prepared.text).toBe(alertText)
+  })
+
   test("routes customer-support token cards to the customer diagnostic profile", () => {
     const parsed = parseMessage({
       message: {
