@@ -37,7 +37,7 @@ export function A2ASection() {
   const [profiles, setProfiles] = useState<string[]>([])
   const [vault, setVault] = useState("")
   const [repo, setRepo] = useState("")
-  const [sreRouterEnabled, setSreRouterEnabled] = useState(false)
+  const [a2aRouterEnabled, setA2ARouterEnabled] = useState(false)
   const [skills, setSkills] = useState<A2ASkill[]>([])
   const [saving, setSaving] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
@@ -53,7 +53,7 @@ export function A2ASection() {
     setProfiles(r.profiles)
     setVault(r.vault)
     setRepo(r.repo ?? "")
-    setSreRouterEnabled(r.sreRouterEnabled === true)
+    setA2ARouterEnabled(r.a2aRouterEnabled === true)
     setSkills(r.card.skills ?? [])
   }
   useEffect(() => { load() }, [])
@@ -70,7 +70,7 @@ export function A2ASection() {
   const save = async () => {
     setSaving(true)
     try {
-      const ok = await saveA2A({ card: { name, description, skills }, profiles, vault, repo, sreRouterEnabled })
+      const ok = await saveA2A({ card: { name, description, skills }, profiles, vault, repo, a2aRouterEnabled })
       if (ok) {
         setSavedFlash(true)
         setTimeout(() => setSavedFlash(false), 1500)
@@ -219,10 +219,10 @@ export function A2ASection() {
       <div className="border-t border-gray-100 pt-3">
         <div className="flex items-center justify-between gap-4">
           <div className="min-w-0">
-            <div className="text-[11px] font-medium text-gray-600">{i18nT("a2a.sreRouter")}</div>
-            <p className="mt-0.5 text-[11px] leading-relaxed text-gray-400">{i18nT("a2a.sreRouterHint")}</p>
+            <div className="text-[11px] font-medium text-gray-600">{i18nT("a2a.router")}</div>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-gray-400">{i18nT("a2a.routerHint")}</p>
           </div>
-          <Switch checked={sreRouterEnabled} onCheckedChange={setSreRouterEnabled} size="sm" />
+          <Switch checked={a2aRouterEnabled} onCheckedChange={setA2ARouterEnabled} size="sm" />
         </div>
       </div>
 

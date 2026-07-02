@@ -24,7 +24,7 @@ import {
   patchImportManifest as importsPatchManifest,
 } from "./imports"
 import { detectSecretsInText } from "./secret-detector"
-import { routeA2ASreTurn, type A2ASreRoute } from "./a2a-sre-router"
+import { routeA2ATurn, type A2AExecutionRoute } from "./a2a-execution-router"
 
 const A2A_PROTOCOL_VERSION = "0.3.0"
 const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 10001}`
@@ -49,11 +49,14 @@ const TASK_TTL_MS = 30 * 60 * 1000
 // under typical 60s client/proxy read timeouts.
 const SEND_SYNC_BUDGET_MS = Number(process.env.LOOPAT_A2A_SEND_SYNC_MS) || 45000
 
-export function prepareSreTurn(parsed: ParsedMsg, cfg: A2AUserConfig): { text: string; route?: A2ASreRoute } {
-  const enabled = cfg.sreRouterEnabled === true && process.env.LOOPAT_A2A_SRE_ROUTER !== "0"
+export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): { text: string; route?: A2AExecutionRoute } {
+  const configured = cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled
+  const enabled = configured === true
+    && process.env.LOOPAT_A2A_ROUTER !== "0"
+    && process.env.LOOPAT_A2A_SRE_ROUTER !== "0"
   if (!enabled || parsed.source !== "aone-ai" || !parsed.text) return { text: parsed.text }
-  const route = routeA2ASreTurn(parsed.text)
-  console.info(`[a2a:sre] intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} missing=${route.missingParams.join(",") || "none"}`)
+  const route = routeA2ATurn(parsed.text)
+  console.info(`[a2a:router] profile=${route.profile} intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} missing=${route.missingParams.join(",") || "none"}`)
   return { text: route.prompt, route }
 }
 
@@ -469,7 +472,7 @@ async function autoResolveChoice(loopId: string, data: any, callerAuth: string):
   }).catch(() => {})
 }
 
-async function* loopbackTurn(loopId: string, content: string, taskId: string, callerAuth: string, executionPolicy?: A2ASreRoute["executionPolicy"]): AsyncGenerator<LoopatEvent> {
+async function* loopbackTurn(loopId: string, content: string, taskId: string, callerAuth: string, executionPolicy?: A2AExecutionRoute["executionPolicy"]): AsyncGenerator<LoopatEvent> {
   const res = await fetch(`${SELF_BASE}/api/v1/loops/${loopId}/messages`, {
     method: "POST",
     headers: {
@@ -567,7 +570,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     let lastActivity = Date.now()
     try {
       const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
-      const prepared = prepareSreTurn(parsed, cfg)
+      const prepared = prepareA2ATurn(parsed, cfg)
       // First stream event = Task: SDK clients establish the task context from this.
       await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, taskId, contextId, "working")) })
       lastActivity = Date.now()
@@ -646,7 +649,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
 // store record. Safe to run unawaited (background) — the record is module-level
 // and survives the request handler returning. Mirrors the synchronous turn
 // assembly so a sync (in-budget) and async (polled) result are identical.
-async function runSendTurnIntoStore(taskId: string, loopId: string, contextId: string, text: string, callerAuth: string, meow: boolean, importResults: ImportResult[], executionPolicy?: A2ASreRoute["executionPolicy"]) {
+async function runSendTurnIntoStore(taskId: string, loopId: string, contextId: string, text: string, callerAuth: string, meow: boolean, importResults: ImportResult[], executionPolicy?: A2AExecutionRoute["executionPolicy"]) {
   const rec = taskStore.get(taskId)
   if (!rec) return
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
@@ -688,7 +691,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
   const meow = parsed.source === "aone-ai"
   try {
     const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
-    const prepared = prepareSreTurn(parsed, cfg)
+    const prepared = prepareA2ATurn(parsed, cfg)
 
     // ── Handle import data parts (before dev_turn) ────────────────────
     let importResults: ImportResult[] = []

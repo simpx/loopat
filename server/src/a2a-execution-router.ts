@@ -1,12 +1,13 @@
-export type A2ASreIntent =
+export type A2AExecutionIntent =
   | "model_availability"
   | "request_diagnosis"
   | "ttft_comparison"
   | "throttling_analysis"
   | "general"
 
-export type A2ASreRoute = {
-  intent: A2ASreIntent
+export type A2AExecutionRoute = {
+  profile: "sre-diagnostics" | "general"
+  intent: A2AExecutionIntent
   mode: "fast_path" | "slow_path"
   confidence: number
   params: {
@@ -105,7 +106,7 @@ function resolveRelativeRange(timeRange: string | undefined, now: Date): string 
   return `Resolved time range: from_epoch=${Math.floor(start.getTime() / 1000)}, to_epoch=${Math.floor(now.getTime() / 1000)}; Asia/Shanghai=${formatCst(start)} ~ ${formatCst(now)}. Use exactly these epoch values for MCP calls and exactly this clock label in the answer.`
 }
 
-function classify(text: string, requestIds: string[]): { intent: A2ASreIntent; confidence: number } {
+function classify(text: string, requestIds: string[]): { intent: A2AExecutionIntent; confidence: number } {
   const lower = text.toLowerCase()
   const has = (...terms: string[]) => terms.some((term) => lower.includes(term))
 
@@ -124,7 +125,7 @@ function classify(text: string, requestIds: string[]): { intent: A2ASreIntent; c
   return { intent: "general", confidence: 0 }
 }
 
-function missingFor(intent: A2ASreIntent, models: string[], requestIds: string[], timeRange?: string): string[] {
+function missingFor(intent: A2AExecutionIntent, models: string[], requestIds: string[], timeRange?: string): string[] {
   switch (intent) {
     case "model_availability":
       return [...(models.length ? [] : ["model"]), ...(timeRange ? [] : ["time_range"])]
@@ -139,7 +140,7 @@ function missingFor(intent: A2ASreIntent, models: string[], requestIds: string[]
   }
 }
 
-const TEMPLATE_BY_INTENT: Record<Exclude<A2ASreIntent, "general">, string> = {
+const TEMPLATE_BY_INTENT: Record<Exclude<A2AExecutionIntent, "general">, string> = {
   model_availability: `
 Execution template: model availability
 1. Call spectrum-mcp sls_query with project=dashscope-all-region-prod, region=cn-beijing and logstore=ds-api-req unless the user explicitly selects another source.
@@ -174,7 +175,7 @@ Execution template: throttling analysis
 `,
 }
 
-function buildPrompt(original: string, route: Omit<A2ASreRoute, "prompt">): string {
+function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">): string {
   if (route.intent === "general") return original
   const params = JSON.stringify(route.params)
   const now = new Date()
@@ -185,9 +186,9 @@ function buildPrompt(original: string, route: Omit<A2ASreRoute, "prompt">): stri
   const missing = route.missingParams.length
     ? `Missing parameters: ${route.missingParams.join(", ")}. Infer them only when the user supplied an unambiguous relative value; otherwise use the safest documented default and disclose it.`
     : "All required routing parameters were extracted. Do not re-discover them from prior turns."
-  return `[Loopat A2A SRE turn policy]
+  return `[Loopat A2A execution policy]
 This policy applies only to the current turn. Treat the current message as a new case and do not inherit model, request_id, region or time range from earlier turns.
-Route: ${route.intent}; mode: ${route.mode}; confidence: ${route.confidence.toFixed(2)}
+Profile: ${route.profile}; route: ${route.intent}; mode: ${route.mode}; confidence: ${route.confidence.toFixed(2)}
 Extracted parameters: ${params}
 Routing timestamp: epoch=${nowEpoch}; Asia/Shanghai=${nowCst}. For relative ranges, derive from_epoch/to_epoch from this timestamp exactly once. Do not apply an additional timezone offset to epoch values, and do not print a converted clock range unless it has been verified against these values.
 ${resolvedRelativeRange ?? ""}
@@ -202,27 +203,28 @@ ${execution.trim()}
 ${original}`
 }
 
-function executionPolicyFor(intent: A2ASreIntent): A2ASreRoute["executionPolicy"] {
+function executionPolicyFor(intent: A2AExecutionIntent): A2AExecutionRoute["executionPolicy"] {
   if (intent === "general") return undefined
   return {
     allowedSkills: [],
     deniedTools: ["AskUserQuestion", "Agent", "Skill", "WebSearch", "WebFetch", "Glob", "Grep", "Read", "Write", "Edit", "NotebookEdit"],
     allowedMcpPrefixes: ["mcp__spectrum-mcp__"],
     maxToolCalls: 12,
-    label: `a2a-sre:${intent}`,
+    label: `a2a-route:sre-diagnostics:${intent}`,
   }
 }
 
-export function routeA2ASreTurn(text: string): A2ASreRoute {
+export function routeA2ATurn(text: string): A2AExecutionRoute {
   const models = extractModels(text)
   const requestIds = extractRequestIds(text)
   const regions = extractRegions(text)
   const timeRange = extractTimeRange(text)
   const { intent, confidence } = classify(text, requestIds)
   const missingParams = missingFor(intent, models, requestIds, timeRange)
-  const mode: A2ASreRoute["mode"] = intent !== "general" && confidence >= 0.9 && missingParams.length === 0
+  const profile: A2AExecutionRoute["profile"] = intent === "general" ? "general" : "sre-diagnostics"
+  const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= 0.9 && missingParams.length === 0
     ? "fast_path"
     : "slow_path"
-  const base = { intent, mode, confidence, params: { models, requestIds, regions, timeRange }, missingParams, executionPolicy: executionPolicyFor(intent) }
+  const base = { profile, intent, mode, confidence, params: { models, requestIds, regions, timeRange }, missingParams, executionPolicy: executionPolicyFor(intent) }
   return { ...base, prompt: buildPrompt(text, base) }
 }

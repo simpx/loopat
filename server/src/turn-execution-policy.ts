@@ -17,7 +17,7 @@ export function executionPolicyDenial(
     return `Turn tool budget exceeded (${policy.maxToolCalls}). Stop exploring and answer from collected evidence.`
   }
   if (policy.deniedTools?.includes(toolName)) {
-    return `${toolName} is not allowed by the current A2A execution policy. Use the routed SRE tool and existing evidence.`
+    return `${toolName} is not allowed by the current A2A execution policy. Use the routed tool and existing evidence.`
   }
   if (toolName === "Skill" && policy.allowedSkills?.length) {
     const skill = typeof (input as any)?.skill === "string" ? (input as any).skill : ""

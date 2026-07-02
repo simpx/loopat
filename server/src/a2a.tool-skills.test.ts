@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { agentCard, parseMessage, prepareSreTurn } from "./a2a"
+import { agentCard, parseMessage, prepareA2ATurn } from "./a2a"
 import type { A2AUserConfig } from "./config"
 
 const BASE = "https://example.test"
@@ -99,33 +99,51 @@ describe("parseMessage — structured tool input folding", () => {
   })
 })
 
-describe("prepareSreTurn — settings gate", () => {
+describe("prepareA2ATurn — settings gate", () => {
   const text = "查询 qwen3.7-plus 最近 1 小时的限流情况"
 
   test("is disabled by default", () => {
     const parsed = parseMessage({ message: { metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
-    expect(prepareSreTurn(parsed, {}).text).toBe(text)
-    expect(prepareSreTurn(parsed, {}).route).toBeUndefined()
+    expect(prepareA2ATurn(parsed, {}).text).toBe(text)
+    expect(prepareA2ATurn(parsed, {}).route).toBeUndefined()
   })
 
   test("routes Meow SRE turns when the user setting is enabled", () => {
     const parsed = parseMessage({ message: { metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
-    const prepared = prepareSreTurn(parsed, { sreRouterEnabled: true })
+    const prepared = prepareA2ATurn(parsed, { a2aRouterEnabled: true })
     expect(prepared.route?.intent).toBe("throttling_analysis")
-    expect(prepared.text).toContain("[Loopat A2A SRE turn policy]")
+    expect(prepared.route?.profile).toBe("sre-diagnostics")
+    expect(prepared.text).toContain("[Loopat A2A execution policy]")
+  })
+
+  test("keeps legacy SRE router settings compatible", () => {
+    const parsed = parseMessage({ message: { metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
+    expect(prepareA2ATurn(parsed, { sreRouterEnabled: true }).route?.profile).toBe("sre-diagnostics")
   })
 
   test("does not affect other A2A callers", () => {
     const parsed = parseMessage({ message: { metadata: { source: "another-agent" }, parts: [{ kind: "text", text }] } })
-    expect(prepareSreTurn(parsed, { sreRouterEnabled: true }).text).toBe(text)
+    expect(prepareA2ATurn(parsed, { a2aRouterEnabled: true }).text).toBe(text)
   })
 
   test("supports an emergency environment kill switch", () => {
+    const previous = process.env.LOOPAT_A2A_ROUTER
+    process.env.LOOPAT_A2A_ROUTER = "0"
+    try {
+      const parsed = parseMessage({ message: { metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
+      expect(prepareA2ATurn(parsed, { a2aRouterEnabled: true }).text).toBe(text)
+    } finally {
+      if (previous === undefined) delete process.env.LOOPAT_A2A_ROUTER
+      else process.env.LOOPAT_A2A_ROUTER = previous
+    }
+  })
+
+  test("keeps the legacy emergency kill switch compatible", () => {
     const previous = process.env.LOOPAT_A2A_SRE_ROUTER
     process.env.LOOPAT_A2A_SRE_ROUTER = "0"
     try {
       const parsed = parseMessage({ message: { metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
-      expect(prepareSreTurn(parsed, { sreRouterEnabled: true }).text).toBe(text)
+      expect(prepareA2ATurn(parsed, { a2aRouterEnabled: true }).text).toBe(text)
     } finally {
       if (previous === undefined) delete process.env.LOOPAT_A2A_SRE_ROUTER
       else process.env.LOOPAT_A2A_SRE_ROUTER = previous
