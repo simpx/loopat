@@ -82,6 +82,23 @@ describe("parseMessage — structured tool input folding", () => {
     expect(p.text).not.toContain("- userInput:")
   })
 
+  test("captures skillId without leaking it into structured params", () => {
+    const p = parseMessage(wrap({ userInput: "xx 模型现在是不是有问题", skillId: "service_status_check", model: "qwen3.7-plus" }))
+    expect(p.skillId).toBe("service_status_check")
+    expect(p.text).toContain("- model: qwen3.7-plus")
+    expect(p.text).not.toContain("- skillId:")
+  })
+
+  test("captures skillId from metadata", () => {
+    const p = parseMessage({
+      message: {
+        metadata: { skillId: "request_diagnose", source: "aone-ai" },
+        parts: [{ kind: "text", text: "查看请求 6c5f9de0-85e6-4744-935b-7e351860f8ae" }],
+      },
+    })
+    expect(p.skillId).toBe("request_diagnose")
+  })
+
   test("userInput-only message has no structured-input block", () => {
     const p = parseMessage(wrap({ userInput: "hello" }))
     expect(p.text).toBe("hello")
@@ -116,6 +133,23 @@ describe("prepareA2ATurn — settings gate", () => {
     expect(prepared.text).toContain("[Loopat A2A execution policy]")
   })
 
+  test("routes customer-support token cards to the customer diagnostic profile", () => {
+    const parsed = parseMessage({
+      message: {
+        metadata: { source: "aone-ai", skillId: "service_status_check" },
+        parts: [{ kind: "text", text: "qwen3.7-plus 现在是不是有问题" }],
+      },
+    })
+    const prepared = prepareA2ATurn(parsed, {
+      a2aRouterEnabled: true,
+      profiles: ["sre"],
+      card: { name: "Bailian SRE Customer Support", description: "对客支持" },
+    })
+    expect(prepared.route?.profile).toBe("customer-support-diagnostics")
+    expect(prepared.route?.audience).toBe("customer")
+    expect(prepared.text).toContain("customer-support answer")
+  })
+
   test("supports rollout percentage gates", () => {
     const parsed = parseMessage({ message: { messageId: "msg_rollout", metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
     expect(prepareA2ATurn(parsed, { a2aRouterEnabled: true, a2aRouterRolloutPercent: 0 }).text).toBe(text)
@@ -126,6 +160,7 @@ describe("prepareA2ATurn — settings gate", () => {
     expect(a2aRouterRolloutBucket("same-task")).toBe(a2aRouterRolloutBucket("same-task"))
     expect(a2aRouterRolloutBucket("same-task")).toBeGreaterThanOrEqual(0)
     expect(a2aRouterRolloutBucket("same-task")).toBeLessThan(100)
+    expect(a2aRouterRolloutBucket("")).toBe(0)
   })
 
   test("keeps legacy SRE router settings compatible", () => {

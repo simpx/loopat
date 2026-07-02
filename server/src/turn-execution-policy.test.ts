@@ -22,6 +22,7 @@ describe("executionPolicyDenial", () => {
     expect(executionPolicyDenial(policy, "Skill", { skill: "alert-assistant" }, 1)).toContain("not allowed")
     expect(executionPolicyDenial(policy, "Agent", {}, 1)).toContain("not allowed")
     expect(executionPolicyDenial(policy, "WebSearch", {}, 1)).toContain("not allowed")
+    expect(executionPolicyDenial(policy, "Bash", {}, 1)).toContain("outside the MCP scope")
   })
 
   test("blocks MCP tools outside the routed scope", () => {
@@ -30,5 +31,9 @@ describe("executionPolicyDenial", () => {
 
   test("enforces the per-turn tool budget", () => {
     expect(executionPolicyDenial(policy, "Bash", {}, 4)).toContain("budget exceeded")
+  })
+
+  test("rejects invalid tool budgets defensively", () => {
+    expect(executionPolicyDenial({ maxToolCalls: 0 }, "mcp__spectrum__sls_query", {}, 1)).toContain("Invalid maxToolCalls")
   })
 })

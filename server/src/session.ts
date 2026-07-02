@@ -64,10 +64,10 @@ function resolveContextWindow(p: ProviderConfig, modelId?: string): number {
 }
 
 /** Subset of SDK PermissionMode that the frontend sends. */
-const VALID_MODES = ["default", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto"] as const
-type FrontendPermissionMode = (typeof VALID_MODES)[number]
+export const VALID_MODES = ["default", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto"] as const
+export type FrontendPermissionMode = (typeof VALID_MODES)[number]
 
-function isValidMode(m: unknown): m is FrontendPermissionMode {
+export function isValidMode(m: unknown): m is FrontendPermissionMode {
   return typeof m === "string" && (VALID_MODES as readonly string[]).includes(m)
 }
 

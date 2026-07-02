@@ -651,7 +651,10 @@ export async function loadA2AConfig(user: string): Promise<A2AUserConfig> {
     return j && typeof j === "object" ? j : {}
   } catch { return {} }
 }
-function clampA2ARouterRolloutPercent(value: unknown, fallback: number): number {
+/** Clamp rollout percentages to integer buckets.
+ *  Floored on purpose: fractional values are treated conservatively so a
+ *  setting like 99.9 never routes more than 99 percent of eligible turns. */
+export function clampA2ARouterRolloutPercent(value: unknown, fallback: number): number {
   const n = Number(value)
   if (!Number.isFinite(n)) return fallback
   return Math.max(0, Math.min(100, Math.floor(n)))
@@ -672,6 +675,8 @@ export async function saveA2AConfig(user: string, patch: A2AUserConfig): Promise
     repo: patch.repo !== undefined ? patch.repo : cur.repo,
     a2aRouterEnabled,
     a2aRouterRolloutPercent,
+    // Do not write deprecated sreRouterEnabled back; saving migrates old files
+    // to the generalized a2aRouterEnabled field.
   }
   const p = a2aConfigPath(user)
   await mkdir(dirname(p), { recursive: true })

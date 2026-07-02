@@ -58,7 +58,7 @@ import {
   personalReposDir,
   loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, clampA2ARouterRolloutPercent, type ProviderConfig, type ModelEntry, type A2ASkill } from "./config"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
 import { createApiToken, listApiTokens, revokeApiToken, updateApiToken } from "./api-tokens"
 import { listSchedules, createSchedule, updateSchedule, deleteSchedule, runScheduleNow, startScheduler, type Schedule } from "./scheduler"
@@ -1744,10 +1744,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
     console.warn(`[loopat] /api/a2a: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
   }
   const a2aRouterEnabled = (cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled) === true
-  const rawA2ARouterRolloutPercent = Number(cfg.a2aRouterRolloutPercent ?? 100)
-  const a2aRouterRolloutPercent = Number.isFinite(rawA2ARouterRolloutPercent)
-    ? Math.max(0, Math.min(100, Math.floor(rawA2ARouterRolloutPercent)))
-    : 100
+  const a2aRouterRolloutPercent = clampA2ARouterRolloutPercent(cfg.a2aRouterRolloutPercent, 100)
   return c.json({
     card: { name: cfg.card?.name ?? "", description: cfg.card?.description ?? "", skills: cfg.card?.skills ?? [] },
     profiles: cfg.profiles ?? [],
@@ -1769,7 +1766,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
 app.put("/api/a2a", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
-  const patch: { card?: { name?: string; description?: string; skills?: any[] }; profiles?: string[]; vault?: string; repo?: string; a2aRouterEnabled?: boolean; a2aRouterRolloutPercent?: number; sreRouterEnabled?: boolean } = {}
+  const patch: { card?: { name?: string; description?: string; skills?: A2ASkill[] }; profiles?: string[]; vault?: string; repo?: string; a2aRouterEnabled?: boolean; a2aRouterRolloutPercent?: number; sreRouterEnabled?: boolean } = {}
   if (body.card && typeof body.card === "object") {
     patch.card = {
       name: typeof body.card.name === "string" ? body.card.name.slice(0, 200) : undefined,
@@ -1803,7 +1800,11 @@ app.post("/api/a2a/key", requireAuth, async (c) => {
 // against what the user actually has so a typo can't silently misroute.
 // A2A media-type modes we allow on a skill's inputModes/outputModes overrides.
 const A2A_MODE_WHITELIST = new Set(["text/plain", "application/json", "text/event-stream"])
-function sanitizeModes(raw: any): string[] | undefined {
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return !!raw && typeof raw === "object" && !Array.isArray(raw)
+}
+
+function sanitizeModes(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const out = Array.from(new Set(
     raw.filter((m: unknown): m is string => typeof m === "string" && A2A_MODE_WHITELIST.has(m)),
@@ -1813,21 +1814,22 @@ function sanitizeModes(raw: any): string[] | undefined {
 // inputJsonSchema: accept a plain JSON object, bounded in size. We don't deeply
 // validate the schema (it's advertised verbatim on the card per A2A spec) — we
 // only guard the shape and a sane size ceiling.
-function sanitizeInputJsonSchema(raw: any): Record<string, unknown> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+function sanitizeInputJsonSchema(raw: unknown): Record<string, unknown> | undefined {
+  if (!isPlainRecord(raw)) return undefined
   try {
     const json = JSON.stringify(raw)
     if (json.length > 8000) return undefined
     return JSON.parse(json) as Record<string, unknown>
   } catch { return undefined }
 }
-function sanitizeCardSkills(raw: any): any[] {
+function sanitizeCardSkills(raw: unknown): A2ASkill[] {
   if (!Array.isArray(raw)) return []
   return raw
-    .filter((sk: any) => sk && typeof sk === "object" && typeof sk.id === "string" && sk.id.trim() && typeof sk.name === "string")
+    .filter((sk: unknown): sk is Record<string, unknown> & { id: string; name: string } =>
+      isPlainRecord(sk) && typeof sk.id === "string" && sk.id.trim() !== "" && typeof sk.name === "string")
     .slice(0, 20)
-    .map((sk: any) => {
-      const out: any = {
+    .map((sk) => {
+      const out: A2ASkill = {
         id: sk.id.trim().slice(0, 64),
         name: String(sk.name).slice(0, 120),
         description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
@@ -1842,8 +1844,8 @@ function sanitizeCardSkills(raw: any): any[] {
     })
 }
 
-async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } }> {
-  const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } } = {}
+async function validA2AOverrides(userId: string, body: Record<string, unknown>): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } }> {
+  const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } } = {}
   if (Array.isArray(body.profiles)) {
     const { listProfiles } = await import("./profiles")
     const known = new Set((await listProfiles(userId)).map((p) => p.name))
@@ -1854,7 +1856,7 @@ async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?
     out.vault = (body.vault === "" || listVaults(userId).includes(body.vault)) ? body.vault : ""
   }
   if (body.card !== undefined) {
-    const c = (body.card && typeof body.card === "object") ? body.card : {}
+    const c = isPlainRecord(body.card) ? body.card : {}
     out.card = {
       name: typeof c.name === "string" ? c.name.slice(0, 200) : undefined,
       description: typeof c.description === "string" ? c.description.slice(0, 2000) : undefined,

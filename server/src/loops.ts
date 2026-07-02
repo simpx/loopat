@@ -2647,15 +2647,18 @@ export async function createLoop(opts: {
     await mkdir(loopDir(id), { recursive: true })
     await mkdir(loopClaudeDir(id), { recursive: true })
 
-    await composeLoopClaudeConfig(id, opts.createdBy, opts.profiles)
-    await writeLoopSettings(id)
-
     // Pull the per-user knowledge/notes FIRST: clones the user's knowledge repo
     // and reads its .loopat/config.json for the notes remote + repo roster.
+    // This must happen before composing loop/.claude: team/profile MCP config
+    // lives in the per-user knowledge worktree, and compose is a frozen
+    // snapshot for this loop.
     const ctxWarnings = await ensureUserContext(opts.createdBy, opts.vault ?? "default", refs).catch(
       (e: any) => { console.warn(`[loopat] ensureUserContext(${opts.createdBy}): ${e?.message ?? e}`); return [`context init failed: ${e?.message ?? e}`] },
     )
     if (ctxWarnings.length) meta.contextWarnings = ctxWarnings
+
+    await composeLoopClaudeConfig(id, opts.createdBy, opts.profiles)
+    await writeLoopSettings(id)
 
     const repoList = opts.repo
       ? opts.repo.split(",").map(s => s.trim()).filter(Boolean)

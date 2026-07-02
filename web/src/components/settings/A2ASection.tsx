@@ -46,7 +46,7 @@ export function A2ASection() {
   const [keyBusy, setKeyBusy] = useState(false)
 
   function clampPercent(value: number) {
-    return Math.max(0, Math.min(100, Number.isFinite(value) ? Math.round(value) : 0))
+    return Math.max(0, Math.min(100, Number.isFinite(value) ? Math.floor(value) : 0))
   }
 
   const load = async () => {

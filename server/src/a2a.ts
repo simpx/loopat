@@ -16,7 +16,7 @@ import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
 import { randomBytes } from "node:crypto"
 import { resolveApiToken, resolveApiTokenFull, getTokenCardById } from "./api-tokens"
-import { loadA2AConfig, type A2AUserConfig } from "./config"
+import { clampA2ARouterRolloutPercent, loadA2AConfig, type A2AUserConfig } from "./config"
 import { getLoop } from "./loops"
 import {
   createImport as importsCreate,
@@ -49,19 +49,16 @@ const TASK_TTL_MS = 30 * 60 * 1000
 // under typical 60s client/proxy read timeouts.
 const SEND_SYNC_BUDGET_MS = Number(process.env.LOOPAT_A2A_SEND_SYNC_MS) || 45000
 
-function clampRolloutPercent(value: unknown, fallback: number): number {
-  const n = Number(value)
-  if (!Number.isFinite(n)) return fallback
-  return Math.max(0, Math.min(100, Math.floor(n)))
-}
-
 function routerRolloutPercent(cfg: A2AUserConfig): number {
-  const configured = clampRolloutPercent(cfg.a2aRouterRolloutPercent, 100)
+  const configured = clampA2ARouterRolloutPercent(cfg.a2aRouterRolloutPercent, 100)
   const env = process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT
-  return env !== undefined && env.trim() !== "" ? clampRolloutPercent(env, configured) : configured
+  return env !== undefined && env.trim() !== "" ? clampA2ARouterRolloutPercent(env, configured) : configured
 }
 
 export function a2aRouterRolloutBucket(key: string): number {
+  // prepareA2ATurn supplies text as the final fallback. Keep direct calls
+  // deterministic instead of relying on the FNV offset bucket for empty keys.
+  if (!key) return 0
   let hash = 0x811c9dc5
   for (let i = 0; i < key.length; i++) {
     hash ^= key.charCodeAt(i)
@@ -76,6 +73,10 @@ function rolloutKey(parsed: ParsedMsg): string {
     ?? [parsed.contextId, parsed.sessionId, parsed.text].filter(Boolean).join(":")
 }
 
+function debugA2ARouter(message: string): void {
+  if (process.env.LOOPAT_A2A_ROUTER_DEBUG === "1") console.info(message)
+}
+
 export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): { text: string; route?: A2AExecutionRoute } {
   const configured = cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled
   const enabled = configured === true
@@ -86,8 +87,12 @@ export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): { text: s
   const key = rolloutKey(parsed)
   const bucket = a2aRouterRolloutBucket(key || parsed.text)
   if (percent <= 0 || bucket >= percent) return { text: parsed.text }
-  const route = routeA2ATurn(parsed.text)
-  console.info(`[a2a:router] profile=${route.profile} intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} rollout=${percent}% bucket=${bucket} missing=${route.missingParams.join(",") || "none"}`)
+  const route = routeA2ATurn(parsed.text, {
+    skillId: parsed.skillId,
+    cardName: parsed.cardName ?? cfg.card?.name,
+    profiles: cfg.profiles,
+  })
+  debugA2ARouter(`[a2a:router] profile=${route.profile} intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} rollout=${percent}% bucket=${bucket} missing=${route.missingParams.join(",") || "none"}`)
   return { text: route.prompt, route }
 }
 
@@ -179,6 +184,8 @@ type ParsedMsg = {
   sessionId?: string
   taskId?: string
   source?: string
+  skillId?: string
+  cardName?: string
   loopTitle?: string
   /** Per-message override for the loop's repo (name from caller's repo roster).
    *  Falls through to A2AUserConfig.repo when absent. Only consulted when
@@ -191,12 +198,16 @@ export function parseMessage(params: any): ParsedMsg {
   const message = params?.message ?? {}
   const meta = (message.metadata && typeof message.metadata === "object") ? message.metadata : {}
   let text = ""
+  let skillId = stringValue(meta.skillId) ?? stringValue(meta.skill_id) ?? stringValue(meta.skill)
+  let cardName = stringValue(meta.cardName) ?? stringValue(meta.card_name) ?? stringValue(meta.agentCardName) ?? stringValue(meta.agent_card_name)
   const importParts: ImportPart[] = []
   const parts = Array.isArray(message.parts) ? message.parts : []
   for (const p of parts) {
     if (p?.kind === "text" && typeof p.text === "string") { text += p.text }
     else if (p?.kind === "data" && p.data) {
       const d = p.data
+      skillId = skillId ?? stringValue(d.skillId) ?? stringValue(d.skill_id) ?? stringValue(d.skill)
+      cardName = cardName ?? stringValue(d.cardName) ?? stringValue(d.card_name) ?? stringValue(d.agentCardName) ?? stringValue(d.agent_card_name)
       // loopat extension: import data part
       if (d.type === "import" && typeof d.content === "string") {
         importParts.push({
@@ -215,7 +226,7 @@ export function parseMessage(params: any): ParsedMsg {
         // receives the full structured input.
         text += d.userInput
         const extras = Object.entries(d)
-          .filter(([k, v]) => k !== "userInput" && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))
+          .filter(([k, v]) => !["userInput", "skillId", "skill_id", "skill", "cardName", "card_name", "agentCardName", "agent_card_name"].includes(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))
           .map(([k, v]) => `- ${k}: ${v}`)
         if (extras.length) text += `\n\n[structured input]\n${extras.join("\n")}`
       } else {
@@ -237,10 +248,21 @@ export function parseMessage(params: any): ParsedMsg {
     taskId: (typeof meta.taskId === "string" && meta.taskId) ? meta.taskId
       : (typeof message.taskId === "string" && message.taskId ? message.taskId : undefined),
     source: typeof meta.source === "string" ? meta.source : undefined,
+    skillId,
+    cardName,
     loopTitle: typeof meta.loopTitle === "string" && meta.loopTitle ? meta.loopTitle : undefined,
     repo: typeof meta.repo === "string" && meta.repo ? meta.repo : undefined,
     importParts,
   }
+}
+
+function stringValue(value: unknown): string | undefined {
+  if (typeof value === "string" && value.trim()) return value.trim()
+  if (value && typeof value === "object") {
+    const id = (value as any).id
+    if (typeof id === "string" && id.trim()) return id.trim()
+  }
+  return undefined
 }
 
 // ── Import handling (runs before dev_turn) ────────────────────────────
@@ -855,6 +877,7 @@ export function buildA2A() {
     // them (ParsedMsg has no profile field), so a caller can't escalate.
     const cfg = {
       ...userCfg,
+      card: tok.card ?? userCfg.card,
       profiles: tok.profiles && tok.profiles.length ? tok.profiles : userCfg.profiles,
       vault: tok.vault || userCfg.vault,
     }
