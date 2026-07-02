@@ -25,6 +25,7 @@ export type A2AExecutionRoute = {
   missingParams: string[]
   executionPolicy?: {
     allowedSkills: string[]
+    allowedTools: string[]
     deniedTools: string[]
     allowedMcpPrefixes: string[]
     maxToolCalls: number
@@ -39,6 +40,22 @@ export type A2ARoutingContext = {
   profiles?: string[]
 }
 
+const SRE_DIAGNOSTICS_PROFILE: A2AExecutionProfile = "sre-diagnostics"
+const CUSTOMER_DIAGNOSTICS_PROFILE: A2AExecutionProfile = "customer-support-diagnostics"
+const GENERAL_PROFILE: A2AExecutionProfile = "general"
+const FAST_PATH_CONFIDENCE = 0.9
+const CUSTOMER_MAX_TOOL_CALLS = 8
+const INTERNAL_MAX_TOOL_CALLS = 12
+const A2A_DIAGNOSTIC_TIME_ZONE = "Asia/Shanghai"
+const DEFAULT_SLS_PROJECT = "dashscope-all-region-prod"
+const DEFAULT_SLS_REGION = "cn-beijing"
+const API_REQUEST_LOGSTORE = "ds-api-req"
+const MODEL_SERVICE_ERROR_LOGSTORE = "ds-ms-error"
+const MODEL_SERVICE_INFO_LOGSTORE = "ds-ms-info"
+const GENERIC_REQUEST_ID_MIN_LENGTH = 24
+
+// Supported request identifiers currently seen from DashScope API and model
+// service logs. Keep these regexes narrow; broad labels are handled separately.
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
 const CHATCMPL_RE = /\bchatcmpl-[a-z0-9-]+\b/gi
 const LABELED_REQUEST_ID_RE = /(?:request[_\s-]?id|requestid|x-request-id|请求\s*id|请求ID|请求号|请求)\s*(?:的[\u4e00-\u9fa5a-z0-9_\s-]*)?[:：]?\s*(chatcmpl-[a-z0-9-]+|[a-z0-9][a-z0-9_-]{7,}(?:-[a-z0-9_-]{2,})*)/gi
@@ -82,11 +99,6 @@ const MAX_LABELED_MATCHES = 50
 const MAX_RELATIVE_MINUTES = 60 * 24 * 365
 const MAX_RELATIVE_HOURS = 24 * 365
 const MAX_RELATIVE_DAYS = 365
-const SPECTRUM_DEFAULT_PROJECT = "dashscope-all-region-prod"
-const SPECTRUM_DEFAULT_REGION = "cn-beijing"
-const SPECTRUM_API_LOGSTORE = "ds-api-req"
-const SPECTRUM_ERROR_LOGSTORE = "ds-ms-error"
-const SPECTRUM_INFO_LOGSTORE = "ds-ms-info"
 
 const CUSTOMER_SUPPORT_SKILLS = new Set([
   "request_error_triage",
@@ -171,7 +183,7 @@ function extractRequestIds(text: string): string[] {
     if (!/^[a-z0-9_-]+$/i.test(trimmed)) return false
     if (/^chatcmpl-[a-z0-9-]{16,}$/i.test(trimmed)) return true
     if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(trimmed)) return true
-    return trimmed.length >= 24 && trimmed.includes("-")
+    return trimmed.length >= GENERIC_REQUEST_ID_MIN_LENGTH && trimmed.includes("-") && /[a-z]/i.test(trimmed) && /\d/.test(trimmed)
   }
   const chatCompletions = text.match(CHATCMPL_RE) ?? []
   const uuids = (text.match(UUID_RE) ?? []).filter((uuid) => !chatCompletions.some((id) => id.includes(uuid)))
@@ -208,7 +220,7 @@ function extractTimeRange(text: string): string | undefined {
 
 function formatCst(date: Date): string {
   return new Intl.DateTimeFormat("sv-SE", {
-    timeZone: "Asia/Shanghai",
+    timeZone: A2A_DIAGNOSTIC_TIME_ZONE,
     year: "numeric",
     month: "2-digit",
     day: "2-digit",
@@ -230,7 +242,7 @@ function resolveRelativeRange(timeRange: string | undefined, now: Date): string 
   }
   const unitMs = match[2] === "分钟" ? 60_000 : match[2] === "小时" ? 3_600_000 : 86_400_000
   const start = new Date(now.getTime() - amount * unitMs)
-  return `Resolved time range: from_epoch=${Math.floor(start.getTime() / 1000)}, to_epoch=${Math.floor(now.getTime() / 1000)}; Asia/Shanghai=${formatCst(start)} ~ ${formatCst(now)}. Use exactly these epoch values for MCP calls and exactly this clock label in the answer.`
+  return `Resolved time range: from_epoch=${Math.floor(start.getTime() / 1000)}, to_epoch=${Math.floor(now.getTime() / 1000)}; ${A2A_DIAGNOSTIC_TIME_ZONE}=${formatCst(start)} ~ ${formatCst(now)}. Use exactly these epoch values for MCP calls and exactly this clock label in the answer.`
 }
 
 function normalizeSkillId(skillId: string | undefined): string | undefined {
@@ -301,14 +313,32 @@ function missingFor(intent: A2AExecutionIntent, models: string[], requestIds: st
   }
 }
 
+function diagnosticProfileFor(audience: A2AExecutionAudience): A2AExecutionProfile {
+  return audience === "customer" ? CUSTOMER_DIAGNOSTICS_PROFILE : SRE_DIAGNOSTICS_PROFILE
+}
+
+function profileFor(intent: A2AExecutionIntent, audience: A2AExecutionAudience): A2AExecutionProfile {
+  return intent === "general" ? GENERAL_PROFILE : diagnosticProfileFor(audience)
+}
+
+function audienceBoundary(audience: A2AExecutionAudience): string {
+  if (audience === "customer") {
+    return "Audience boundary: customer-support answer. Use diagnostic evidence internally and translate it into customer-facing conclusions, impact, platform-side vs caller-side responsibility, and next actions. Follow the active answer data-boundary policy from the A2A configuration or knowledge profile."
+  }
+  if (audience === "internal") {
+    return "Audience boundary: internal SRE answer. You may cite internal diagnostic evidence needed for研发/值班排障, but still redact credentials, tokens and customer secrets."
+  }
+  return "Audience boundary: default A2A answer. Keep internal evidence minimal and redact secrets."
+}
+
 // These defaults are part of the A2A diagnostic profile contract: the router
 // should give repeatable guidance for the same support case across dev/pre/prod.
 const TEMPLATE_BY_INTENT: Record<Exclude<A2AExecutionIntent, "general">, string> = {
   model_availability: `
 Execution template: model availability
-1. Call spectrum-mcp sls_query with project=${SPECTRUM_DEFAULT_PROJECT}, region=${SPECTRUM_DEFAULT_REGION} and logstore=${SPECTRUM_API_LOGSTORE} unless the user explicitly selects another source.
+1. Call spectrum-mcp sls_query with project=${DEFAULT_SLS_PROJECT}, region=${DEFAULT_SLS_REGION} and logstore=${API_REQUEST_LOGSTORE} unless the user explicitly selects another source.
 2. Use the model name as a full-text search term unless an indexed field is already verified. Do not use model_id. Exclude replicated traffic with NOT replicated: "true" and NOT replicated_v2: "true".
-3. In ${SPECTRUM_API_LOGSTORE} SQL, status_code behaves as varchar. Use status_code LIKE '2%', LIKE '4%' and LIKE '5%' or cast explicitly; do not compare status_code with integers.
+3. In ${API_REQUEST_LOGSTORE} SQL, status_code behaves as varchar. Use status_code LIKE '2%', LIKE '4%' and LIKE '5%' or cast explicitly; do not compare status_code with integers.
 4. Query total requests, 2xx, 4xx and 5xx in one aggregation before any sample inspection.
    Example shape: "<model>" AND NOT replicated: "true" AND NOT replicated_v2: "true" | SELECT count(*) AS total, sum(CASE WHEN status_code LIKE '2%' THEN 1 ELSE 0 END) AS s2xx, sum(CASE WHEN status_code LIKE '4%' THEN 1 ELSE 0 END) AS s4xx, sum(CASE WHEN status_code LIKE '5%' THEN 1 ELSE 0 END) AS s5xx
 5. Calculate strict success rate and server availability excluding 4xx.
@@ -318,10 +348,10 @@ Execution template: model availability
 `,
   request_diagnosis: `
 Execution template: request diagnosis
-0. No-row budget: when the only extracted entity is a request_id/x-request-id and exact request_id lookups keep returning zero rows, the no-row branch may use at most three successful SLS queries total: ${SPECTRUM_API_LOGSTORE}, ${SPECTRUM_ERROR_LOGSTORE} and ${SPECTRUM_INFO_LOGSTORE}. A full-text search is forbidden in this no-row branch.
-1. Call spectrum-mcp sls_query with project=${SPECTRUM_DEFAULT_PROJECT}, region=${SPECTRUM_DEFAULT_REGION} and logstore=${SPECTRUM_API_LOGSTORE}. Query every request_id first by exact field match when possible and capture model, region, status_code, status_name, retry_count and fallback_retry_count.
-2. If ${SPECTRUM_API_LOGSTORE} has zero exact request_id rows, query ${SPECTRUM_ERROR_LOGSTORE} and ${SPECTRUM_INFO_LOGSTORE} with exact request_id field match before saying there is no platform trace. Do not rely only on full-text hits.
-3. Hard stop condition: if ${SPECTRUM_API_LOGSTORE}, ${SPECTRUM_ERROR_LOGSTORE} and ${SPECTRUM_INFO_LOGSTORE} all return zero exact request_id rows, stop immediately and answer that no platform trace was found for this request_id. This also applies when the user labels the id as x-request-id. Do not continue with full-text search, de-hyphenated variants, wider time ranges or other regions unless the current user explicitly supplied those alternatives before the search began.
+0. No-row budget: when the only extracted entity is a request_id/x-request-id and exact request_id lookups keep returning zero rows, the no-row branch may use at most three successful SLS queries total: ${API_REQUEST_LOGSTORE}, ${MODEL_SERVICE_ERROR_LOGSTORE} and ${MODEL_SERVICE_INFO_LOGSTORE}. A full-text search is forbidden in this no-row branch.
+1. Call spectrum-mcp sls_query with project=${DEFAULT_SLS_PROJECT}, region=${DEFAULT_SLS_REGION} and logstore=${API_REQUEST_LOGSTORE}. Query every request_id first by exact field match when possible and capture model, region, status_code, status_name, retry_count and fallback_retry_count.
+2. If ${API_REQUEST_LOGSTORE} has zero exact request_id rows, query ${MODEL_SERVICE_ERROR_LOGSTORE} and ${MODEL_SERVICE_INFO_LOGSTORE} with exact request_id field match before saying there is no platform trace. Do not rely only on full-text hits.
+3. Hard stop condition: if ${API_REQUEST_LOGSTORE}, ${MODEL_SERVICE_ERROR_LOGSTORE} and ${MODEL_SERVICE_INFO_LOGSTORE} all return zero exact request_id rows, stop immediately and answer that no platform trace was found for this request_id. This also applies when the user labels the id as x-request-id. Do not continue with full-text search, de-hyphenated variants, wider time ranges or other regions unless the current user explicitly supplied those alternatives before the search began.
 4. Treat full-text hits inside context/prompt fields as references to the id, not as the target request's trace, unless the row's request_id (or documented equivalent trace field) equals the target id.
 5. Only query Spectrum trace when an API or model-service row gives a trace_id/request_id that can anchor the trace.
 6. For retry questions, compare attempts and prompt/input evidence explicitly; do not infer retry content without logs. If no exact platform row exists, answer "cannot confirm" rather than describing generic retry behavior as fact.
@@ -329,14 +359,14 @@ Execution template: request diagnosis
 `,
   ttft_comparison: `
 Execution template: TTFT comparison
-1. Call spectrum-mcp sls_query against ${SPECTRUM_DEFAULT_PROJECT}/${SPECTRUM_DEFAULT_REGION}. Use the verified TTFT field for the selected log source; state the logstore, field and unit.
+1. Call spectrum-mcp sls_query against ${DEFAULT_SLS_PROJECT}/${DEFAULT_SLS_REGION}. Use the verified TTFT field for the selected log source; state the logstore, field and unit.
 2. Compare requested regions with input-token buckets <=8k, 8k-16k, 16k-32k and 32k-64k.
 3. Run region/bucket aggregations in one query when possible and return count, avg, p50, p95 and p99.
 4. Stop after the comparison table and material differences are available. Do not explore unrelated deployment data.
 `,
   throttling_analysis: `
 Execution template: throttling analysis
-1. Call spectrum-mcp sls_query with project=${SPECTRUM_DEFAULT_PROJECT}, region=${SPECTRUM_DEFAULT_REGION} and logstore=${SPECTRUM_API_LOGSTORE}. Never substitute dashscope-hz-test.
+1. Call spectrum-mcp sls_query with project=${DEFAULT_SLS_PROJECT}, region=${DEFAULT_SLS_REGION} and logstore=${API_REQUEST_LOGSTORE}. Never substitute dashscope-hz-test.
 2. Use indexed fields model and status_code (not http_status). Exclude replicated_v2=true and replicated=true. Query total model traffic and 429 responses; group 429 by status_name and region.
 3. Inspect incr_rate_limit only for representative 429 samples needed to report request_window, token_window, request_limit, token_limit and reject_reason.
 4. Distinguish BurstRate, RateQuota, AllocationQuota and concurrency; do not equate a short sliding window with RPM/TPM.
@@ -354,11 +384,7 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
   const nowCst = formatCst(now)
   const resolvedRelativeRange = resolveRelativeRange(route.params.timeRange, now)
   const execution = TEMPLATE_BY_INTENT[route.intent]
-  const audience = route.audience === "customer"
-    ? `Audience boundary: customer-support answer. Use SLS/Spectrum/MCP rows as internal evidence only. In the final answer, do not expose raw SLS SQL, internal project/logstore names, internal cluster/workspace/deployment names, machine IPs, AK/SK, stack traces or non-public topology unless the caller explicitly provided them. Translate evidence into customer-facing conclusions, impact, platform-side vs caller-side responsibility, and next actions.`
-    : route.audience === "internal"
-      ? `Audience boundary: internal SRE answer. You may cite internal diagnostic evidence needed for研发/值班排障, but still redact credentials, tokens and customer secrets.`
-      : `Audience boundary: default A2A answer. Keep internal evidence minimal and redact secrets.`
+  const audience = audienceBoundary(route.audience)
   const missing = route.missingParams.length
     ? `Missing parameters: ${route.missingParams.join(", ")}. Infer them only when the user supplied an unambiguous relative value; otherwise use the safest documented default and disclose it.`
     : "All required routing parameters were extracted. Do not re-discover them from prior turns."
@@ -367,7 +393,7 @@ This policy applies only to the current turn. Treat the current message as a new
 Profile: ${route.profile}; audience: ${route.audience}; route: ${route.intent}; mode: ${route.mode}; confidence: ${route.confidence.toFixed(2)}
 Extracted parameters: ${params}
 ${audience}
-Routing timestamp: epoch=${nowEpoch}; Asia/Shanghai=${nowCst}. For relative ranges, derive from_epoch/to_epoch from this timestamp exactly once. Do not apply an additional timezone offset to epoch values, and do not print a converted clock range unless it has been verified against these values.
+Routing timestamp: epoch=${nowEpoch}; ${A2A_DIAGNOSTIC_TIME_ZONE}=${nowCst}. For relative ranges, derive from_epoch/to_epoch from this timestamp exactly once. Do not apply an additional timezone offset to epoch values, and do not print a converted clock range unless it has been verified against these values.
 ${resolvedRelativeRange ?? ""}
 ${missing}
 Do not use AskUserQuestion: the A2A caller cannot answer interactively.
@@ -383,12 +409,17 @@ ${original}`
 
 function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAudience): A2AExecutionRoute["executionPolicy"] {
   if (intent === "general") return undefined
-  const profile = audience === "customer" ? "customer-support-diagnostics" : "sre-diagnostics"
+  const profile = diagnosticProfileFor(audience)
   return {
     allowedSkills: [],
+    allowedTools: [
+      "mcp__spectrum-mcp__sls_query",
+      "mcp__spectrum-mcp__trace_request",
+      "mcp__spectrum-mcp__trace_query",
+    ],
     deniedTools: ["AskUserQuestion", "Agent", "Skill", "WebSearch", "WebFetch", "Glob", "Grep", "Read", "Write", "Edit", "NotebookEdit"],
     allowedMcpPrefixes: ["mcp__spectrum-mcp__"],
-    maxToolCalls: audience === "customer" ? 8 : 12,
+    maxToolCalls: audience === "customer" ? CUSTOMER_MAX_TOOL_CALLS : INTERNAL_MAX_TOOL_CALLS,
     label: `a2a-route:${profile}:${intent}`,
   }
 }
@@ -402,8 +433,8 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
   const audience = inferAudience(context)
   const { intent, confidence } = classify(text, requestIds, skillId)
   const missingParams = missingFor(intent, models, requestIds, timeRange)
-  const profile: A2AExecutionProfile = intent === "general" ? "general" : audience === "customer" ? "customer-support-diagnostics" : "sre-diagnostics"
-  const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= 0.9 && missingParams.length === 0
+  const profile = profileFor(intent, audience)
+  const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
     ? "fast_path"
     : "slow_path"
   const base = {

@@ -59,6 +59,7 @@ import {
   loopsDir,
 } from "./paths"
 import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, clampA2ARouterRolloutPercent, type ProviderConfig, type ModelEntry, type A2ASkill } from "./config"
+import type { ResponseRedactionPolicy } from "./a2a-redaction"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
 import { createApiToken, listApiTokens, revokeApiToken, updateApiToken } from "./api-tokens"
 import { listSchedules, createSchedule, updateSchedule, deleteSchedule, runScheduleNow, startScheduler, type Schedule } from "./scheduler"
@@ -1750,9 +1751,10 @@ app.get("/api/a2a", requireAuth, async (c) => {
     profiles: cfg.profiles ?? [],
     vault: cfg.vault ?? "",
     repo: cfg.repo ?? "",
+    answerDataBoundary: cfg.answerDataBoundary ?? "",
+    answerRedactionPolicy: cfg.answerRedactionPolicy,
     a2aRouterEnabled,
     a2aRouterRolloutPercent,
-    // Keep older settings clients functional during a rolling deployment.
     sreRouterEnabled: a2aRouterEnabled,
     cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
     endpoint: `${base}/a2a/${encodeURIComponent(userId)}`,
@@ -1766,7 +1768,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
 app.put("/api/a2a", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
-  const patch: { card?: { name?: string; description?: string; skills?: A2ASkill[] }; profiles?: string[]; vault?: string; repo?: string; a2aRouterEnabled?: boolean; a2aRouterRolloutPercent?: number; sreRouterEnabled?: boolean } = {}
+  const patch: { card?: { name?: string; description?: string; skills?: A2ASkill[] }; profiles?: string[]; vault?: string; repo?: string; answerDataBoundary?: string; answerRedactionPolicy?: ResponseRedactionPolicy; a2aRouterEnabled?: boolean; a2aRouterRolloutPercent?: number; sreRouterEnabled?: boolean } = {}
   if (body.card && typeof body.card === "object") {
     patch.card = {
       name: typeof body.card.name === "string" ? body.card.name.slice(0, 200) : undefined,
@@ -1779,9 +1781,13 @@ app.put("/api/a2a", requireAuth, async (c) => {
   if (Array.isArray(body.profiles)) patch.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string")
   if (typeof body.vault === "string") patch.vault = body.vault
   if (typeof body.repo === "string") patch.repo = body.repo
+  if (typeof body.answerDataBoundary === "string") patch.answerDataBoundary = body.answerDataBoundary.slice(0, 12000)
+  if (body.answerRedactionPolicy && typeof body.answerRedactionPolicy === "object") patch.answerRedactionPolicy = body.answerRedactionPolicy as ResponseRedactionPolicy
   if (typeof body.a2aRouterEnabled === "boolean") patch.a2aRouterEnabled = body.a2aRouterEnabled
-  else if (typeof body.sreRouterEnabled === "boolean") patch.sreRouterEnabled = body.sreRouterEnabled
-  if (typeof body.a2aRouterRolloutPercent === "number") patch.a2aRouterRolloutPercent = body.a2aRouterRolloutPercent
+  if (typeof body.sreRouterEnabled === "boolean") patch.sreRouterEnabled = body.sreRouterEnabled
+  if (typeof body.a2aRouterRolloutPercent === "number") {
+    patch.a2aRouterRolloutPercent = clampA2ARouterRolloutPercent(body.a2aRouterRolloutPercent, 100)
+  }
   await saveA2AConfig(userId, patch)
   return c.json({ ok: true })
 })
@@ -1822,13 +1828,19 @@ function sanitizeInputJsonSchema(raw: unknown): Record<string, unknown> | undefi
     return JSON.parse(json) as Record<string, unknown>
   } catch { return undefined }
 }
+type RawA2ASkill = Record<string, unknown> & { id: string; name: string }
+function isRawA2ASkill(raw: unknown): raw is RawA2ASkill {
+  return isPlainRecord(raw)
+    && typeof raw.id === "string"
+    && Boolean(raw.id.trim())
+    && typeof raw.name === "string"
+}
 function sanitizeCardSkills(raw: unknown): A2ASkill[] {
   if (!Array.isArray(raw)) return []
   return raw
-    .filter((sk: unknown): sk is Record<string, unknown> & { id: string; name: string } =>
-      isPlainRecord(sk) && typeof sk.id === "string" && sk.id.trim() !== "" && typeof sk.name === "string")
+    .filter(isRawA2ASkill)
     .slice(0, 20)
-    .map((sk) => {
+    .map((sk): A2ASkill => {
       const out: A2ASkill = {
         id: sk.id.trim().slice(0, 64),
         name: String(sk.name).slice(0, 120),
@@ -1883,7 +1895,7 @@ app.put("/api/a2a/tokens/:tokenId", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const tokenId = c.req.param("tokenId") ?? ""
   const body = await c.req.json().catch(() => ({}))
-  const patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } } = await validA2AOverrides(userId, body)
+  const patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } } = await validA2AOverrides(userId, body)
   if (typeof body.label === "string" && body.label.trim()) patch.label = body.label.trim().slice(0, 64)
   const ok = await updateApiToken(userId, tokenId, patch)
   if (!ok) return c.json({ error: "token not found" }, 404)

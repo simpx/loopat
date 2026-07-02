@@ -17,6 +17,7 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("Execution template: model availability")
     expect(route.prompt).toContain("spectrum-mcp tools directly")
     expect(route.executionPolicy?.deniedTools).toContain("Skill")
+    expect(route.executionPolicy?.allowedTools).toContain("mcp__spectrum-mcp__sls_query")
     expect(route.executionPolicy?.allowedMcpPrefixes).toEqual(["mcp__spectrum-mcp__"])
   })
 
@@ -75,6 +76,19 @@ describe("routeA2ATurn", () => {
 
   test("does not accept truncated request id fragments from loop titles", () => {
     const route = routeA2ATurn("帮我排查这个 request_id 的报错原因\n\n[structured input]\n- request_id: 82", {
+      skillId: "request_error_triage",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.mode).toBe("slow_path")
+    expect(route.missingParams).toEqual(["request_id"])
+    expect(route.params.requestIds).toEqual([])
+  })
+
+  test("does not accept plain hyphenated phrases as request ids", () => {
+    const route = routeA2ATurn("帮我排查这个 request_id 的报错原因\n\n[structured input]\n- request_id: this-is-a-plain-hyphenated-phrase", {
       skillId: "request_error_triage",
       cardName: "Bailian SRE Customer Support",
       profiles: ["sre"],
@@ -159,7 +173,7 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy?.label).toBe("a2a-route:customer-support-diagnostics:model_availability")
     expect(route.executionPolicy?.maxToolCalls).toBe(8)
     expect(route.prompt).toContain("customer-support answer")
-    expect(route.prompt).toContain("do not expose raw SLS SQL")
+    expect(route.prompt).toContain("active answer data-boundary policy")
   })
 
   test("keeps the internal Bailian-SRE card on the internal diagnostic profile", () => {

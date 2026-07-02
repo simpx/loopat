@@ -42,6 +42,12 @@ export type LoopMeta = {
     vault?: string
     [k: string]: unknown
   }
+  /** Free-form loop metadata. For A2A-originated loops this carries
+   *  a2a_context_id and, when the upstream caller forwards it, the originating
+   *  human caller (a2a_caller_id / a2a_caller_name) plus a2a_source. Used by the
+   *  loop list to attribute the loop to the real caller rather than the shared
+   *  API-token owner shown in createdBy. */
+  metadata?: Record<string, unknown>
 }
 
 export type UserRole = "admin" | "member"
@@ -1893,14 +1899,35 @@ export type A2ASkill = {
   tags?: string[]
   examples?: string[]
   streaming?: boolean
+  inputModes?: string[]
+  outputModes?: string[]
+  inputJsonSchema?: Record<string, unknown>
+}
+export type ResponseRedactionRule = {
+  pattern: string
+  flags?: string
+  replacement?: string
+  maskGroup?: number
+  mask?: "keep4Last4" | "redact"
+}
+export type ResponseLineRedactionRule = {
+  pattern: string
+  flags?: string
+  replacement?: string
+}
+export type ResponseRedactionPolicy = {
+  replacements?: ResponseRedactionRule[]
+  lineReplacements?: ResponseLineRedactionRule[]
 }
 export type A2ASettings = {
   card: { name: string; description: string; skills?: A2ASkill[] }
   profiles: string[]
   vault: string
   repo: string
-  a2aRouterEnabled: boolean
-  a2aRouterRolloutPercent: number
+  answerDataBoundary?: string
+  answerRedactionPolicy?: ResponseRedactionPolicy
+  a2aRouterEnabled?: boolean
+  a2aRouterRolloutPercent?: number
   cardUrl: string
   endpoint: string
   hasKey: boolean
@@ -1928,6 +1955,8 @@ export async function saveA2A(patch: {
   profiles?: string[]
   vault?: string
   repo?: string
+  answerDataBoundary?: string
+  answerRedactionPolicy?: ResponseRedactionPolicy
   a2aRouterEnabled?: boolean
   a2aRouterRolloutPercent?: number
 }): Promise<boolean> {

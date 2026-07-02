@@ -29,7 +29,18 @@ describe("executionPolicyDenial", () => {
     expect(executionPolicyDenial(policy, "mcp__aone__search", {}, 1)).toContain("outside the MCP scope")
   })
 
+  test("exact tool allowlist narrows MCP prefix scope", () => {
+    const exact: TurnExecutionPolicy = {
+      allowedTools: ["mcp__spectrum__sls_query"],
+      allowedMcpPrefixes: ["mcp__spectrum__"],
+    }
+    expect(executionPolicyDenial(exact, "mcp__spectrum__sls_query", {}, 1)).toBeNull()
+    expect(executionPolicyDenial(exact, "mcp__spectrum__raw_log_dump", {}, 1)).toContain("exact tool allowlist")
+    expect(executionPolicyDenial(exact, "Bash", {}, 1)).toContain("exact tool allowlist")
+  })
+
   test("enforces the per-turn tool budget", () => {
+    expect(executionPolicyDenial(policy, "mcp__spectrum__sls_query", {}, 3)).toBeNull()
     expect(executionPolicyDenial(policy, "Bash", {}, 4)).toContain("budget exceeded")
   })
 

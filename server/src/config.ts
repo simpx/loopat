@@ -15,6 +15,7 @@ import {
   personalSettingsPath,
 } from "./paths"
 import { DEFAULT_VAULT, loadVaultEnvs } from "./vaults"
+import type { ResponseRedactionPolicy } from "./a2a-redaction"
 
 /**
  * MCP server config — shape matches Claude Agent SDK `McpServerConfig`.
@@ -626,19 +627,26 @@ export type A2AUserConfig = {
   card?: { name?: string; description?: string; skills?: A2ASkill[] }
   profiles?: string[]
   vault?: string
+  /** Optional scene policy prepended only to customer-support A2A answer turns. */
+  answerDataBoundary?: string
+  /** Optional scene-specific output sanitizer. Generic A2A does not infer fields. */
+  answerRedactionPolicy?: ResponseRedactionPolicy
+  /** Enable per-turn execution routing for supported A2A callers. Disabled by
+   * default and never affects ordinary Loop turns. */
+  a2aRouterEnabled?: boolean
+  /** Percentage of eligible A2A turns routed through the execution router.
+   * Defaults to 100 when the router is enabled. */
+  a2aRouterRolloutPercent?: number
+  /** @deprecated Compatibility with the first SRE-specific router setting. */
+  sreRouterEnabled?: boolean
+  security?: {
+    restrictSlsTools?: boolean
+    redactSensitiveOutput?: boolean
+    injectDataBoundary?: boolean
+  }
   /** Default repo (name from PersonalConfig.repos) for loops created via A2A.
    *  Per-message metadata.repo overrides this. */
   repo?: string
-  /** Enable per-turn execution routing for supported A2A callers.
-   *  The first route profile is SRE diagnostics. Disabled by default and never
-   *  affects normal loop turns. */
-  a2aRouterEnabled?: boolean
-  /** Percentage of eligible A2A turns routed through the execution router.
-   *  Defaults to 100 when the router is enabled. */
-  a2aRouterRolloutPercent?: number
-  /** @deprecated Read-only compatibility for configs written before the
-   *  A2A execution router was generalized. */
-  sreRouterEnabled?: boolean
 }
 function a2aConfigPath(user: string): string {
   return join(personalLoopatDir(user), "a2a.json")
@@ -672,9 +680,12 @@ export async function saveA2AConfig(user: string, patch: A2AUserConfig): Promise
     card: patch.card !== undefined ? patch.card : cur.card,
     profiles: patch.profiles !== undefined ? patch.profiles : cur.profiles,
     vault: patch.vault !== undefined ? patch.vault : cur.vault,
-    repo: patch.repo !== undefined ? patch.repo : cur.repo,
+    answerDataBoundary: patch.answerDataBoundary !== undefined ? patch.answerDataBoundary : cur.answerDataBoundary,
+    answerRedactionPolicy: patch.answerRedactionPolicy !== undefined ? patch.answerRedactionPolicy : cur.answerRedactionPolicy,
     a2aRouterEnabled,
     a2aRouterRolloutPercent,
+    security: patch.security !== undefined ? patch.security : cur.security,
+    repo: patch.repo !== undefined ? patch.repo : cur.repo,
     // Do not write deprecated sreRouterEnabled back; saving migrates old files
     // to the generalized a2aRouterEnabled field.
   }

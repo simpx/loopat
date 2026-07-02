@@ -179,6 +179,11 @@ const SAFE_TOOLS = new Set([
 /** Tools that edit files — auto-allowed in acceptEdits mode. */
 const EDIT_TOOLS = new Set(["Write", "Edit", "NotebookEdit"])
 
+export function isA2ARestrictedSlsTool(toolName: string): boolean {
+  const t = toolName.toLowerCase()
+  return t.startsWith("mcp__spectrum-mcp__") && t.includes("sls")
+}
+
 const IDLE_TIMEOUT_MS = Number(process.env.LOOPAT_SESSION_IDLE_MS) || 5 * 60 * 1000
 
 /** Image attached to a queued/incoming user message. Mirrors Anthropic's
@@ -279,6 +284,8 @@ class LoopSession {
   private messageListeners = new Set<LoopSessionMessageListener>()
   private providerOverride: string | null = null
   private currentPermissionMode: SdkPermissionMode = "bypassPermissions"
+  private currentExecutionPolicy: TurnExecutionPolicy | undefined
+  private currentToolCalls = 0
   private currentGoal: string | null = null
   private goalSetAt: string | null = null
   private goalStatus: "active" | "completed" | null = null
@@ -296,16 +303,9 @@ class LoopSession {
   private traceSeq = 0
   private traceUser = ""
   private traceProfiles: string[] = []
-  private currentExecutionPolicy: TurnExecutionPolicy | undefined
-  private currentToolCalls = 0
   private usageSession = 0
   private currentDriver: string | null = null
   private gateway: LoopGateway | null = null
-
-  private clearExecutionPolicy() {
-    this.currentExecutionPolicy = undefined
-    this.currentToolCalls = 0
-  }
   private gatewayUpstream: string | null = null
   private childPid: number | null = null
   /** Configured context window from provider/model maxContextTokens (set during ensureStarted). */
@@ -478,6 +478,7 @@ class LoopSession {
 
     const loopatAppend = await buildLoopatAppend(meta)
     const loopId = this.id
+    const a2aRestricted = meta.metadata?.a2a_restricted === true
 
     // Compose runs ONCE at loop creation (loops.ts:createLoop). At spawn we
     // only re-compose if the snapshot is missing — this happens for loops
@@ -778,24 +779,31 @@ class LoopSession {
         // behavior — the hook fires on session-end and blocks the stop while
         // goal-related tasks are still running.
         hooks: {
-          // Permission callbacks are skipped by the SDK in bypassPermissions
-          // mode. PreToolUse still runs, so enforce routed A2A turn policy here.
-          // Ordinary loop turns have no policy and pass through unchanged.
           PreToolUse: [{
             hooks: [async (input) => {
               const pi = input as PreToolUseHookInput
               const policy = this.currentExecutionPolicy
-              if (!policy) return { continue: true }
               this.currentToolCalls += 1
               const denial = executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls)
-              if (!denial) return { continue: true }
-              return {
-                hookSpecificOutput: {
-                  hookEventName: "PreToolUse" as const,
-                  permissionDecision: "deny" as const,
-                  permissionDecisionReason: denial,
-                },
+              if (denial) {
+                return {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse" as const,
+                    permissionDecision: "deny" as const,
+                    permissionDecisionReason: denial,
+                  },
+                }
               }
+              if (!policy && a2aRestricted && isA2ARestrictedSlsTool(pi.tool_name)) {
+                return {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse" as const,
+                    permissionDecision: "deny" as const,
+                    permissionDecisionReason: "Raw SLS query tools are disabled for customer-facing A2A sessions. Use customer-safe inputs and return only sanitized diagnosis.",
+                  },
+                }
+              }
+              return { continue: true }
             }],
           }],
           Stop: [{
@@ -959,7 +967,6 @@ class LoopSession {
           this.generating = false
           this.queueProcessing = false
           this.q = null
-          this.clearExecutionPolicy()
           this.processNextInQueue()
           resultReceived = true
           this.turnSpan?.end()
@@ -1037,7 +1044,6 @@ class LoopSession {
       this.generating = false
       this.queueProcessing = false
       this.q = null
-      this.clearExecutionPolicy()
       this.input = pushIterable<SDKUserMessage>()
       // Emit a result marker so the frontend knows the run is done,
       // even if the generator ended without one (e.g. after interrupt).
@@ -1430,7 +1436,6 @@ class LoopSession {
       await this._pushUserMessage(text, permissionMode, images, executionPolicy)
     } catch (e: any) {
       this.generating = false
-      this.clearExecutionPolicy()
       const message = e?.message ?? String(e)
       console.error(`[loopat] sendUserText failed for ${this.id}: ${message}`)
       this.broadcast({ type: "error", message })
@@ -1559,7 +1564,6 @@ class LoopSession {
     this._pushUserMessage(next.text, next.permissionMode, next.images, next.executionPolicy).catch((e) => {
       console.error("[loopat] queued message failed:", e)
       this.queueProcessing = false
-      this.clearExecutionPolicy()
       // Try next message on failure
       if (this.messageQueue.length > 0) this.processNextInQueue()
       else this.broadcast({ type: "queue_update", queue: [] })
@@ -1657,7 +1661,6 @@ class LoopSession {
     this.generating = false
     this.queueProcessing = false
     this.messageQueue = []
-    this.clearExecutionPolicy()
     sessions.delete(this.id)
     // Release the SDK side of the container activity registry; the container
     // will be `podman stop`'d after CONTAINER_IDLE_MS unless something else

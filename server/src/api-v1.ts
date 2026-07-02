@@ -64,12 +64,12 @@ const PERSONAL_CONTEXT_MAX_DEPTH = 8
 const PERSONAL_CONTEXT_MAX_ENTRIES = 1000
 const PERSONAL_CONTEXT_READ_MAX_BYTES = 256 * 1024
 const PERSONAL_CONTEXT_WRITE_MAX_BYTES = 10 * 1024 * 1024
-const EXECUTION_POLICY_ALLOWED_SKILLS_LIMIT = 20
-const EXECUTION_POLICY_DENIED_TOOLS_LIMIT = 50
-const EXECUTION_POLICY_MCP_PREFIXES_LIMIT = 20
-const EXECUTION_POLICY_MIN_TOOL_CALLS = 1
-const EXECUTION_POLICY_MAX_TOOL_CALLS = 100
-const EXECUTION_POLICY_LABEL_MAX_LENGTH = 100
+const EXECUTION_POLICY_SKILLS_MAX = 20
+const EXECUTION_POLICY_MCP_PREFIXES_MAX = 20
+const EXECUTION_POLICY_TOOLS_MAX = 50
+const EXECUTION_POLICY_TOOL_CALLS_MIN = 1
+const EXECUTION_POLICY_TOOL_CALLS_MAX = 100
+const EXECUTION_POLICY_LABEL_MAX_BYTES = 100
 
 // ── ID prefixing ─────────────────────────────────────────────────────────
 
@@ -89,6 +89,9 @@ function genTurnId(): string {
 function choiceIdToApi(toolUseId: string): string {
   return toolUseId.startsWith(CHOICE_PREFIX) ? toolUseId : `${CHOICE_PREFIX}${toolUseId}`
 }
+function choiceIdFromApi(apiId: string): string {
+  return apiId.startsWith(CHOICE_PREFIX) ? apiId.slice(CHOICE_PREFIX.length) : apiId
+}
 
 function boundedStringArray(value: unknown, limit: number): string[] | undefined {
   return Array.isArray(value)
@@ -100,17 +103,15 @@ function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
   return {
-    allowedSkills: boundedStringArray(raw.allowedSkills, EXECUTION_POLICY_ALLOWED_SKILLS_LIMIT),
-    deniedTools: boundedStringArray(raw.deniedTools, EXECUTION_POLICY_DENIED_TOOLS_LIMIT),
-    allowedMcpPrefixes: boundedStringArray(raw.allowedMcpPrefixes, EXECUTION_POLICY_MCP_PREFIXES_LIMIT),
+    allowedSkills: boundedStringArray(raw.allowedSkills, EXECUTION_POLICY_SKILLS_MAX),
+    allowedTools: boundedStringArray(raw.allowedTools, EXECUTION_POLICY_TOOLS_MAX),
+    deniedTools: boundedStringArray(raw.deniedTools, EXECUTION_POLICY_TOOLS_MAX),
+    allowedMcpPrefixes: boundedStringArray(raw.allowedMcpPrefixes, EXECUTION_POLICY_MCP_PREFIXES_MAX),
     maxToolCalls: Number.isInteger(raw.maxToolCalls)
-      ? Math.max(EXECUTION_POLICY_MIN_TOOL_CALLS, Math.min(EXECUTION_POLICY_MAX_TOOL_CALLS, raw.maxToolCalls as number))
+      ? Math.max(EXECUTION_POLICY_TOOL_CALLS_MIN, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, raw.maxToolCalls as number))
       : undefined,
-    label: typeof raw.label === "string" ? raw.label.slice(0, EXECUTION_POLICY_LABEL_MAX_LENGTH) : undefined,
+    label: typeof raw.label === "string" ? raw.label.slice(0, EXECUTION_POLICY_LABEL_MAX_BYTES) : undefined,
   }
-}
-function choiceIdFromApi(apiId: string): string {
-  return apiId.startsWith(CHOICE_PREFIX) ? apiId.slice(CHOICE_PREFIX.length) : apiId
 }
 
 // ── Auth: cookie OR Bearer ───────────────────────────────────────────────
