@@ -1046,6 +1046,15 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const permissionMode = typeof body.permission_mode === "string" && VALID_MODES.has(body.permission_mode)
       ? body.permission_mode as "default" | "acceptEdits" | "bypassPermissions" | "plan" | "dontAsk" | "auto"
       : undefined
+    const executionPolicy = body.execution_policy && typeof body.execution_policy === "object"
+      ? {
+          allowedSkills: Array.isArray(body.execution_policy.allowedSkills) ? body.execution_policy.allowedSkills.filter((v: unknown): v is string => typeof v === "string").slice(0, 20) : undefined,
+          deniedTools: Array.isArray(body.execution_policy.deniedTools) ? body.execution_policy.deniedTools.filter((v: unknown): v is string => typeof v === "string").slice(0, 50) : undefined,
+          allowedMcpPrefixes: Array.isArray(body.execution_policy.allowedMcpPrefixes) ? body.execution_policy.allowedMcpPrefixes.filter((v: unknown): v is string => typeof v === "string").slice(0, 20) : undefined,
+          maxToolCalls: Number.isInteger(body.execution_policy.maxToolCalls) ? Math.max(1, Math.min(100, body.execution_policy.maxToolCalls)) : undefined,
+          label: typeof body.execution_policy.label === "string" ? body.execution_policy.label.slice(0, 100) : undefined,
+        }
+      : undefined
 
     // Idempotency check.
     sweepIdempotency()
@@ -1136,7 +1145,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       }, 15_000)
 
       if (!isReplay) {
-        session.sendUserText(content, permissionMode, images).catch(async (e: any) => {
+        session.sendUserText(content, permissionMode, images, executionPolicy).catch(async (e: any) => {
           await emit({ event: "error", data: { code: "send_failed", message: e?.message ?? String(e) } })
           finishStream()
         })

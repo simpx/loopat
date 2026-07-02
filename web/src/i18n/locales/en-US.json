@@ -104,7 +104,9 @@
     "noCustomSkills": "no custom skills (using default dev skill)",
     "tokenProfilesHint": "— each token can use a different profile / vault; leave empty for defaults above",
     "useDefaultProfile": "use default profile",
-    "profileCount": "{{count}} profile"
+    "profileCount": "{{count}} profile",
+    "sreRouter": "SRE Router",
+    "sreRouterHint": "Optimize only SRE questions sent by Meow over A2A with per-turn diagnostic routing. Normal Loops and other A2A callers are unaffected."
   },
   "composer": {
     "sendNowBackground": "Send now (pause background agents)"

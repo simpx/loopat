@@ -629,6 +629,9 @@ export type A2AUserConfig = {
   /** Default repo (name from PersonalConfig.repos) for loops created via A2A.
    *  Per-message metadata.repo overrides this. */
   repo?: string
+  /** Enable deterministic SRE routing/templates for A2A calls from 研小喵.
+   *  Disabled by default and never affects normal loop turns. */
+  sreRouterEnabled?: boolean
 }
 function a2aConfigPath(user: string): string {
   return join(personalLoopatDir(user), "a2a.json")
@@ -648,6 +651,7 @@ export async function saveA2AConfig(user: string, patch: A2AUserConfig): Promise
     profiles: patch.profiles !== undefined ? patch.profiles : cur.profiles,
     vault: patch.vault !== undefined ? patch.vault : cur.vault,
     repo: patch.repo !== undefined ? patch.repo : cur.repo,
+    sreRouterEnabled: patch.sreRouterEnabled !== undefined ? patch.sreRouterEnabled : cur.sreRouterEnabled,
   }
   const p = a2aConfigPath(user)
   await mkdir(dirname(p), { recursive: true })

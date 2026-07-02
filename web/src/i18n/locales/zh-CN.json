@@ -104,7 +104,9 @@
     "noCustomSkills": "no custom skills（用默认开发技能）",
     "tokenProfilesHint": "— 每个 token 可走不同 profile / vault；留空则用上面的默认",
     "useDefaultProfile": "用默认 profile",
-    "profileCount": "{{count}} 个 profile"
+    "profileCount": "{{count}} 个 profile",
+    "sreRouter": "SRE Router",
+    "sreRouterHint": "仅优化研小喵 A2A 的 SRE 答疑：按每个问题路由到专用诊断模板。普通 Loop 和其他 A2A 调用不受影响。"
   },
   "composer": {
     "sendNowBackground": "立即发送（后台暂停 agents）"

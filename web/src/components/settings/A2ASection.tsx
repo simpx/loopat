@@ -5,6 +5,7 @@
  */
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { Switch } from "@/components/ui/switch"
 import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView, type A2ASkill, type ProfileEntry } from "../../api"
 
 function ProfileTierBadge({ tier }: { tier: "workspace" | "personal" }) {
@@ -36,6 +37,7 @@ export function A2ASection() {
   const [profiles, setProfiles] = useState<string[]>([])
   const [vault, setVault] = useState("")
   const [repo, setRepo] = useState("")
+  const [sreRouterEnabled, setSreRouterEnabled] = useState(false)
   const [skills, setSkills] = useState<A2ASkill[]>([])
   const [saving, setSaving] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
@@ -51,6 +53,7 @@ export function A2ASection() {
     setProfiles(r.profiles)
     setVault(r.vault)
     setRepo(r.repo ?? "")
+    setSreRouterEnabled(r.sreRouterEnabled === true)
     setSkills(r.card.skills ?? [])
   }
   useEffect(() => { load() }, [])
@@ -67,7 +70,7 @@ export function A2ASection() {
   const save = async () => {
     setSaving(true)
     try {
-      const ok = await saveA2A({ card: { name, description, skills }, profiles, vault, repo })
+      const ok = await saveA2A({ card: { name, description, skills }, profiles, vault, repo, sreRouterEnabled })
       if (ok) {
         setSavedFlash(true)
         setTimeout(() => setSavedFlash(false), 1500)
@@ -210,6 +213,16 @@ export function A2ASection() {
               <option key={r} value={r}>{r}</option>
             ))}
           </select>
+        </div>
+      </div>
+
+      <div className="border-t border-gray-100 pt-3">
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-[11px] font-medium text-gray-600">{i18nT("a2a.sreRouter")}</div>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-gray-400">{i18nT("a2a.sreRouterHint")}</p>
+          </div>
+          <Switch checked={sreRouterEnabled} onCheckedChange={setSreRouterEnabled} size="sm" />
         </div>
       </div>
 

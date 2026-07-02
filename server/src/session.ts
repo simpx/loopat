@@ -1,4 +1,4 @@
-import { query, type Query, type SDKMessage, type SDKUserMessage, type PermissionMode as SdkPermissionMode, type StopHookInput } from "@anthropic-ai/claude-agent-sdk"
+import { query, type Query, type SDKMessage, type SDKUserMessage, type PermissionMode as SdkPermissionMode, type PreToolUseHookInput, type StopHookInput } from "@anthropic-ai/claude-agent-sdk"
 import type { WSContext } from "hono/ws"
 import { appendFile, readFile, readdir, rm, writeFile, mkdir } from "node:fs/promises"
 import { createWriteStream, mkdirSync, existsSync } from "node:fs"
@@ -20,6 +20,7 @@ import { tracer, withSpan } from "./tracer"
 import { recordEvent, classifyToolUse } from "./tool-events"
 import { SpanStatusCode, type Span } from "@opentelemetry/api"
 import { maybeAutoName } from "./auto-name"
+import { executionPolicyDenial, type TurnExecutionPolicy } from "./turn-execution-policy"
 
 // Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
 // reads stream-json from stdin and writes canned messages back) so we can
@@ -200,6 +201,7 @@ type QueuedMessage = {
   text: string
   permissionMode?: SdkPermissionMode
   images?: ImageInput[]
+  executionPolicy?: TurnExecutionPolicy
 }
 
 export type LoopSessionMessageListener = (msg: any) => void
@@ -294,9 +296,16 @@ class LoopSession {
   private traceSeq = 0
   private traceUser = ""
   private traceProfiles: string[] = []
+  private currentExecutionPolicy: TurnExecutionPolicy | undefined
+  private currentToolCalls = 0
   private usageSession = 0
   private currentDriver: string | null = null
   private gateway: LoopGateway | null = null
+
+  private clearExecutionPolicy() {
+    this.currentExecutionPolicy = undefined
+    this.currentToolCalls = 0
+  }
   private gatewayUpstream: string | null = null
   private childPid: number | null = null
   /** Configured context window from provider/model maxContextTokens (set during ensureStarted). */
@@ -769,6 +778,26 @@ class LoopSession {
         // behavior — the hook fires on session-end and blocks the stop while
         // goal-related tasks are still running.
         hooks: {
+          // Permission callbacks are skipped by the SDK in bypassPermissions
+          // mode. PreToolUse still runs, so enforce routed A2A turn policy here.
+          // Ordinary loop turns have no policy and pass through unchanged.
+          PreToolUse: [{
+            hooks: [async (input) => {
+              const pi = input as PreToolUseHookInput
+              const policy = this.currentExecutionPolicy
+              if (!policy) return { continue: true }
+              this.currentToolCalls += 1
+              const denial = executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls)
+              if (!denial) return { continue: true }
+              return {
+                hookSpecificOutput: {
+                  hookEventName: "PreToolUse" as const,
+                  permissionDecision: "deny" as const,
+                  permissionDecisionReason: denial,
+                },
+              }
+            }],
+          }],
           Stop: [{
             hooks: [async (input) => {
               const si = input as StopHookInput
@@ -930,6 +959,7 @@ class LoopSession {
           this.generating = false
           this.queueProcessing = false
           this.q = null
+          this.clearExecutionPolicy()
           this.processNextInQueue()
           resultReceived = true
           this.turnSpan?.end()
@@ -1007,6 +1037,7 @@ class LoopSession {
       this.generating = false
       this.queueProcessing = false
       this.q = null
+      this.clearExecutionPolicy()
       this.input = pushIterable<SDKUserMessage>()
       // Emit a result marker so the frontend knows the run is done,
       // even if the generator ended without one (e.g. after interrupt).
@@ -1378,10 +1409,10 @@ class LoopSession {
     this.persist(msg)
   }
 
-  async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[]) {
+  async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[], executionPolicy?: TurnExecutionPolicy) {
     updateLoopStatus(this.id, `User: ${text.slice(0, 50)}${text.length > 50 ? "..." : ""}`)
     if (this.generating || this.messageQueue.length > 0 || this.queueProcessing) {
-      this.messageQueue.push({ text, permissionMode, images })
+      this.messageQueue.push({ text, permissionMode, images, executionPolicy })
       this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
       return
     }
@@ -1396,9 +1427,10 @@ class LoopSession {
       attributes: { "loop.id": this.id.slice(0, 8) },
     })
     try {
-      await this._pushUserMessage(text, permissionMode, images)
+      await this._pushUserMessage(text, permissionMode, images, executionPolicy)
     } catch (e: any) {
       this.generating = false
+      this.clearExecutionPolicy()
       const message = e?.message ?? String(e)
       console.error(`[loopat] sendUserText failed for ${this.id}: ${message}`)
       this.broadcast({ type: "error", message })
@@ -1454,7 +1486,10 @@ class LoopSession {
     text: string,
     permissionMode?: SdkPermissionMode,
     images?: ImageInput[],
+    executionPolicy?: TurnExecutionPolicy,
   ) {
+    this.currentExecutionPolicy = executionPolicy
+    this.currentToolCalls = 0
     if (permissionMode && permissionMode !== this.currentPermissionMode) {
       this.currentPermissionMode = permissionMode
       patchLoopMeta(this.id, { config: { permission_mode: permissionMode } }).catch(() => {})
@@ -1521,9 +1556,10 @@ class LoopSession {
     this.queueProcessing = true
     const next = this.messageQueue.shift()!
     this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
-    this._pushUserMessage(next.text, next.permissionMode, next.images).catch((e) => {
+    this._pushUserMessage(next.text, next.permissionMode, next.images, next.executionPolicy).catch((e) => {
       console.error("[loopat] queued message failed:", e)
       this.queueProcessing = false
+      this.clearExecutionPolicy()
       // Try next message on failure
       if (this.messageQueue.length > 0) this.processNextInQueue()
       else this.broadcast({ type: "queue_update", queue: [] })
@@ -1621,6 +1657,7 @@ class LoopSession {
     this.generating = false
     this.queueProcessing = false
     this.messageQueue = []
+    this.clearExecutionPolicy()
     sessions.delete(this.id)
     // Release the SDK side of the container activity registry; the container
     // will be `podman stop`'d after CONTAINER_IDLE_MS unless something else

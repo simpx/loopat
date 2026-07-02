@@ -24,6 +24,7 @@ import {
   patchImportManifest as importsPatchManifest,
 } from "./imports"
 import { detectSecretsInText } from "./secret-detector"
+import { routeA2ASreTurn, type A2ASreRoute } from "./a2a-sre-router"
 
 const A2A_PROTOCOL_VERSION = "0.3.0"
 const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 10001}`
@@ -47,6 +48,14 @@ const TASK_TTL_MS = 30 * 60 * 1000
 // Block message/send up to this long before returning a "working" task. Kept
 // under typical 60s client/proxy read timeouts.
 const SEND_SYNC_BUDGET_MS = Number(process.env.LOOPAT_A2A_SEND_SYNC_MS) || 45000
+
+export function prepareSreTurn(parsed: ParsedMsg, cfg: A2AUserConfig): { text: string; route?: A2ASreRoute } {
+  const enabled = cfg.sreRouterEnabled === true && process.env.LOOPAT_A2A_SRE_ROUTER !== "0"
+  if (!enabled || parsed.source !== "aone-ai" || !parsed.text) return { text: parsed.text }
+  const route = routeA2ASreTurn(parsed.text)
+  console.info(`[a2a:sre] intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} missing=${route.missingParams.join(",") || "none"}`)
+  return { text: route.prompt, route }
+}
 
 function sweepTasks() {
   const cutoff = Date.now() - TASK_TTL_MS
@@ -460,7 +469,7 @@ async function autoResolveChoice(loopId: string, data: any, callerAuth: string):
   }).catch(() => {})
 }
 
-async function* loopbackTurn(loopId: string, content: string, taskId: string, callerAuth: string): AsyncGenerator<LoopatEvent> {
+async function* loopbackTurn(loopId: string, content: string, taskId: string, callerAuth: string, executionPolicy?: A2ASreRoute["executionPolicy"]): AsyncGenerator<LoopatEvent> {
   const res = await fetch(`${SELF_BASE}/api/v1/loops/${loopId}/messages`, {
     method: "POST",
     headers: {
@@ -469,7 +478,7 @@ async function* loopbackTurn(loopId: string, content: string, taskId: string, ca
       accept: "text/event-stream",
       "idempotency-key": taskId,
     },
-    body: JSON.stringify({ content, permission_mode: "bypassPermissions" }),
+    body: JSON.stringify({ content, permission_mode: "bypassPermissions", execution_policy: executionPolicy }),
   })
   if (!res.ok || !res.body) {
     const body = await res.text().catch(() => "")
@@ -558,6 +567,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     let lastActivity = Date.now()
     try {
       const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
+      const prepared = prepareSreTurn(parsed, cfg)
       // First stream event = Task: SDK clients establish the task context from this.
       await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, taskId, contextId, "working")) })
       lastActivity = Date.now()
@@ -604,7 +614,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, "", true, true, meow)) })
         await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
       }
-      for await (const ev of loopbackTurn(loopId, wrapForMeow(parsed.text, meow), taskId, callerAuth)) {
+      for await (const ev of loopbackTurn(loopId, wrapForMeow(prepared.text, meow), taskId, callerAuth, prepared.route?.executionPolicy)) {
         if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") {
           await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, started, false, meow)) })
           gotDelta = true
@@ -636,7 +646,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
 // store record. Safe to run unawaited (background) — the record is module-level
 // and survives the request handler returning. Mirrors the synchronous turn
 // assembly so a sync (in-budget) and async (polled) result are identical.
-async function runSendTurnIntoStore(taskId: string, loopId: string, contextId: string, text: string, callerAuth: string, meow: boolean, importResults: ImportResult[]) {
+async function runSendTurnIntoStore(taskId: string, loopId: string, contextId: string, text: string, callerAuth: string, meow: boolean, importResults: ImportResult[], executionPolicy?: A2ASreRoute["executionPolicy"]) {
   const rec = taskStore.get(taskId)
   if (!rec) return
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
@@ -644,7 +654,7 @@ async function runSendTurnIntoStore(taskId: string, loopId: string, contextId: s
   let fallbackText: string | null = null
   let errMsg: string | undefined
   try {
-    for await (const ev of loopbackTurn(loopId, wrapForMeow(text, meow), taskId, callerAuth)) {
+    for await (const ev of loopbackTurn(loopId, wrapForMeow(text, meow), taskId, callerAuth, executionPolicy)) {
       if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
       else if (ev.event === "sdk_message") {
         const t = extractAssistantText(ev.data); if (t) fallbackText = t
@@ -678,6 +688,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
   const meow = parsed.source === "aone-ai"
   try {
     const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
+    const prepared = prepareSreTurn(parsed, cfg)
 
     // ── Handle import data parts (before dev_turn) ────────────────────
     let importResults: ImportResult[] = []
@@ -733,7 +744,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
     sweepTasks()
     const rec: A2ATaskRecord = { state: "working", contextId, artifacts: [], updatedAt: Date.now() }
     taskStore.set(taskId, rec)
-    const exec = runSendTurnIntoStore(taskId, loopId, contextId, parsed.text, callerAuth, meow, importResults)
+    const exec = runSendTurnIntoStore(taskId, loopId, contextId, prepared.text, callerAuth, meow, importResults, prepared.route?.executionPolicy)
       .catch(() => { rec.state = "failed"; rec.updatedAt = Date.now() })
     const finishedInBudget = await Promise.race([
       exec.then(() => true),

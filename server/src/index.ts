@@ -1748,6 +1748,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
     profiles: cfg.profiles ?? [],
     vault: cfg.vault ?? "",
     repo: cfg.repo ?? "",
+    sreRouterEnabled: cfg.sreRouterEnabled === true,
     cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
     endpoint: `${base}/a2a/${encodeURIComponent(userId)}`,
     hasKey: tokens.some((t) => t.label === A2A_KEY_LABEL),
@@ -1760,7 +1761,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
 app.put("/api/a2a", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
-  const patch: { card?: { name?: string; description?: string; skills?: any[] }; profiles?: string[]; vault?: string; repo?: string } = {}
+  const patch: { card?: { name?: string; description?: string; skills?: any[] }; profiles?: string[]; vault?: string; repo?: string; sreRouterEnabled?: boolean } = {}
   if (body.card && typeof body.card === "object") {
     patch.card = {
       name: typeof body.card.name === "string" ? body.card.name.slice(0, 200) : undefined,
@@ -1773,6 +1774,7 @@ app.put("/api/a2a", requireAuth, async (c) => {
   if (Array.isArray(body.profiles)) patch.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string")
   if (typeof body.vault === "string") patch.vault = body.vault
   if (typeof body.repo === "string") patch.repo = body.repo
+  if (typeof body.sreRouterEnabled === "boolean") patch.sreRouterEnabled = body.sreRouterEnabled
   await saveA2AConfig(userId, patch)
   return c.json({ ok: true })
 })

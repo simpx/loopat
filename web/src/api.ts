@@ -1899,6 +1899,7 @@ export type A2ASettings = {
   profiles: string[]
   vault: string
   repo: string
+  sreRouterEnabled: boolean
   cardUrl: string
   endpoint: string
   hasKey: boolean
@@ -1926,6 +1927,7 @@ export async function saveA2A(patch: {
   profiles?: string[]
   vault?: string
   repo?: string
+  sreRouterEnabled?: boolean
 }): Promise<boolean> {
   const r = await apiFetch("/api/a2a", {
     method: "PUT",
