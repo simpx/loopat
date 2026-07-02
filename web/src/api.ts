@@ -1900,11 +1900,31 @@ export type A2ASkill = {
   examples?: string[]
   streaming?: boolean
 }
+export type ResponseRedactionRule = {
+  pattern: string
+  flags?: string
+  replacement?: string
+  maskGroup?: number
+  mask?: "keep4Last4" | "redact"
+}
+export type ResponseLineRedactionRule = {
+  pattern: string
+  flags?: string
+  replacement?: string
+}
+export type ResponseRedactionPolicy = {
+  replacements?: ResponseRedactionRule[]
+  lineReplacements?: ResponseLineRedactionRule[]
+}
 export type A2ASettings = {
   card: { name: string; description: string; skills?: A2ASkill[] }
   profiles: string[]
   vault: string
   repo: string
+  answerDataBoundary?: string
+  answerRedactionPolicy?: ResponseRedactionPolicy
+  a2aRouterEnabled?: boolean
+  a2aRouterRolloutPercent?: number
   cardUrl: string
   endpoint: string
   hasKey: boolean
@@ -1932,6 +1952,10 @@ export async function saveA2A(patch: {
   profiles?: string[]
   vault?: string
   repo?: string
+  answerDataBoundary?: string
+  answerRedactionPolicy?: ResponseRedactionPolicy
+  a2aRouterEnabled?: boolean
+  a2aRouterRolloutPercent?: number
 }): Promise<boolean> {
   const r = await apiFetch("/api/a2a", {
     method: "PUT",

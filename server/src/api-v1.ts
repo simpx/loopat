@@ -61,6 +61,11 @@ const PERSONAL_CONTEXT_MAX_DEPTH = 8
 const PERSONAL_CONTEXT_MAX_ENTRIES = 1000
 const PERSONAL_CONTEXT_READ_MAX_BYTES = 256 * 1024
 const PERSONAL_CONTEXT_WRITE_MAX_BYTES = 10 * 1024 * 1024
+const EXECUTION_POLICY_SKILLS_MAX = 20
+const EXECUTION_POLICY_MCP_PREFIXES_MAX = 20
+const EXECUTION_POLICY_TOOLS_MAX = 50
+const EXECUTION_POLICY_TOOL_CALLS_MAX = 100
+const EXECUTION_POLICY_LABEL_MAX_BYTES = 100
 
 // ── ID prefixing ─────────────────────────────────────────────────────────
 
@@ -1046,6 +1051,16 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const permissionMode = typeof body.permission_mode === "string" && VALID_MODES.has(body.permission_mode)
       ? body.permission_mode as "default" | "acceptEdits" | "bypassPermissions" | "plan" | "dontAsk" | "auto"
       : undefined
+    const executionPolicy = body.execution_policy && typeof body.execution_policy === "object"
+      ? {
+          allowedSkills: Array.isArray(body.execution_policy.allowedSkills) ? body.execution_policy.allowedSkills.filter((v: unknown): v is string => typeof v === "string").slice(0, EXECUTION_POLICY_SKILLS_MAX) : undefined,
+          allowedTools: Array.isArray(body.execution_policy.allowedTools) ? body.execution_policy.allowedTools.filter((v: unknown): v is string => typeof v === "string").slice(0, EXECUTION_POLICY_TOOLS_MAX) : undefined,
+          deniedTools: Array.isArray(body.execution_policy.deniedTools) ? body.execution_policy.deniedTools.filter((v: unknown): v is string => typeof v === "string").slice(0, EXECUTION_POLICY_TOOLS_MAX) : undefined,
+          allowedMcpPrefixes: Array.isArray(body.execution_policy.allowedMcpPrefixes) ? body.execution_policy.allowedMcpPrefixes.filter((v: unknown): v is string => typeof v === "string").slice(0, EXECUTION_POLICY_MCP_PREFIXES_MAX) : undefined,
+          maxToolCalls: Number.isInteger(body.execution_policy.maxToolCalls) ? Math.max(1, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, body.execution_policy.maxToolCalls)) : undefined,
+          label: typeof body.execution_policy.label === "string" ? body.execution_policy.label.slice(0, EXECUTION_POLICY_LABEL_MAX_BYTES) : undefined,
+        }
+      : undefined
 
     // Idempotency check.
     sweepIdempotency()
@@ -1136,7 +1151,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       }, 15_000)
 
       if (!isReplay) {
-        session.sendUserText(content, permissionMode, images).catch(async (e: any) => {
+        session.sendUserText(content, permissionMode, images, executionPolicy).catch(async (e: any) => {
           await emit({ event: "error", data: { code: "send_failed", message: e?.message ?? String(e) } })
           finishStream()
         })

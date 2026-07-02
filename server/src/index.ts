@@ -58,7 +58,8 @@ import {
   personalReposDir,
   loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, clampA2ARouterRolloutPercent, type ProviderConfig, type ModelEntry, type A2ASkill } from "./config"
+import type { ResponseRedactionPolicy } from "./a2a-redaction"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
 import { createApiToken, listApiTokens, revokeApiToken, updateApiToken } from "./api-tokens"
 import { listSchedules, createSchedule, updateSchedule, deleteSchedule, runScheduleNow, startScheduler, type Schedule } from "./scheduler"
@@ -1743,11 +1744,18 @@ app.get("/api/a2a", requireAuth, async (c) => {
   } catch (e: any) {
     console.warn(`[loopat] /api/a2a: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
   }
+  const a2aRouterEnabled = (cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled) === true
+  const a2aRouterRolloutPercent = clampA2ARouterRolloutPercent(cfg.a2aRouterRolloutPercent, 100)
   return c.json({
     card: { name: cfg.card?.name ?? "", description: cfg.card?.description ?? "", skills: cfg.card?.skills ?? [] },
     profiles: cfg.profiles ?? [],
     vault: cfg.vault ?? "",
     repo: cfg.repo ?? "",
+    answerDataBoundary: cfg.answerDataBoundary ?? "",
+    answerRedactionPolicy: cfg.answerRedactionPolicy,
+    a2aRouterEnabled,
+    a2aRouterRolloutPercent,
+    sreRouterEnabled: a2aRouterEnabled,
     cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
     endpoint: `${base}/a2a/${encodeURIComponent(userId)}`,
     hasKey: tokens.some((t) => t.label === A2A_KEY_LABEL),
@@ -1760,7 +1768,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
 app.put("/api/a2a", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
-  const patch: { card?: { name?: string; description?: string; skills?: any[] }; profiles?: string[]; vault?: string; repo?: string } = {}
+  const patch: { card?: { name?: string; description?: string; skills?: A2ASkill[] }; profiles?: string[]; vault?: string; repo?: string; answerDataBoundary?: string; answerRedactionPolicy?: ResponseRedactionPolicy; a2aRouterEnabled?: boolean; a2aRouterRolloutPercent?: number; sreRouterEnabled?: boolean } = {}
   if (body.card && typeof body.card === "object") {
     patch.card = {
       name: typeof body.card.name === "string" ? body.card.name.slice(0, 200) : undefined,
@@ -1773,6 +1781,13 @@ app.put("/api/a2a", requireAuth, async (c) => {
   if (Array.isArray(body.profiles)) patch.profiles = body.profiles.filter((p: unknown): p is string => typeof p === "string")
   if (typeof body.vault === "string") patch.vault = body.vault
   if (typeof body.repo === "string") patch.repo = body.repo
+  if (typeof body.answerDataBoundary === "string") patch.answerDataBoundary = body.answerDataBoundary.slice(0, 12000)
+  if (body.answerRedactionPolicy && typeof body.answerRedactionPolicy === "object") patch.answerRedactionPolicy = body.answerRedactionPolicy as ResponseRedactionPolicy
+  if (typeof body.a2aRouterEnabled === "boolean") patch.a2aRouterEnabled = body.a2aRouterEnabled
+  if (typeof body.sreRouterEnabled === "boolean") patch.sreRouterEnabled = body.sreRouterEnabled
+  if (typeof body.a2aRouterRolloutPercent === "number") {
+    patch.a2aRouterRolloutPercent = clampA2ARouterRolloutPercent(body.a2aRouterRolloutPercent, 100)
+  }
   await saveA2AConfig(userId, patch)
   return c.json({ ok: true })
 })
@@ -1801,7 +1816,7 @@ function sanitizeModes(raw: any): string[] | undefined {
 // inputJsonSchema: accept a plain JSON object, bounded in size. We don't deeply
 // validate the schema (it's advertised verbatim on the card per A2A spec) — we
 // only guard the shape and a sane size ceiling.
-function sanitizeInputJsonSchema(raw: any): Record<string, unknown> | undefined {
+function sanitizeInputJsonSchema(raw: unknown): Record<string, unknown> | undefined {
   if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
   try {
     const json = JSON.stringify(raw)
@@ -1809,13 +1824,19 @@ function sanitizeInputJsonSchema(raw: any): Record<string, unknown> | undefined 
     return JSON.parse(json) as Record<string, unknown>
   } catch { return undefined }
 }
-function sanitizeCardSkills(raw: any): any[] {
+type RawA2ASkill = Record<string, unknown> & { id: string; name: string }
+function isRawA2ASkill(raw: unknown): raw is RawA2ASkill {
+  if (!raw || typeof raw !== "object") return false
+  const skill = raw as Record<string, unknown>
+  return typeof skill.id === "string" && Boolean(skill.id.trim()) && typeof skill.name === "string"
+}
+function sanitizeCardSkills(raw: unknown): A2ASkill[] {
   if (!Array.isArray(raw)) return []
   return raw
-    .filter((sk: any) => sk && typeof sk === "object" && typeof sk.id === "string" && sk.id.trim() && typeof sk.name === "string")
+    .filter(isRawA2ASkill)
     .slice(0, 20)
-    .map((sk: any) => {
-      const out: any = {
+    .map((sk): A2ASkill => {
+      const out: A2ASkill = {
         id: sk.id.trim().slice(0, 64),
         name: String(sk.name).slice(0, 120),
         description: typeof sk.description === "string" ? sk.description.slice(0, 2000) : "",
@@ -1830,8 +1851,8 @@ function sanitizeCardSkills(raw: any): any[] {
     })
 }
 
-async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } }> {
-  const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } } = {}
+async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } }> {
+  const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } } = {}
   if (Array.isArray(body.profiles)) {
     const { listProfiles } = await import("./profiles")
     const known = new Set((await listProfiles(userId)).map((p) => p.name))
