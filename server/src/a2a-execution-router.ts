@@ -53,6 +53,27 @@ const API_REQUEST_LOGSTORE = "ds-api-req"
 const MODEL_SERVICE_ERROR_LOGSTORE = "ds-ms-error"
 const MODEL_SERVICE_INFO_LOGSTORE = "ds-ms-info"
 const GENERIC_REQUEST_ID_MIN_LENGTH = 24
+const RAW_SLS_TOOLS = [
+  "mcp__spectrum-mcp__sls_query",
+]
+const INTERNAL_DIAGNOSTIC_TOOLS = [
+  ...RAW_SLS_TOOLS,
+  "mcp__spectrum-mcp__trace_request",
+  "mcp__spectrum-mcp__trace_query",
+]
+// Customer-facing A2A must use semantic/controller-backed diagnosis tools.
+// These tools may query SLS internally, but their contract is fixed-schema,
+// redacted summaries instead of caller-supplied project/logstore/query rows.
+const CUSTOMER_SAFE_DIAGNOSTIC_TOOLS = [
+  "mcp__spectrum-mcp__trace_request",
+  "mcp__spectrum-mcp__trace_query",
+  "mcp__spectrum-mcp__deployment_traffic",
+  "mcp__spectrum-mcp__deployment_latency",
+  "mcp__spectrum-mcp__deployment_errors",
+  "mcp__spectrum-mcp__inference_metrics",
+  "mcp__spectrum-mcp__metrics",
+  "mcp__spectrum-mcp__user_request_history",
+]
 
 // Supported request identifiers currently seen from DashScope API and model
 // service logs. Keep these regexes narrow; broad labels are handled separately.
@@ -313,10 +334,6 @@ function missingFor(intent: A2AExecutionIntent, models: string[], requestIds: st
   }
 }
 
-function requiresModelAnchor(intent: A2AExecutionIntent): boolean {
-  return intent === "model_availability" || intent === "ttft_comparison" || intent === "throttling_analysis"
-}
-
 function diagnosticProfileFor(audience: A2AExecutionAudience): A2AExecutionProfile {
   return audience === "customer" ? CUSTOMER_DIAGNOSTICS_PROFILE : SRE_DIAGNOSTICS_PROFILE
 }
@@ -333,6 +350,21 @@ function audienceBoundary(audience: A2AExecutionAudience): string {
     return "Audience boundary: internal SRE answer. You may cite internal diagnostic evidence needed for研发/值班排障, but still redact credentials, tokens and customer secrets."
   }
   return "Audience boundary: default A2A answer. Keep internal evidence minimal and redact secrets."
+}
+
+function toolAccessGuidance(audience: A2AExecutionAudience): string {
+  if (audience === "customer") {
+    return [
+      "Use only customer-safe spectrum diagnostic tools. Raw SLS is not allowed: do not call mcp__spectrum-mcp__sls_query, do not ask for project/logstore/query, and do not fall back to raw SLS if a safe wrapper is unavailable.",
+      "Allowed customer-safe wrappers are semantic diagnosis tools such as trace_request/trace_query, deployment_traffic, deployment_latency, deployment_errors, inference_metrics, metrics and user_request_history when they are exposed by spectrum-mcp.",
+      "Those wrappers may query SLS internally, but you may only use their fixed-schema, redacted summaries/breakdowns/samples. Never output raw rows, internal log source names, exact region/IDC/AZ/cluster/card/resource-pool values, SQL or query text.",
+      "If the required customer-safe wrapper is unavailable or cannot answer within the budget, stop and return a customer-safe blocker plus the exact public identifier or time range needed from the caller.",
+    ].join("\n")
+  }
+  return [
+    "Use the configured spectrum-mcp tools directly for SLS and trace queries. Do not invoke Skill plugins, alert parsing, CI, code search or documentation tools.",
+    "If spectrum-mcp or its credentials are unavailable, perform at most one direct MCP preflight, report the blocker, and stop. Do not search the filesystem, web or documentation for substitutes.",
+  ].join("\n")
 }
 
 // These defaults are part of the A2A diagnostic profile contract: the router
@@ -380,6 +412,44 @@ Execution template: throttling analysis
 `,
 }
 
+const CUSTOMER_TEMPLATE_BY_INTENT: Record<Exclude<A2AExecutionIntent, "general">, string> = {
+  model_availability: `
+Execution template: customer-safe model availability
+1. Use a customer-safe deployment/model traffic or availability wrapper when exposed by spectrum-mcp. Do not call raw sls_query.
+2. Query only aggregate availability evidence for the requested model and time range. Do not request or print SLS project, region, logstore, SQL or raw rows.
+3. Return conclusion first: whether the platform evidence indicates availability impact, the confidence level, and the next action.
+4. If no safe wrapper is available or model/time range is missing, stop and say the evidence is insufficient; ask for the missing public model/time window only.
+5. Do not expose exact region/IDC/AZ/cluster/card/resource-pool values. Use abstract buckets unless the caller supplied the exact public value and it is required for the answer.
+`,
+  request_diagnosis: `
+Execution template: customer-safe request diagnosis
+1. Use trace_request or trace_query for the request_id when exposed by spectrum-mcp. These are the safe wrappers for request trace; they may query SLS internally. Do not call raw sls_query.
+2. Inspect only the wrapper's redacted summary, status, responsibility signal, retry/fallback summary and next-action fields. Do not output raw request rows, log source names, SQL, prompt/content, token ids, exact region/IDC/AZ/cluster/card/resource-pool values or internal IPs.
+3. If the wrapper returns no trace, stop and answer that no platform trace was found for this request_id in the checked window. Do not continue with full-text/raw SLS variants.
+4. If trace_request/trace_query is unavailable, stop and report that customer-safe trace diagnosis is unavailable; ask for a valid request_id and time window if needed.
+5. Separate facts from inference. For retry questions, only discuss retry/fallback if the safe wrapper summary includes it.
+`,
+  ttft_comparison: `
+Execution template: customer-safe TTFT comparison
+1. Use a customer-safe latency/TTFT wrapper when exposed by spectrum-mcp. Do not call raw sls_query or raw metrics_query for customer-facing A2A.
+2. Compare only aggregate latency buckets returned by the wrapper. Do not print logstore/field/unit internals, raw rows, SQL, exact region/IDC/AZ/cluster/card/resource-pool values or deployment internals.
+3. Return material differences and confidence. Use abstract labels for location or infrastructure buckets unless the caller supplied the exact public values.
+4. If the safe wrapper is unavailable or required model/time parameters are missing, stop and return a customer-safe blocker with the missing public inputs.
+`,
+  throttling_analysis: `
+Execution template: customer-safe throttling analysis
+1. Use a customer-safe traffic/throttling/errors wrapper when exposed by spectrum-mcp. Do not call raw sls_query.
+2. Use only aggregate 429/throttling summaries, limit type summaries and recommendation fields returned by the wrapper. Do not inspect or output raw incr_rate_limit rows, request/token window internals tied to raw rows, SQL, log source names, exact region/IDC/AZ/cluster/card/resource-pool values or per-region tables.
+3. Distinguish BurstRate, RateQuota, AllocationQuota and concurrency only when the safe wrapper summary supports it.
+4. If the safe wrapper is unavailable, stop and say customer-safe throttling diagnosis is unavailable rather than falling back to raw SLS.
+5. Report observed impact and next actions without calling rates normal/low/acceptable unless the safe wrapper includes a baseline or SLO.
+`,
+}
+
+function templateFor(intent: Exclude<A2AExecutionIntent, "general">, audience: A2AExecutionAudience): string {
+  return audience === "customer" ? CUSTOMER_TEMPLATE_BY_INTENT[intent] : TEMPLATE_BY_INTENT[intent]
+}
+
 function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">): string {
   if (route.intent === "general") return original
   const params = JSON.stringify(route.params)
@@ -387,7 +457,8 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
   const nowEpoch = Math.floor(now.getTime() / 1000)
   const nowCst = formatCst(now)
   const resolvedRelativeRange = resolveRelativeRange(route.params.timeRange, now)
-  const execution = TEMPLATE_BY_INTENT[route.intent]
+  const execution = templateFor(route.intent, route.audience)
+  const toolGuidance = toolAccessGuidance(route.audience)
   const audience = audienceBoundary(route.audience)
   const missing = route.missingParams.length
     ? `Missing parameters: ${route.missingParams.join(", ")}. Infer them only when the user supplied an unambiguous relative value; otherwise use the safest documented default and disclose it.`
@@ -401,9 +472,8 @@ Routing timestamp: epoch=${nowEpoch}; ${A2A_DIAGNOSTIC_TIME_ZONE}=${nowCst}. For
 ${resolvedRelativeRange ?? ""}
 ${missing}
 Do not use AskUserQuestion: the A2A caller cannot answer interactively.
-Use the configured spectrum-mcp tools directly for SLS and trace queries. Do not invoke Skill plugins, alert parsing, CI, code search or documentation tools.
+${toolGuidance}
 Do not use Bash, Read, Grep, Glob, file tools or helper agents to inspect MCP tool-result files; reason from the MCP results already returned in the conversation.
-If spectrum-mcp or its credentials are unavailable, perform at most one direct MCP preflight, report the blocker, and stop. Do not search the filesystem, web or documentation for substitutes.
 Run independent queries in parallel. Once the required evidence is complete, stop exploring and answer.
 ${execution.trim()}
 
@@ -414,16 +484,26 @@ ${original}`
 function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAudience): A2AExecutionRoute["executionPolicy"] {
   if (intent === "general") return undefined
   const profile = diagnosticProfileFor(audience)
+  const customer = audience === "customer"
   return {
     allowedSkills: [],
-    allowedTools: [
-      "mcp__spectrum-mcp__sls_query",
-      "mcp__spectrum-mcp__trace_request",
-      "mcp__spectrum-mcp__trace_query",
+    allowedTools: customer ? CUSTOMER_SAFE_DIAGNOSTIC_TOOLS : INTERNAL_DIAGNOSTIC_TOOLS,
+    deniedTools: [
+      "AskUserQuestion",
+      "Agent",
+      "Skill",
+      "WebSearch",
+      "WebFetch",
+      "Glob",
+      "Grep",
+      "Read",
+      "Write",
+      "Edit",
+      "NotebookEdit",
+      ...(customer ? RAW_SLS_TOOLS : []),
     ],
-    deniedTools: ["AskUserQuestion", "Agent", "Skill", "WebSearch", "WebFetch", "Glob", "Grep", "Read", "Write", "Edit", "NotebookEdit"],
     allowedMcpPrefixes: ["mcp__spectrum-mcp__"],
-    maxToolCalls: audience === "customer" ? CUSTOMER_MAX_TOOL_CALLS : INTERNAL_MAX_TOOL_CALLS,
+    maxToolCalls: customer ? CUSTOMER_MAX_TOOL_CALLS : INTERNAL_MAX_TOOL_CALLS,
     label: `a2a-route:${profile}:${intent}`,
   }
 }
@@ -436,10 +516,6 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
   const timeRange = extractTimeRange(text)
   const audience = inferAudience(context)
   let { intent, confidence } = classify(text, requestIds, skillId)
-  if (requiresModelAnchor(intent) && models.length === 0) {
-    intent = "general"
-    confidence = 0
-  }
   const missingParams = missingFor(intent, models, requestIds, timeRange)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
