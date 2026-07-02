@@ -1806,7 +1806,11 @@ app.post("/api/a2a/key", requireAuth, async (c) => {
 // against what the user actually has so a typo can't silently misroute.
 // A2A media-type modes we allow on a skill's inputModes/outputModes overrides.
 const A2A_MODE_WHITELIST = new Set(["text/plain", "application/json", "text/event-stream"])
-function sanitizeModes(raw: any): string[] | undefined {
+function isPlainRecord(raw: unknown): raw is Record<string, unknown> {
+  return !!raw && typeof raw === "object" && !Array.isArray(raw)
+}
+
+function sanitizeModes(raw: unknown): string[] | undefined {
   if (!Array.isArray(raw)) return undefined
   const out = Array.from(new Set(
     raw.filter((m: unknown): m is string => typeof m === "string" && A2A_MODE_WHITELIST.has(m)),
@@ -1817,7 +1821,7 @@ function sanitizeModes(raw: any): string[] | undefined {
 // validate the schema (it's advertised verbatim on the card per A2A spec) — we
 // only guard the shape and a sane size ceiling.
 function sanitizeInputJsonSchema(raw: unknown): Record<string, unknown> | undefined {
-  if (!raw || typeof raw !== "object" || Array.isArray(raw)) return undefined
+  if (!isPlainRecord(raw)) return undefined
   try {
     const json = JSON.stringify(raw)
     if (json.length > 8000) return undefined
@@ -1826,9 +1830,10 @@ function sanitizeInputJsonSchema(raw: unknown): Record<string, unknown> | undefi
 }
 type RawA2ASkill = Record<string, unknown> & { id: string; name: string }
 function isRawA2ASkill(raw: unknown): raw is RawA2ASkill {
-  if (!raw || typeof raw !== "object") return false
-  const skill = raw as Record<string, unknown>
-  return typeof skill.id === "string" && Boolean(skill.id.trim()) && typeof skill.name === "string"
+  return isPlainRecord(raw)
+    && typeof raw.id === "string"
+    && Boolean(raw.id.trim())
+    && typeof raw.name === "string"
 }
 function sanitizeCardSkills(raw: unknown): A2ASkill[] {
   if (!Array.isArray(raw)) return []
@@ -1851,7 +1856,7 @@ function sanitizeCardSkills(raw: unknown): A2ASkill[] {
     })
 }
 
-async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } }> {
+async function validA2AOverrides(userId: string, body: Record<string, unknown>): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } }> {
   const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } } = {}
   if (Array.isArray(body.profiles)) {
     const { listProfiles } = await import("./profiles")
@@ -1863,7 +1868,7 @@ async function validA2AOverrides(userId: string, body: any): Promise<{ profiles?
     out.vault = (body.vault === "" || listVaults(userId).includes(body.vault)) ? body.vault : ""
   }
   if (body.card !== undefined) {
-    const c = (body.card && typeof body.card === "object") ? body.card : {}
+    const c = isPlainRecord(body.card) ? body.card : {}
     out.card = {
       name: typeof c.name === "string" ? c.name.slice(0, 200) : undefined,
       description: typeof c.description === "string" ? c.description.slice(0, 2000) : undefined,
@@ -1890,7 +1895,7 @@ app.put("/api/a2a/tokens/:tokenId", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const tokenId = c.req.param("tokenId") ?? ""
   const body = await c.req.json().catch(() => ({}))
-  const patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: any[] } } = await validA2AOverrides(userId, body)
+  const patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } } = await validA2AOverrides(userId, body)
   if (typeof body.label === "string" && body.label.trim()) patch.label = body.label.trim().slice(0, 64)
   const ok = await updateApiToken(userId, tokenId, patch)
   if (!ok) return c.json({ error: "token not found" }, 404)

@@ -123,6 +123,25 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("<=8k, 8k-16k, 16k-32k and 32k-64k")
   })
 
+  test("does not treat ordinary words as model names", () => {
+    const route = routeA2ATurn("I want to know whether the service is healthy")
+
+    expect(route.params.models).toEqual([])
+  })
+
+  test("filters unknown region candidates", () => {
+    const route = routeA2ATurn("对比 cn-xyz 和 cn-beijing 的 glm-5.2 首包耗时")
+
+    expect(route.params.regions).toEqual(["cn-beijing"])
+  })
+
+  test("ignores invalid explicit clock ranges", () => {
+    const route = routeA2ATurn("查询 qwen3.7-plus 25:00~26:00 的可用性")
+
+    expect(route.params.timeRange).toBeUndefined()
+    expect(route.missingParams).toContain("time_range")
+  })
+
   test("routes throttling analysis", () => {
     const route = routeA2ATurn("查询 glm-5.2 最近15分钟的 BurstRate、RPM、TPM 和并发限流配置")
 
@@ -132,6 +151,13 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("short sliding window")
     expect(route.prompt).toMatch(/Resolved time range: from_epoch=\d+, to_epoch=\d+/)
     expect(route.prompt).toContain("Use exactly these epoch values")
+  })
+
+  test("guards overly wide relative ranges", () => {
+    const route = routeA2ATurn("查询 glm-5.2 最近999999天的 BurstRate 限流配置")
+
+    expect(route.prompt).toContain("outside the supported diagnostic bound")
+    expect(route.prompt).toContain("Do not query")
   })
 
   test("uses customer-support card skills as the routing contract", () => {

@@ -5,6 +5,7 @@
  */
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
+import { Switch } from "@/components/ui/switch"
 import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView, type A2ASkill, type ProfileEntry } from "../../api"
 
 function ProfileTierBadge({ tier }: { tier: "workspace" | "personal" }) {
@@ -36,11 +37,17 @@ export function A2ASection() {
   const [profiles, setProfiles] = useState<string[]>([])
   const [vault, setVault] = useState("")
   const [repo, setRepo] = useState("")
+  const [a2aRouterEnabled, setA2ARouterEnabled] = useState(false)
+  const [a2aRouterRolloutPercent, setA2ARouterRolloutPercent] = useState(100)
   const [skills, setSkills] = useState<A2ASkill[]>([])
   const [saving, setSaving] = useState(false)
   const [savedFlash, setSavedFlash] = useState(false)
   const [newKey, setNewKey] = useState<string | null>(null)
   const [keyBusy, setKeyBusy] = useState(false)
+
+  function clampPercent(value: number) {
+    return Math.max(0, Math.min(100, Number.isFinite(value) ? Math.floor(value) : 0))
+  }
 
   const load = async () => {
     const r = await getA2A()
@@ -51,6 +58,8 @@ export function A2ASection() {
     setProfiles(r.profiles)
     setVault(r.vault)
     setRepo(r.repo ?? "")
+    setA2ARouterEnabled(r.a2aRouterEnabled === true)
+    setA2ARouterRolloutPercent(clampPercent(r.a2aRouterRolloutPercent ?? 100))
     setSkills(r.card.skills ?? [])
   }
   useEffect(() => { load() }, [])
@@ -67,7 +76,7 @@ export function A2ASection() {
   const save = async () => {
     setSaving(true)
     try {
-      const ok = await saveA2A({ card: { name, description, skills }, profiles, vault, repo })
+      const ok = await saveA2A({ card: { name, description, skills }, profiles, vault, repo, a2aRouterEnabled, a2aRouterRolloutPercent })
       if (ok) {
         setSavedFlash(true)
         setTimeout(() => setSavedFlash(false), 1500)
@@ -210,6 +219,35 @@ export function A2ASection() {
               <option key={r} value={r}>{r}</option>
             ))}
           </select>
+        </div>
+      </div>
+
+      <div className="border-t border-gray-100 pt-3">
+        <div className="flex items-center justify-between gap-4">
+          <div className="min-w-0">
+            <div className="text-[11px] font-medium text-gray-600">{i18nT("a2a.router")}</div>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-gray-400">{i18nT("a2a.routerHint")}</p>
+          </div>
+          <Switch checked={a2aRouterEnabled} onCheckedChange={setA2ARouterEnabled} size="sm" />
+        </div>
+        <div className="mt-2 flex items-center justify-between gap-3">
+          <div className="min-w-0">
+            <div className="text-[11px] font-medium text-gray-600">{i18nT("a2a.routerRollout")}</div>
+            <p className="mt-0.5 text-[11px] leading-relaxed text-gray-400">{i18nT("a2a.routerRolloutHint")}</p>
+          </div>
+          <div className="flex items-center gap-1.5 shrink-0">
+            <input
+              type="number"
+              min={0}
+              max={100}
+              step={1}
+              value={a2aRouterRolloutPercent}
+              onChange={(e) => setA2ARouterRolloutPercent(clampPercent(Number(e.target.value)))}
+              disabled={!a2aRouterEnabled}
+              className="w-16 h-7 px-1.5 rounded border border-gray-200 text-[12px] text-right disabled:bg-gray-50 disabled:text-gray-400 focus:outline-none focus:border-gray-500"
+            />
+            <span className="text-[11px] text-gray-400">%</span>
+          </div>
         </div>
       </div>
 

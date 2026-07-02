@@ -43,4 +43,8 @@ describe("executionPolicyDenial", () => {
     expect(executionPolicyDenial(policy, "mcp__spectrum__sls_query", {}, 3)).toBeNull()
     expect(executionPolicyDenial(policy, "Bash", {}, 4)).toContain("budget exceeded")
   })
+
+  test("rejects invalid tool budgets defensively", () => {
+    expect(executionPolicyDenial({ maxToolCalls: 0 }, "mcp__spectrum__sls_query", {}, 1)).toContain("Invalid maxToolCalls")
+  })
 })

@@ -104,7 +104,11 @@
     "noCustomSkills": "no custom skills (using default dev skill)",
     "tokenProfilesHint": "— each token can use a different profile / vault; leave empty for defaults above",
     "useDefaultProfile": "use default profile",
-    "profileCount": "{{count}} profile"
+    "profileCount": "{{count}} profile",
+    "router": "A2A Execution Router",
+    "routerHint": "Enable per-turn execution routing for A2A requests from Meow. The first profile handles SRE diagnostics; normal Loops and other A2A callers are unaffected.",
+    "routerRollout": "Rollout",
+    "routerRolloutHint": "Stable sample by A2A task/message; 0% disables routing, 100% routes all eligible turns."
   },
   "composer": {
     "sendNowBackground": "Send now (pause background agents)"

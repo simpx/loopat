@@ -34,11 +34,14 @@ import {
   getSession,
   peekSession,
   readHistoryFromDisk,
+  isValidMode,
   type LoopSessionMessageListener,
   type ImageInput,
+  type FrontendPermissionMode,
   MAX_IMAGES_PER_MESSAGE,
   BASE64_RE,
 } from "./session"
+import type { TurnExecutionPolicy } from "./turn-execution-policy"
 import { loadConfig, loadPersonalConfig, parseDefault, type ModelEntry, type ProviderConfig } from "./config"
 import { listProfiles } from "./profiles"
 import { extractProfileDescription } from "./tiers"
@@ -64,6 +67,7 @@ const PERSONAL_CONTEXT_WRITE_MAX_BYTES = 10 * 1024 * 1024
 const EXECUTION_POLICY_SKILLS_MAX = 20
 const EXECUTION_POLICY_MCP_PREFIXES_MAX = 20
 const EXECUTION_POLICY_TOOLS_MAX = 50
+const EXECUTION_POLICY_TOOL_CALLS_MIN = 1
 const EXECUTION_POLICY_TOOL_CALLS_MAX = 100
 const EXECUTION_POLICY_LABEL_MAX_BYTES = 100
 
@@ -87,6 +91,27 @@ function choiceIdToApi(toolUseId: string): string {
 }
 function choiceIdFromApi(apiId: string): string {
   return apiId.startsWith(CHOICE_PREFIX) ? apiId.slice(CHOICE_PREFIX.length) : apiId
+}
+
+function boundedStringArray(value: unknown, limit: number): string[] | undefined {
+  return Array.isArray(value)
+    ? value.filter((v: unknown): v is string => typeof v === "string").slice(0, limit)
+    : undefined
+}
+
+function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | undefined {
+  if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
+  const raw = value as Record<string, unknown>
+  return {
+    allowedSkills: boundedStringArray(raw.allowedSkills, EXECUTION_POLICY_SKILLS_MAX),
+    allowedTools: boundedStringArray(raw.allowedTools, EXECUTION_POLICY_TOOLS_MAX),
+    deniedTools: boundedStringArray(raw.deniedTools, EXECUTION_POLICY_TOOLS_MAX),
+    allowedMcpPrefixes: boundedStringArray(raw.allowedMcpPrefixes, EXECUTION_POLICY_MCP_PREFIXES_MAX),
+    maxToolCalls: Number.isInteger(raw.maxToolCalls)
+      ? Math.max(EXECUTION_POLICY_TOOL_CALLS_MIN, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, raw.maxToolCalls as number))
+      : undefined,
+    label: typeof raw.label === "string" ? raw.label.slice(0, EXECUTION_POLICY_LABEL_MAX_BYTES) : undefined,
+  }
 }
 
 // ── Auth: cookie OR Bearer ───────────────────────────────────────────────
@@ -1047,20 +1072,10 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     if (!content && (!images || images.length === 0)) {
       return apiError(c, 400, "invalid_request_error", "missing_content", "content or images required")
     }
-    const VALID_MODES = new Set(["default", "acceptEdits", "bypassPermissions", "plan", "dontAsk", "auto"])
-    const permissionMode = typeof body.permission_mode === "string" && VALID_MODES.has(body.permission_mode)
-      ? body.permission_mode as "default" | "acceptEdits" | "bypassPermissions" | "plan" | "dontAsk" | "auto"
+    const permissionMode: FrontendPermissionMode | undefined = isValidMode(body.permission_mode)
+      ? body.permission_mode
       : undefined
-    const executionPolicy = body.execution_policy && typeof body.execution_policy === "object"
-      ? {
-          allowedSkills: Array.isArray(body.execution_policy.allowedSkills) ? body.execution_policy.allowedSkills.filter((v: unknown): v is string => typeof v === "string").slice(0, EXECUTION_POLICY_SKILLS_MAX) : undefined,
-          allowedTools: Array.isArray(body.execution_policy.allowedTools) ? body.execution_policy.allowedTools.filter((v: unknown): v is string => typeof v === "string").slice(0, EXECUTION_POLICY_TOOLS_MAX) : undefined,
-          deniedTools: Array.isArray(body.execution_policy.deniedTools) ? body.execution_policy.deniedTools.filter((v: unknown): v is string => typeof v === "string").slice(0, EXECUTION_POLICY_TOOLS_MAX) : undefined,
-          allowedMcpPrefixes: Array.isArray(body.execution_policy.allowedMcpPrefixes) ? body.execution_policy.allowedMcpPrefixes.filter((v: unknown): v is string => typeof v === "string").slice(0, EXECUTION_POLICY_MCP_PREFIXES_MAX) : undefined,
-          maxToolCalls: Number.isInteger(body.execution_policy.maxToolCalls) ? Math.max(1, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, body.execution_policy.maxToolCalls)) : undefined,
-          label: typeof body.execution_policy.label === "string" ? body.execution_policy.label.slice(0, EXECUTION_POLICY_LABEL_MAX_BYTES) : undefined,
-        }
-      : undefined
+    const executionPolicy = parseExecutionPolicy(body.execution_policy)
 
     // Idempotency check.
     sweepIdempotency()

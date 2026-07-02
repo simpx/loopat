@@ -1899,6 +1899,9 @@ export type A2ASkill = {
   tags?: string[]
   examples?: string[]
   streaming?: boolean
+  inputModes?: string[]
+  outputModes?: string[]
+  inputJsonSchema?: Record<string, unknown>
 }
 export type ResponseRedactionRule = {
   pattern: string

@@ -16,7 +16,7 @@ import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
 import { randomBytes } from "node:crypto"
 import { resolveApiTokenFull, getTokenCardById } from "./api-tokens"
-import { loadA2AConfig, type A2AUserConfig } from "./config"
+import { clampA2ARouterRolloutPercent, loadA2AConfig, type A2AUserConfig } from "./config"
 import { getLoop, patchLoopMeta } from "./loops"
 import { routeA2ATurn, type A2AExecutionAudience, type A2AExecutionRoute } from "./a2a-execution-router"
 import { sanitizeResponseText, type ResponseRedactionPolicy } from "./a2a-redaction"
@@ -228,8 +228,9 @@ export function parseMessage(params: any): ParsedMsg {
         // append the remaining scalar params as labeled lines so the agent
         // receives the full structured input.
         text += d.userInput
+        const controlKeys = new Set(["userInput", "skillId", "skill_id", "skill", "cardName", "card_name", "agentCardName", "agent_card_name"])
         const extras = Object.entries(d)
-          .filter(([k, v]) => k !== "userInput" && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))
+          .filter(([k, v]) => !controlKeys.has(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))
           .map(([k, v]) => `- ${k}: ${v}`)
         if (extras.length) text += `\n\n[structured input]\n${extras.join("\n")}`
       } else {
@@ -281,19 +282,16 @@ type PreparedA2ATurn = {
   audience?: A2AExecutionAudience
 }
 
-function clampRolloutPercent(value: unknown, fallback: number): number {
-  const n = Number(value)
-  if (!Number.isFinite(n)) return fallback
-  return Math.max(0, Math.min(100, Math.floor(n)))
-}
-
 function routerRolloutPercent(cfg: A2AUserConfig): number {
-  const configured = clampRolloutPercent(cfg.a2aRouterRolloutPercent, 100)
+  const configured = clampA2ARouterRolloutPercent(cfg.a2aRouterRolloutPercent, 100)
   const env = process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT
-  return env !== undefined && env.trim() !== "" ? clampRolloutPercent(env, configured) : configured
+  return env !== undefined && env.trim() !== "" ? clampA2ARouterRolloutPercent(env, configured) : configured
 }
 
 export function a2aRouterRolloutBucket(key: string): number {
+  // prepareA2ATurn supplies text as the final fallback. Keep direct calls
+  // deterministic instead of relying on the FNV offset bucket for empty keys.
+  if (!key) return 0
   let hash = 0x811c9dc5
   for (let i = 0; i < key.length; i++) {
     hash ^= key.charCodeAt(i)
@@ -307,6 +305,10 @@ function rolloutKey(parsed: ParsedMsg): string {
     ?? parsed.contextId
     ?? parsed.sessionId
     ?? parsed.text
+}
+
+function debugA2ARouter(message: string): void {
+  if (process.env.LOOPAT_A2A_ROUTER_DEBUG === "1") console.info(message)
 }
 
 export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA2ATurn {
@@ -324,7 +326,7 @@ export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA
     profiles: cfg.profiles,
   })
   if (route.intent === "general") return { text: parsed.text, audience: route.audience }
-  console.info(`[a2a:router] profile=${route.profile} intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} rollout=${percent}% bucket=${bucket} missing=${route.missingParams.join(",") || "none"}`)
+  debugA2ARouter(`[a2a:router] profile=${route.profile} intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} rollout=${percent}% bucket=${bucket} missing=${route.missingParams.join(",") || "none"}`)
   return { text: route.prompt, route, audience: route.audience }
 }
 

@@ -8,11 +8,18 @@ export type TurnExecutionPolicy = {
 }
 
 function inputStringField(input: unknown, field: string): string {
-  if (!input || typeof input !== "object") return ""
+  if (!input || typeof input !== "object" || Array.isArray(input)) return ""
   const value = (input as Record<string, unknown>)[field]
   return typeof value === "string" ? value : ""
 }
 
+/**
+ * Returns a denial message when an A2A turn-level execution policy blocks a
+ * tool call. `deniedTools` blocks exact tool names, `allowedTools` optionally
+ * restricts exact tool names, `allowedSkills` whitelists Skill tool ids,
+ * `allowedMcpPrefixes` scopes MCP tool names by prefix, and `maxToolCalls`
+ * enforces a hard per-turn budget.
+ */
 export function executionPolicyDenial(
   policy: TurnExecutionPolicy | undefined,
   toolName: string,
@@ -20,6 +27,9 @@ export function executionPolicyDenial(
   toolCallNumber: number,
 ): string | null {
   if (!policy) return null
+  if (policy.maxToolCalls !== undefined && policy.maxToolCalls <= 0) {
+    return `Invalid maxToolCalls value (${policy.maxToolCalls}). Stop using tools and answer from collected evidence.`
+  }
   // PreToolUse increments before calling this helper, so maxToolCalls=N allows
   // calls 1..N and rejects the N+1th call.
   if (typeof policy.maxToolCalls === "number" && toolCallNumber > policy.maxToolCalls) {

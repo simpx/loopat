@@ -59,8 +59,46 @@ const GENERIC_REQUEST_ID_MIN_LENGTH = 24
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
 const CHATCMPL_RE = /\bchatcmpl-[a-z0-9-]+\b/gi
 const LABELED_REQUEST_ID_RE = /(?:request[_\s-]?id|requestid|x-request-id|请求\s*id|请求ID|请求号|请求)\s*(?:的[\u4e00-\u9fa5a-z0-9_\s-]*)?[:：]?\s*(chatcmpl-[a-z0-9-]+|[a-z0-9][a-z0-9_-]{7,}(?:-[a-z0-9_-]{2,})*)/gi
-const MODEL_PREFIX_RE = /\b(?:qwen|glm|deepseek|llama|kimi|wan|qwq|baichuan|yi|minimax|doubao)[a-z0-9._-]*\b/gi
-const REGION_RE = /\b(?:cn|us|ap|eu|me|sa)-[a-z0-9-]+\b/gi
+const MODEL_PREFIXES = ["qwen", "glm", "deepseek", "llama", "kimi", "wan", "qwq", "baichuan", "yi", "minimax", "doubao"] as const
+const MODEL_PREFIX_RE = new RegExp(`\\b(?:${MODEL_PREFIXES.join("|")})(?=[0-9._-])[a-z0-9._-]*\\b`, "gi")
+const REGION_CANDIDATE_RE = /\b(?:cn|us|ap|eu|me|sa)-[a-z0-9-]+\b/gi
+const KNOWN_REGIONS = new Set([
+  "cn-qingdao",
+  "cn-beijing",
+  "cn-zhangjiakou",
+  "cn-huhehaote",
+  "cn-wulanchabu",
+  "cn-hangzhou",
+  "cn-shanghai",
+  "cn-shenzhen",
+  "cn-heyuan",
+  "cn-guangzhou",
+  "cn-chengdu",
+  "cn-hongkong",
+  "ap-southeast-1",
+  "ap-southeast-2",
+  "ap-southeast-3",
+  "ap-southeast-5",
+  "ap-southeast-6",
+  "ap-southeast-7",
+  "ap-southeast-8",
+  "ap-northeast-1",
+  "ap-northeast-2",
+  "ap-south-1",
+  "ap-east-1",
+  "us-east-1",
+  "us-west-1",
+  "eu-central-1",
+  "eu-west-1",
+  "me-east-1",
+  "me-central-1",
+  "sa-east-1",
+])
+const EXPLICIT_TIME_RANGE_RE = /(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}\s*)?(\d{1,2}):(\d{2})\s*(?:~|～|-|—|至|到)\s*(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}\s*)?(\d{1,2}):(\d{2})/
+const MAX_LABELED_MATCHES = 50
+const MAX_RELATIVE_MINUTES = 60 * 24 * 365
+const MAX_RELATIVE_HOURS = 24 * 365
+const MAX_RELATIVE_DAYS = 365
 
 const CUSTOMER_SUPPORT_SKILLS = new Set([
   "request_error_triage",
@@ -105,10 +143,23 @@ function unique(values: string[]): string[] {
   return [...new Set(values.map((value) => value.trim()).filter(Boolean))]
 }
 
+function isKnownRegion(region: string): boolean {
+  const normalized = region.toLowerCase()
+  return KNOWN_REGIONS.has(normalized)
+    || /^cn-[a-z0-9-]+-finance-\d+$/.test(normalized)
+    || /^cn-[a-z0-9-]+-gov-\d+$/.test(normalized)
+}
+
+function validClock(hour: string, minute: string): boolean {
+  const h = Number(hour)
+  const m = Number(minute)
+  return Number.isInteger(h) && Number.isInteger(m) && h >= 0 && h <= 23 && m >= 0 && m <= 59
+}
+
 function extractLabeledValues(text: string, key: string): string[] {
   const escaped = key.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const re = new RegExp(`^\\s*-?\\s*${escaped}\\s*:\\s*(.+)$`, "gim")
-  return [...text.matchAll(re)].flatMap((match) => match[1].split(/[,\s]+/))
+  return [...text.matchAll(re)].slice(0, MAX_LABELED_MATCHES).flatMap((match) => match[1].split(/[,\s]+/))
 }
 
 function extractLabeledRaw(text: string, key: string): string | undefined {
@@ -149,10 +200,10 @@ function extractRequestIds(text: string): string[] {
 
 function extractRegions(text: string): string[] {
   return unique([
-    ...(text.match(REGION_RE) ?? []),
+    ...(text.match(REGION_CANDIDATE_RE) ?? []),
     ...extractLabeledValues(text, "region"),
     ...extractLabeledValues(text, "regions"),
-  ])
+  ].filter(isKnownRegion))
 }
 
 function extractTimeRange(text: string): string | undefined {
@@ -160,8 +211,8 @@ function extractTimeRange(text: string): string | undefined {
     ?? extractLabeledRaw(text, "timeRange")
   if (labeled) return labeled
 
-  const explicitRange = text.match(/(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}\s*)?\d{1,2}:\d{2}\s*(?:~|～|-|—|至|到)\s*(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}\s*)?\d{1,2}:\d{2}/)
-  if (explicitRange) return explicitRange[0]
+  const explicitRange = text.match(EXPLICIT_TIME_RANGE_RE)
+  if (explicitRange && validClock(explicitRange[1], explicitRange[2]) && validClock(explicitRange[3], explicitRange[4])) return explicitRange[0]
 
   const relative = text.match(/(?:今天|今日|昨天|昨日|最近|近)\s*(?:上午|下午|晚上|\d+\s*(?:分钟|小时|天))?/)
   return relative?.[0]
@@ -185,6 +236,10 @@ function resolveRelativeRange(timeRange: string | undefined, now: Date): string 
   const match = timeRange.match(/(?:最近|近)\s*(\d+)\s*(分钟|小时|天)/)
   if (!match) return undefined
   const amount = Number(match[1])
+  const maxAmount = match[2] === "分钟" ? MAX_RELATIVE_MINUTES : match[2] === "小时" ? MAX_RELATIVE_HOURS : MAX_RELATIVE_DAYS
+  if (!Number.isSafeInteger(amount) || amount <= 0 || amount > maxAmount) {
+    return `Relative time range "${timeRange}" is outside the supported diagnostic bound (${MAX_RELATIVE_DAYS} days max). Do not query; answer that the caller must provide a narrower time range.`
+  }
   const unitMs = match[2] === "分钟" ? 60_000 : match[2] === "小时" ? 3_600_000 : 86_400_000
   const start = new Date(now.getTime() - amount * unitMs)
   return `Resolved time range: from_epoch=${Math.floor(start.getTime() / 1000)}, to_epoch=${Math.floor(now.getTime() / 1000)}; ${A2A_DIAGNOSTIC_TIME_ZONE}=${formatCst(start)} ~ ${formatCst(now)}. Use exactly these epoch values for MCP calls and exactly this clock label in the answer.`
@@ -276,6 +331,8 @@ function audienceBoundary(audience: A2AExecutionAudience): string {
   return "Audience boundary: default A2A answer. Keep internal evidence minimal and redact secrets."
 }
 
+// These defaults are part of the A2A diagnostic profile contract: the router
+// should give repeatable guidance for the same support case across dev/pre/prod.
 const TEMPLATE_BY_INTENT: Record<Exclude<A2AExecutionIntent, "general">, string> = {
   model_availability: `
 Execution template: model availability
