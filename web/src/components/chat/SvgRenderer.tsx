@@ -3,6 +3,7 @@
 import { ExternalLinkIcon, LinkIcon } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
+import copyToClipboard from "copy-to-clipboard";
 import { sanitizeSvg } from "@/lib/sanitizeSvg";
 import { useTranslation } from "react-i18next"
 
@@ -132,7 +133,7 @@ export const SvgRenderer = ({ node, children, ...rest }: SvgRendererProps) => {
             <button
               type="button"
               onClick={() => {
-                void navigator.clipboard?.writeText(menu.url);
+                copyToClipboard(menu.url);
                 setMenu(null);
               }}
               className="flex w-full items-center gap-2 px-3 py-1.5 text-left text-gray-700 hover:bg-gray-100"

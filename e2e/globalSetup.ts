@@ -14,7 +14,7 @@ import { tmpdir } from "node:os";
 const META = join(import.meta.dirname, ".test-meta.json");
 
 const TEST_USER = "test";
-const TEST_PASSWORD = "test123";
+const TEST_PASSWORD = "test1234";
 
 const LOOPS = [
   { title: "测试任务：修复登录页bug", archive: false, rfd: false },

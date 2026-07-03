@@ -4,6 +4,7 @@ import { CheckIcon, CopyIcon, DownloadIcon } from "lucide-react";
 import { useRef, useState } from "react";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next"
+import copyToClipboard from "copy-to-clipboard";
 
 type TableProps = React.ComponentProps<"table"> & { node?: unknown };
 
@@ -60,7 +61,7 @@ export const TableWithToolbar = ({ node, className, ...props }: TableProps) => {
           }),
         ]);
       } else {
-        await navigator.clipboard.writeText(markdown);
+        copyToClipboard(markdown);
       }
       setCopied(true);
       setTimeout(() => setCopied(false), 2000);
