@@ -1038,11 +1038,14 @@ class LoopSession {
         if (msg.type === "result" && (msg as any).modelUsage) {
           this.persistUsage(msg as any)
         }
-        // SDK producing output = active turn. Refresh LRU timestamp so
-        // gcIdleContainers won't pick this loop mid-turn (defense-in-depth
-        // alongside the isBusy check — busy guards the generating window,
-        // this guards the just-finished-but-user-still-around window).
-        touchActivity(this.id)
+        // Refresh LRU timestamp ONLY on turn-end (result), not every chunk.
+        // Reason: a long assistant turn emits dozens of chunks/sec (text,
+        // tool_use, tool_result, thinking) — calling touchActivity on each
+        // is a hot-path map.set with no semantic gain, since isBusy() already
+        // protects the generating window. The "just-finished, user still
+        // around" window is exactly msg.type === "result" — one touch per
+        // turn is enough.
+        if (msg.type === "result") touchActivity(this.id)
         this.broadcast(msg)
         this.updateStatus(msg)
       }

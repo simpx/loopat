@@ -6,8 +6,12 @@
  * module load time).
  */
 import { test, expect, describe, beforeEach } from "bun:test"
+import { mkdirSync } from "node:fs"
 
 process.env.LOOPAT_HOME ??= `/tmp/loopat-gc-test-${process.pid}`
+// waitForIpSlot calls setLoopPhase → save() writes loop-status.json into
+// LOOPAT_HOME. The dir must exist or save() throws ENOENT.
+mkdirSync(process.env.LOOPAT_HOME, { recursive: true })
 
 const {
   pickGcVictims,
@@ -15,8 +19,12 @@ const {
   markActive,
   markInactive,
   registerBusyChecker,
+  waitForIpSlot,
   _resetActivityRegistryForTests,
   _resetBusyCheckersForTests,
+  _isLoopBusyForTests,
+  _setRunPodmanForTests,
+  _setWaitDepsForTests,
   _getLastActivityAtForTests,
   _setLastActivityAtForTests,
 } = await import("../src/podman")
@@ -28,7 +36,16 @@ const HOUR = 60 * MIN
 beforeEach(() => {
   _resetActivityRegistryForTests()
   _resetBusyCheckersForTests()
+  // Restore real runPodman / wait deps in case a previous test installed
+  // mocks — without this, mock state leaks across tests.
+  _setRunPodmanForTests(null)
+  _setWaitDepsForTests({})
 })
+
+// Helper: the IP-exhaustion error string podman emits when the /24 is full.
+const IP_EXHAUSTED_STDERR =
+  "failed to allocate for range 0: no IP addresses available in range set: 10.89.1.1-10.89.1.254"
+const NON_IP_STDERR = "Error: container_linux.go: OOMKilled"
 
 describe("pickGcVictims", () => {
   test("returns empty when no loops have lastActivityAt", () => {
@@ -178,21 +195,90 @@ describe("registerBusyChecker", () => {
       .toEqual(["free"])
   })
 
-  test("multiple checkers are ORed / unioned (any true = busy)", () => {
+  test("multiple checkers are ORed / unioned via isLoopBusy (any true = busy)", () => {
+    // Register two checkers: one always-false, one that flags "second" as busy.
+    // Verify the real isLoopBusy predicate (not a hand-rolled combined fn)
+    // returns true iff ANY checker returns true — this is the registerBusyChecker
+    // contract.
     registerBusyChecker(() => false) // never busy
     registerBusyChecker((id) => id === "second") // second is busy
+
+    expect(_isLoopBusyForTests("first")).toBe(false)  // both checkers false → not busy
+    expect(_isLoopBusyForTests("second")).toBe(true)  // one checker true → busy
+    expect(_isLoopBusyForTests("nonexistent")).toBe(false) // no checker says true
+
+    // End-to-end: pickGcVictims with the REAL isLoopBusy should skip "second".
     _setLastActivityAtForTests("first", Date.now() - 5 * HOUR)
     _setLastActivityAtForTests("second", Date.now() - 5 * HOUR)
     const snap = new Map<string, number>([
       ["first", _getLastActivityAtForTests("first")!],
       ["second", _getLastActivityAtForTests("second")!],
     ])
-    // Combine both checkers (simulating how isLoopBusy ORs them — any true = busy)
-    const combined = (id: string) => {
-      // Reproduce isLoopBusy's "any true = busy" semantics
-      return false || (id === "second")
-    }
-    expect(pickGcVictims(["first", "second"], snap, combined, 2 * HOUR, Date.now()))
+    // Pass the real isLoopBusy by reading it through the test helper — since
+    // pickGcVictims takes a predicate, we wire it through _isLoopBusyForTests.
+    expect(pickGcVictims(["first", "second"], snap, _isLoopBusyForTests, 2 * HOUR, Date.now()))
       .toEqual(["first"])
+  })
+})
+
+describe("waitForIpSlot", () => {
+  test("returns true + pushes 'Sandbox 已启动' when podman start succeeds", async () => {
+    const progress: string[] = []
+    // Mock runPodman: first "start" succeeds (code 0).
+    _setRunPodmanForTests(async () => ({ stdout: "", stderr: "", code: 0 }))
+    // Mock GC + prune to no-op (don't touch real podman).
+    _setWaitDepsForTests({
+      gcIdle: async () => 0,
+      prune: async () => [],
+    })
+
+    const ok = await waitForIpSlot("loopA", "loopat-test-loopA", 10_000, {
+      onProgress: (m) => progress.push(m),
+    })
+
+    expect(ok).toBe(true)
+    expect(progress).toContain("Sandbox 已启动")
+    expect(progress.some((m) => m.includes("IP 池耗尽"))).toBe(true)
+  })
+
+  test("returns false on deadline expiry when start keeps failing with IP error", async () => {
+    const progress: string[] = []
+    let startCalls = 0
+    // Mock runPodman: every "start" fails with IP exhaustion.
+    _setRunPodmanForTests(async () => {
+      startCalls++
+      return { stdout: "", stderr: IP_EXHAUSTED_STDERR, code: 125 }
+    })
+    _setWaitDepsForTests({
+      gcIdle: async () => 0,  // GC never finds a victim
+      prune: async () => [],
+    })
+
+    // Tight deadline + tight retry so the test runs in <1s. The retry loop
+    // uses IP_WAIT_RETRY_MS (read at module load), so we can't shrink it
+    // here — but with deadline=200ms the loop exits after ~1 iteration.
+    const ok = await waitForIpSlot("loopB", "loopat-test-loopB", 200, {
+      onProgress: (m) => progress.push(m),
+    })
+
+    expect(ok).toBe(false)
+    expect(startCalls).toBeGreaterThanOrEqual(1)
+    // Progress should have been pushed at least once (the "IP 池耗尽" entry).
+    expect(progress.some((m) => m.includes("IP 池耗尽") || m.includes("等待 IP 资源"))).toBe(true)
+  })
+
+  test("throws when podman start fails with a non-IP error", async () => {
+    // Mock runPodman: returns a non-IP error (e.g. OOMKilled). The wait loop
+    // must throw the original stderr so the caller surfaces the real cause
+    // instead of misreporting "IP exhausted, timed out".
+    _setRunPodmanForTests(async () => ({ stdout: "", stderr: NON_IP_STDERR, code: 137 }))
+    _setWaitDepsForTests({
+      gcIdle: async () => 0,
+      prune: async () => [],
+    })
+
+    await expect(
+      waitForIpSlot("loopC", "loopat-test-loopC", 10_000),
+    ).rejects.toThrow(/non-IP error/)
   })
 })

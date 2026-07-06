@@ -1023,13 +1023,16 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
   v1.post("/loops/:id/messages", requireApiAuth, async (c) => {
     const userId = c.get("userId") as string
     const id = loopIdFromApi(c.req.param("id") ?? "")
-    // A2A request = external agent driving this loop. Count as user activity
-    // so gcIdleContainers won't reclaim it mid-request (the A2A caller is
-    // still waiting on the SSE stream).
-    touchActivity(id)
     if (!(await loopExists(id))) {
       return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     }
+    // A2A request = external agent driving this loop. Count as user activity
+    // so gcIdleContainers won't reclaim it mid-request (the A2A caller is
+    // still waiting on the SSE stream). Touch AFTER loopExists + ownership
+    // checks — a stale/deleted loop id shouldn't pollute the lastActivityAt
+    // map (it would never be cleaned up since the loop isn't in `running`
+    // for gcIdleContainers to consider).
+    touchActivity(id)
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
@@ -1255,12 +1258,12 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const id = loopIdFromApi(c.req.param("id") ?? "")
     const choiceId = c.req.param("choiceId") ?? ""
     const toolUseId = choiceIdFromApi(choiceId)
-    // A2A answering a permission/question = active engagement. Refresh LRU.
-    touchActivity(id)
-
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    // A2A answering a permission/question = active engagement. Refresh LRU.
+    // Touch AFTER loopExists + ownership — see /messages endpoint for why.
+    touchActivity(id)
 
     const body = await c.req.json().catch(() => ({}))
     const session = getSession(id)
@@ -1295,10 +1298,10 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
   v1.post("/loops/:id/interrupt", requireApiAuth, async (c) => {
     const userId = c.get("userId") as string
     const id = loopIdFromApi(c.req.param("id") ?? "")
-    touchActivity(id) // user-initiated interrupt = active engagement
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    touchActivity(id) // user-initiated interrupt = active engagement (after existence + ownership checks)
     const session = getSession(id)
     const runtime = rt(id)
     const turnId = runtime.currentTurnId

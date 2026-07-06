@@ -65,7 +65,7 @@ import { hostExecDir, writeHostShims } from "./host-exec"
 import { resolveSandboxClaudeBinary } from "./claude-binary"
 import { parse as tomlParse, stringify as tomlStringify } from "smol-toml"
 import { withSpan } from "./tracer"
-import { setLoopPhase } from "./loop-status"
+import { setLoopPhase, getLoopPhase } from "./loop-status"
 
 const execFileP = promisify(execFile)
 
@@ -1818,6 +1818,49 @@ export function _resetBusyCheckersForTests(): void {
   busyCheckers.length = 0
 }
 
+/** Test-only: invoke the real isLoopBusy predicate (AND of all registered
+ *  busyCheckers via some()). Used by sandbox-gc.test.ts to verify the
+ *  registerBusyChecker contract — multiple checkers, any true = busy. */
+export function _isLoopBusyForTests(loopId: string): boolean {
+  return isLoopBusy(loopId)
+}
+
+// Test-only: override runPodman for waitForIpSlot tests. The default (real)
+// runPodman spawns the podman binary, which is unusable for deterministic
+// unit tests of the retry/timeout/throw logic. Set to null to restore.
+let _runPodmanOverride: ((args: string[], opts?: { allowFail?: boolean }) => Promise<{ stdout: string; stderr: string; code: number }>) | null = null
+
+/** Test-only: install a fake runPodman. Pass null to restore the real one. */
+export function _setRunPodmanForTests(fn: typeof _runPodmanOverride): void {
+  _runPodmanOverride = fn
+}
+
+// Test-only: override gcIdleContainers + pruneOrphanCniLeases so waitForIpSlot
+// tests can drive the retry loop deterministically without hitting real podman.
+// Both default to the real functions; pass null to restore.
+let _gcIdleOverride: ((thresholdMs: number, excludeLoopId?: string) => Promise<number>) | null = null
+let _pruneOverride: (() => Promise<string[]>) | null = null
+
+/** Test-only: install fake gcIdleContainers / pruneOrphanCniLeases. */
+export function _setWaitDepsForTests(opts: {
+  gcIdle?: (thresholdMs: number, excludeLoopId?: string) => Promise<number>
+  prune?: () => Promise<string[]>
+}): void {
+  _gcIdleOverride = opts.gcIdle ?? null
+  _pruneOverride = opts.prune ?? null
+}
+
+// Internal: the runPodman indirection so tests can intercept. Used by
+// waitForIpSlot (the only caller in the wait path). Other call sites
+// (ensureContainer, gcIdleContainers, etc.) still hit the real runPodman.
+async function _runPodmanForWait(
+  args: string[],
+  opts: { allowFail?: boolean } = {},
+): Promise<{ stdout: string; stderr: string; code: number }> {
+  if (_runPodmanOverride) return _runPodmanOverride(args, opts)
+  return runPodman(args, opts)
+}
+
 // ── idle container reaper (backstop) ──────────────────────────────────────
 // The per-source idle-stop above is only correct if every teardown path
 // faithfully calls markInactive. A single missed release ("stale source")
@@ -2098,20 +2141,33 @@ export async function waitForIpSlot(
   progress?: { onProgress?: (msg: string) => void },
 ): Promise<boolean> {
   const deadline = Date.now() + deadlineMs
-  setLoopPhase(loopId, "waiting")
+  // Remember the pre-wait phase so we can restore it on exit. A loop that's
+  // still "preparing" (image build in progress) and briefly enters the IP-wait
+  // queue would otherwise be flipped to "ready" on exit, hiding the build
+  // overlay prematurely. Only flip to "waiting" if currently "ready"/undefined;
+  // if "preparing", leave the build overlay up and just let progress messages
+  // flow alongside.
+  const prevPhase = getLoopPhase(loopId)
+  if (prevPhase !== "preparing") setLoopPhase(loopId, "waiting")
   progress?.onProgress?.("IP 池耗尽,排队等待(IP 释放后将自动启动)…")
   try {
     while (Date.now() < deadline) {
       // GC is best-effort acceleration — it reclaims the most-idle victims
       // so the next `podman start` has a chance. Don't gate the retry on it
       // (see function doc): other paths free IPs too.
-      try { await gcIdleContainers(GC_IDLE_THRESHOLD_MS, loopId) } catch {}
+      try {
+        if (_gcIdleOverride) await _gcIdleOverride(GC_IDLE_THRESHOLD_MS, loopId)
+        else await gcIdleContainers(GC_IDLE_THRESHOLD_MS, loopId)
+      } catch {}
       // pruneOrphanCniLeases covers stop-time CNI DEL failures (iptables
       // busy, etc) — a container that exited cleanly may still hold a lease
       // file, and that's exactly the case where `podman start` would say
       // "duplicate allocation" but GC finds nothing to stop.
-      try { await pruneOrphanCniLeases() } catch {}
-      const r = await runPodman(["start", name], { allowFail: true })
+      try {
+        if (_pruneOverride) await _pruneOverride()
+        else await pruneOrphanCniLeases()
+      } catch {}
+      const r = await _runPodmanForWait(["start", name], { allowFail: true })
       if (r.code === 0) {
         progress?.onProgress?.("Sandbox 已启动")
         return true
@@ -2133,14 +2189,19 @@ export async function waitForIpSlot(
       const remaining = Math.max(0, deadline - Date.now())
       const remainingSec = Math.max(1, Math.round(remaining / 1000))
       progress?.onProgress?.(`等待 IP 资源(剩余 ${remainingSec}s,每 ${Math.round(IP_WAIT_RETRY_MS / 1000)}s 重试)…`)
-      await new Promise((r) => setTimeout(r, IP_WAIT_RETRY_MS))
+      // Cap the sleep at the remaining deadline so a tight deadline exits
+      // promptly (otherwise a 200ms deadline would still wait 5s on the
+      // default retry interval). Never sleep less than 1ms.
+      const sleepMs = Math.min(IP_WAIT_RETRY_MS, Math.max(1, deadline - Date.now()))
+      await new Promise((r) => setTimeout(r, sleepMs))
     }
     return false
   } finally {
-    // Whether we succeeded (ready) or timed out / threw (still ready from
-    // the UI's perspective — the caller will surface an error, no point
-    // staying in "waiting" phase forever).
-    setLoopPhase(loopId, "ready")
+    // Restore the pre-wait phase. If we entered as "preparing" (image build
+    // still going), keep it — the build path will flip to "ready" when done.
+    // If we entered as "ready"/undefined, flip back to "ready" (the wait is
+    // over, success or timeout).
+    if (prevPhase !== "preparing") setLoopPhase(loopId, "ready")
   }
 }
 
@@ -2149,10 +2210,14 @@ export async function waitForIpSlot(
  *  minutes, plus the count of loops under each threshold bucket. No-op if
  *  podman query fails (never block the wait path on diagnostics). */
 async function logIdleDistribution(_requesterLoopId: string, topN: number): Promise<void> {
-  const running = await runningWorkspaceLoopIds()
-  if (!running || running.length === 0) return
-  const now = Date.now()
-  const idles: Array<{ id: string; idleMin: number }> = []
+  // Diagnostics only — never let this throw into the wait path. A test
+  // environment without podman installed, or a transient podman failure,
+  // would otherwise abort the retry loop.
+  try {
+    const running = await runningWorkspaceLoopIds()
+    if (!running || running.length === 0) return
+    const now = Date.now()
+    const idles: Array<{ id: string; idleMin: number }> = []
   for (const id of running) {
     const last = registry.lastActivityAt.get(id)
     if (last === undefined) continue
@@ -2177,6 +2242,9 @@ async function logIdleDistribution(_requesterLoopId: string, topN: number): Prom
     `buckets <5min=${b.under5} 5-30min=${b["5to30"]} 30-120min=${b["30to120"]} >120min=${b.over120}; ` +
     `top${topN} oldest: ${top}`,
   )
+  } catch (e: any) {
+    // Swallow — see comment at top of function.
+  }
 }
 
 // ── exec into the container ───────────────────────────────────────────────

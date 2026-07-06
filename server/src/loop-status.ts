@@ -80,6 +80,14 @@ export function setLoopPhase(loopId: string, phase: "preparing" | "ready" | "wai
   }
 }
 
+/** Read a loop's current phase. Used by waitForIpSlot to remember the
+ *  pre-wait phase and restore it on exit (so "preparing" isn't clobbered to
+ *  "ready" when a sandbox that's still building its image briefly enters
+ *  the IP-wait queue). */
+export function getLoopPhase(loopId: string): "preparing" | "ready" | "waiting" | undefined {
+  return cache[loopId]?.phase
+}
+
 export function markLoopViewed(loopId: string) {
   if (cache[loopId]) {
     cache[loopId].viewed = true

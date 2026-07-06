@@ -212,12 +212,25 @@ export function detachTerm(loopId: string, ws: WSContext) {
   }
 }
 
+// Per-loop touch throttle for keystroke-driven activity. PTY input fires
+// writeTerm on every byte (every keystroke, every paste chunk, arrow-key
+// escape sequences); calling touchActivity (a Map.set + Date.now) on each is
+// a hot-path cost with no semantic gain — once a second is enough to mark
+// the loop "recently active" for GC purposes. 1s chosen as the floor because
+// GC threshold is in hours, so sub-second granularity is pointless.
+const _termTouchLastAt = new Map<string, number>()
+const TERM_TOUCH_THROTTLE_MS = 1000
+
 export function writeTerm(loopId: string, data: string) {
   const t = terms.get(loopId)
   if (!t) return
-  // User keystroke = definitive activity; refreshes the LRU timestamp so
-  // gcIdleContainers won't pick this loop even if idle-stop failed to arm.
-  touchActivity(loopId)
+  // Throttled: only refresh lastActivityAt at most once per second. The
+  // proc.write below is the actual work; the timestamp is bookkeeping.
+  const now = Date.now()
+  if (now - (_termTouchLastAt.get(loopId) ?? 0) >= TERM_TOUCH_THROTTLE_MS) {
+    _termTouchLastAt.set(loopId, now)
+    touchActivity(loopId)
+  }
   t.proc.write(data)
 }
 
