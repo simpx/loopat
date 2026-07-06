@@ -1171,7 +1171,12 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       }, 15_000)
 
       if (!isReplay) {
-        session.sendUserText(content, permissionMode, images, executionPolicy).catch(async (e: any) => {
+        // A2A callers get a 60s IP-wait cap: their HTTP client typically
+        // times out around then, and we'd waste the remaining 29min of the
+        // 30min default waiting on a slot the client will never read. PTY/SDK
+        // callers (front-end chat) go through session.ts's own sendUserText
+        // without this arg and keep the 30min default.
+        session.sendUserText(content, permissionMode, images, executionPolicy, 60_000).catch(async (e: any) => {
           await emit({ event: "error", data: { code: "send_failed", message: e?.message ?? String(e) } })
           finishStream()
         })

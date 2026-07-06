@@ -178,7 +178,7 @@ describe("registerBusyChecker", () => {
       .toEqual(["free"])
   })
 
-  test("multiple checkers are ANDed (any true = busy)", () => {
+  test("multiple checkers are ORed / unioned (any true = busy)", () => {
     registerBusyChecker(() => false) // never busy
     registerBusyChecker((id) => id === "second") // second is busy
     _setLastActivityAtForTests("first", Date.now() - 5 * HOUR)
@@ -187,7 +187,7 @@ describe("registerBusyChecker", () => {
       ["first", _getLastActivityAtForTests("first")!],
       ["second", _getLastActivityAtForTests("second")!],
     ])
-    // Combine both checkers (simulating how isLoopBusy ANDs them)
+    // Combine both checkers (simulating how isLoopBusy ORs them — any true = busy)
     const combined = (id: string) => {
       // Reproduce isLoopBusy's "any true = busy" semantics
       return false || (id === "second")

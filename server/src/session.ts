@@ -302,6 +302,11 @@ class LoopSession {
   private currentPermissionMode: SdkPermissionMode = "bypassPermissions"
   private currentExecutionPolicy: TurnExecutionPolicy | undefined
   private currentToolCalls = 0
+  /** Per-request IP-wait override (ms). Set by sendUserText when the caller
+   *  is A2A (short timeout — their client gives up fast); cleared by
+   *  ensureStarted after one use so subsequent turns use the default. PTY/SDK
+   *  callers never set this and get LOOPAT_IP_WAIT_MS (default 30min). */
+  private _ipWaitMsOverride: number | undefined
   private currentGoal: string | null = null
   private goalSetAt: string | null = null
   private goalStatus: "active" | "completed" | null = null
@@ -636,6 +641,11 @@ class LoopSession {
     // Ensure the per-loop podman container exists and is running. Idempotent:
     // if the container is already up with the same config-hash, no-op.
     let building = false
+    // Pick up the per-request IP-wait override (set by A2A sendUserText) and
+    // clear it so subsequent turns use the default. A2A callers want a short
+    // timeout (60s); PTY/SDK callers never set it.
+    const ipWaitMs = this._ipWaitMsOverride
+    this._ipWaitMsOverride = undefined
     await ensureContainer({
       loopId,
       createdBy: driver,
@@ -644,6 +654,7 @@ class LoopSession {
       repo: meta.repo,
       extraEnv: baseLoopEnv,
       ephemeralPorts: loopEphemeralPorts(meta),
+      ipWaitMs,
     }, {
       onProgress: (msg) => {
         if (!building) { building = true; setLoopPhase(loopId, "preparing") }
@@ -1437,7 +1448,11 @@ class LoopSession {
     this.persist(msg)
   }
 
-  async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[], executionPolicy?: TurnExecutionPolicy) {
+  async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[], executionPolicy?: TurnExecutionPolicy, ipWaitMs?: number) {
+    // A2A callers pass ipWaitMs (e.g. 60_000) so the sandbox-start IP-wait
+    // doesn't outlive their client's timeout. PTY/SDK callers omit it.
+    // Picked up by ensureStarted on the next spawn, then cleared.
+    if (ipWaitMs !== undefined) this._ipWaitMsOverride = ipWaitMs
     // User-initiated chat = activity. Refreshes the LRU timestamp even if
     // the message lands in the queue (queued means user is actively using
     // the loop, just hitting it faster than it can drain).

@@ -65,6 +65,7 @@ import { hostExecDir, writeHostShims } from "./host-exec"
 import { resolveSandboxClaudeBinary } from "./claude-binary"
 import { parse as tomlParse, stringify as tomlStringify } from "smol-toml"
 import { withSpan } from "./tracer"
+import { setLoopPhase } from "./loop-status"
 
 const execFileP = promisify(execFile)
 
@@ -157,6 +158,11 @@ export type ContainerOptions = {
    *  port. Host port is queried via `podman port` after start. Changing
    *  this list shifts the config hash → container recreate. */
   ephemeralPorts?: { internalPort: number; protocol?: "tcp" | "udp" }[]
+  /** Override the IP-slot wait timeout for this container. A2A callers
+   *  should pass 60_000 (their client times out fast); PTY/SDK callers
+   *  leave undefined to use LOOPAT_IP_WAIT_MS (default 30min). See
+   *  startContainerResilient + waitForIpSlot. */
+  ipWaitMs?: number
 }
 
 /**
@@ -1477,6 +1483,7 @@ async function startContainerResilient(
   tag: string,
   createArgs: string[],
   progress?: { onProgress?: (msg: string) => void },
+  ipWaitMs?: number,
 ): Promise<void> {
   const name = containerName(loopId)
   let r = await runPodman(["start", name], { allowFail: true })
@@ -1541,10 +1548,13 @@ async function startContainerResilient(
   // No idle container to GC (or GC succeeded but the IP still didn't free —
   // e.g. stop-time CNI DEL failed and pruneOrphanCniLeases couldn't clean it
   // either). Park in the wait queue: poll GC + retry until a slot opens or
-  // the deadline expires. A2A callers should set a short deadline (60s) so
-  // they get a clear error instead of hanging; PTY/SDK callers use 30min.
-  const WAIT_TIMEOUT_MS = Number(process.env.LOOPAT_IP_WAIT_MS) || 30 * 60 * 1000
-  progress?.onProgress?.("正在排队等待 IP 资源(其他沙箱释放后将自动启动)…")
+  // the deadline expires. The deadline comes from ContainerOptions.ipWaitMs
+  // (A2A callers pass 60s; PTY/SDK callers leave undefined → DEFAULT_IP_WAIT_MS
+  // = 30min, or LOOPAT_IP_WAIT_MS env override).
+  const WAIT_TIMEOUT_MS = ipWaitMs ?? DEFAULT_IP_WAIT_MS
+  // waitForIpSlot pushes its own "IP 池耗尽,排队等待…" progress on entry,
+  // so don't double-broadcast here — the UI would flicker between two
+  // near-identical messages.
   const ok = await waitForIpSlot(loopId, name, WAIT_TIMEOUT_MS, progress)
   if (!ok) {
     throw new Error(
@@ -1623,7 +1633,7 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
     } else {
       // Hash matches; just (re)start (self-healing against stale IP leases).
       console.log(`[podman:${tag}] restarting stopped container`)
-      await startContainerResilient(opts.loopId, tag, createArgs, progress)
+      await startContainerResilient(opts.loopId, tag, createArgs, progress, opts.ipWaitMs)
       return
     }
   }
@@ -1631,7 +1641,7 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   progress?.onProgress?.("Creating sandbox container…")
   await runPodman(["create", ...createArgs])
   progress?.onProgress?.("Starting sandbox container…")
-  await startContainerResilient(opts.loopId, tag, createArgs, progress)
+  await startContainerResilient(opts.loopId, tag, createArgs, progress, opts.ipWaitMs)
   }) // end withSpan("ensureContainer")
 }
 
@@ -1729,6 +1739,26 @@ export function markInactive(loopId: string, source: string): void {
   scheduleIdleStop(loopId)
 }
 
+/** Force-release every activity source for a loop WITHOUT scheduling an
+ *  idle-stop timer. Used by gcIdleContainers right before `podman stop` —
+ *  the container is being stopped *now*, so a 30min idle-timer would be
+ *  redundant at best and actively harmful if it fires later (after a user
+ *  has re-attached and restarted the container, the stale timer would stop
+ *  it out from under them). Clears the source set + any pending idle-timer
+ *  in one shot. */
+function forceReleaseAllSources(loopId: string): void {
+  const set = registry.active.get(loopId)
+  if (set) {
+    set.clear()
+    registry.active.delete(loopId)
+  }
+  const t = registry.idleTimers.get(loopId)
+  if (t) {
+    clearTimeout(t)
+    registry.idleTimers.delete(loopId)
+  }
+}
+
 function scheduleIdleStop(loopId: string): void {
   const existing = registry.idleTimers.get(loopId)
   if (existing) clearTimeout(existing)
@@ -1823,8 +1853,9 @@ const busyCheckers: BusyChecker[] = []
 
 /** Register a predicate reporting whether a loop is currently too busy to be
  *  GC'd (e.g. SDK generating, A2A turn in flight). Returns true = "do not
- *  stop this container". Idempotent; multiple checkers are ANDed (any true
- *  = busy). */
+ *  stop this container". Idempotent; multiple checkers are ORed / unioned
+ *  (any true = busy — a loop is protected if ANY registered source considers
+ *  it busy, so default-safe checkers should return true on uncertainty). */
 export function registerBusyChecker(check: BusyChecker): void {
   if (!busyCheckers.includes(check)) busyCheckers.push(check)
 }
@@ -1925,10 +1956,37 @@ export function startIdleContainerReaper(): void {
 // restartable on next attach — ensureContainer's "restarting stopped
 // container" branch handles the revival, history preserved via bind mounts.
 
+/** Read a non-negative millisecond env var. Returns defaultMs when unset or
+ *  empty; returns 0 only when the user explicitly sets "0" (so "0 disables"
+ *  semantics work — `Number(env) || default` would silently fall back to
+ *  default on "0"). Warns + falls back on NaN / negative / malformed input
+ *  so a typo doesn't quietly flip a threshold to 0 or Infinity. */
+function readMsEnv(name: string, defaultMs: number): number {
+  const raw = process.env[name]
+  if (raw === undefined || raw === "") return defaultMs
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 0) {
+    console.warn(`[podman] invalid ${name}=${raw!}, using default ${defaultMs}ms`)
+    return defaultMs
+  }
+  return n
+}
+
 /** Default GC threshold: 2h of no user-driven activity. Conservative on
  *  purpose — the goal is "user is clearly gone", not LRU churn. Tunable via
- *  LOOPAT_GC_IDLE_MS. 0 = never GC (defensive). */
-const GC_IDLE_THRESHOLD_MS = Number(process.env.LOOPAT_GC_IDLE_MS) || 2 * 60 * 60 * 1000
+ *  LOOPAT_GC_IDLE_MS. 0 = never GC (defensive — pickGcVictims short-circuits
+ *  on thresholdMs <= 0). */
+const GC_IDLE_THRESHOLD_MS = readMsEnv("LOOPAT_GC_IDLE_MS", 2 * 60 * 60 * 1000)
+
+/** IP-slot wait retry interval. 5s feels responsive without hammering
+ *  podman (a `podman start` call is ~ms when the IP is free). Tunable via
+ *  LOOPAT_IP_WAIT_RETRY_MS. */
+const IP_WAIT_RETRY_MS = readMsEnv("LOOPAT_IP_WAIT_RETRY_MS", 5_000)
+
+/** Default IP-slot wait timeout when the caller doesn't pass ipWaitMs
+ *  explicitly. 30min is for PTY/SDK users (a human is staring at the UI);
+ *  A2A callers should pass a shorter ipWaitMs via ContainerOptions. */
+const DEFAULT_IP_WAIT_MS = readMsEnv("LOOPAT_IP_WAIT_MS", 30 * 60 * 1000)
 
 /** Pure victim-selection step (no podman I/O). Given the running loop IDs,
  *  the lastActivityAt map, and a busy predicate, returns the loop IDs that
@@ -1989,15 +2047,21 @@ export async function gcIdleContainers(
     console.warn(
       `[podman] GC stop ${loopId.slice(0, 8)}: idle ${idleMin}min >= ${Math.round(thresholdMs / 60_000)}min`,
     )
-    // Force-release every activity source so the reaper's liveness check
-    // can't lie about this loop after stop (terms.has / sessions.has may
-    // still return true if their cleanup path didn't run — see analysis).
-    for (const src of [...(registry.active.get(loopId) ?? [])]) {
-      markInactive(loopId, src)
-    }
+    // Force-release every activity source WITHOUT scheduling an idle-stop
+    // timer (we're about to `podman stop` right now — a 30min timer would
+    // fire later, possibly after the user re-attaches and restarts the
+    // container, and stop it out from under them). Also clears any pending
+    // idle-timer that was already armed. See forceReleaseAllSources.
+    forceReleaseAllSources(loopId)
     try {
       await stopContainer(loopId)
       stopped++
+      // Clear the lastActivityAt entry: the container is stopped now, and
+      // if the user re-attaches (ensureContainer's "restarting stopped
+      // container" branch), markActive will set a fresh timestamp. Leaving
+      // the stale value risks the next GC picking this loop again
+      // immediately (its old timestamp is still hours ago).
+      registry.lastActivityAt.delete(loopId)
     } catch (e: any) {
       console.warn(`[podman] GC stop ${loopId.slice(0, 8)} failed: ${e?.message ?? e}`)
     }
@@ -2014,9 +2078,17 @@ export async function gcIdleContainers(
 }
 
 /** Wait for an IP slot to free up so `name` can start. Polls GC + retries
- *  `podman start` every RETRY_INTERVAL_MS until success or deadline. Reports
+ *  `podman start` every IP_WAIT_RETRY_MS until success or deadline. Reports
  *  progress via onProgress so the UI shows "waiting" instead of hanging on
- *  "Starting sandbox container…". Returns true on success, false on timeout.
+ *  "Starting sandbox container…". Returns true on success, throws on non-IP
+ *  failure (so the caller surfaces the real error instead of misreporting
+ *  "timeout"), returns false on IP-timeout.
+ *
+ *  Every tick retries `podman start` UNCONDITIONALLY — not just when GC
+ *  reclaimed something. Other paths free IPs too: another loop's natural
+ *  exit, user-initiated stop, idle-stop timer firing, manual `podman stop`
+ *  by an admin. Only retrying on GC>0 would miss all of those and burn the
+ *  whole deadline.
  *
  *  Public so tests can drive it with a fake clock / mocked runPodman. */
 export async function waitForIpSlot(
@@ -2026,32 +2098,85 @@ export async function waitForIpSlot(
   progress?: { onProgress?: (msg: string) => void },
 ): Promise<boolean> {
   const deadline = Date.now() + deadlineMs
-  const RETRY_INTERVAL_MS = 30_000 // 30s — balances "feel responsive" vs "don't hammer podman"
+  setLoopPhase(loopId, "waiting")
   progress?.onProgress?.("IP 池耗尽,排队等待(IP 释放后将自动启动)…")
-  while (Date.now() < deadline) {
-    // Each iteration retries GC — a container may cross the idle threshold
-    // while we wait, or another loop's stop may have just freed its lease.
-    const stopped = await gcIdleContainers(GC_IDLE_THRESHOLD_MS, loopId)
-    if (stopped > 0) {
+  try {
+    while (Date.now() < deadline) {
+      // GC is best-effort acceleration — it reclaims the most-idle victims
+      // so the next `podman start` has a chance. Don't gate the retry on it
+      // (see function doc): other paths free IPs too.
+      try { await gcIdleContainers(GC_IDLE_THRESHOLD_MS, loopId) } catch {}
+      // pruneOrphanCniLeases covers stop-time CNI DEL failures (iptables
+      // busy, etc) — a container that exited cleanly may still hold a lease
+      // file, and that's exactly the case where `podman start` would say
+      // "duplicate allocation" but GC finds nothing to stop.
+      try { await pruneOrphanCniLeases() } catch {}
       const r = await runPodman(["start", name], { allowFail: true })
       if (r.code === 0) {
         progress?.onProgress?.("Sandbox 已启动")
         return true
       }
-      // Still failing — log and keep waiting. Don't bail unless the error
-      // is clearly NOT an IP issue (then the caller's recreate path will
-      // throw and surface it).
       if (!isStaleNetworkLeaseError(r.stderr)) {
-        console.warn(`[podman:${loopId.slice(0, 8)}] wait: start failed non-IP: ${r.stderr.trim().slice(0, 200)}`)
-        return false
+        // Non-IP failure (image gone, bind mount failed, OOMKilled, etc):
+        // throw the original stderr so the caller surfaces the real cause
+        // instead of misreporting "IP pool exhausted, timed out". The
+        // caller (startContainerResilient) lets this propagate.
+        throw new Error(
+          `podman start ${name} failed during IP-wait (non-IP error, exit ${r.code}): ${r.stderr.trim()}`,
+        )
       }
+      // Still IP-exhausted. Log the idle distribution so an operator watching
+      // journald can see WHY no victim is being reclaimed (e.g. "all 250
+      // running loops have activity within the last 5min" — a hint that the
+      // 2h threshold is too conservative for this deployment).
+      logIdleDistribution(loopId, 5)
+      const remaining = Math.max(0, deadline - Date.now())
+      const remainingSec = Math.max(1, Math.round(remaining / 1000))
+      progress?.onProgress?.(`等待 IP 资源(剩余 ${remainingSec}s,每 ${Math.round(IP_WAIT_RETRY_MS / 1000)}s 重试)…`)
+      await new Promise((r) => setTimeout(r, IP_WAIT_RETRY_MS))
     }
-    const remaining = Math.max(0, deadline - Date.now())
-    const remainingMin = Math.max(1, Math.round(remaining / 60_000))
-    progress?.onProgress?.(`等待 IP 资源(剩余 ${remainingMin}min,每 30s 重试)…`)
-    await new Promise((r) => setTimeout(r, RETRY_INTERVAL_MS))
+    return false
+  } finally {
+    // Whether we succeeded (ready) or timed out / threw (still ready from
+    // the UI's perspective — the caller will surface an error, no point
+    // staying in "waiting" phase forever).
+    setLoopPhase(loopId, "ready")
   }
-  return false
+}
+
+/** Log the idle distribution of running loops to help operators diagnose
+ *  why GC isn't reclaiming enough IPs. Prints the top-N oldest loops' idle
+ *  minutes, plus the count of loops under each threshold bucket. No-op if
+ *  podman query fails (never block the wait path on diagnostics). */
+async function logIdleDistribution(_requesterLoopId: string, topN: number): Promise<void> {
+  const running = await runningWorkspaceLoopIds()
+  if (!running || running.length === 0) return
+  const now = Date.now()
+  const idles: Array<{ id: string; idleMin: number }> = []
+  for (const id of running) {
+    const last = registry.lastActivityAt.get(id)
+    if (last === undefined) continue
+    idles.push({ id, idleMin: Math.round((now - last) / 60_000) })
+  }
+  if (idles.length === 0) return
+  idles.sort((a, b) => b.idleMin - a.idleMin)
+  const top = idles.slice(0, topN).map((x) => `${x.id.slice(0, 8)}=${x.idleMin}min`).join(", ")
+  // Buckets: how many loops are idle <5min, 5-30min, 30min-2h, >2h. Tells
+  // the operator if the issue is "everything is genuinely active" (<5min)
+  // vs "idle-stop is broken" (lots in 30min-2h, none >2h because GC ate them
+  // — or vice versa).
+  const b = { under5: 0, "5to30": 0, "30to120": 0, over120: 0 }
+  for (const x of idles) {
+    if (x.idleMin < 5) b.under5++
+    else if (x.idleMin < 30) b["5to30"]++
+    else if (x.idleMin < 120) b["30to120"]++
+    else b.over120++
+  }
+  console.warn(
+    `[podman] IP-wait idle distribution: ${idles.length} running loops, ` +
+    `buckets <5min=${b.under5} 5-30min=${b["5to30"]} 30-120min=${b["30to120"]} >120min=${b.over120}; ` +
+    `top${topN} oldest: ${top}`,
+  )
 }
 
 // ── exec into the container ───────────────────────────────────────────────
