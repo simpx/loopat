@@ -6,6 +6,7 @@
 import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Switch } from "@/components/ui/switch"
+import { useClipboard } from "@/lib/useClipboard"
 import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView, type A2ASkill, type ProfileEntry } from "../../api"
 
 function ProfileTierBadge({ tier }: { tier: "workspace" | "personal" }) {
@@ -14,13 +15,13 @@ function ProfileTierBadge({ tier }: { tier: "workspace" | "personal" }) {
 }
 
 function CopyRow({ label, value }: { label: string; value: string }) {
-  const [copied, setCopied] = useState(false)
+  const { copied, copy } = useClipboard()
   return (
     <div className="flex items-center gap-2">
       <span className="text-[11px] text-gray-500 w-20 shrink-0">{label}</span>
       <code className="flex-1 min-w-0 truncate bg-white border border-gray-200 rounded px-2 py-1 text-[10px] font-mono">{value}</code>
       <button
-        onClick={() => { navigator.clipboard.writeText(value); setCopied(true); setTimeout(() => setCopied(false), 1500) }}
+        onClick={() => copy(value)}
         className="text-[11px] text-gray-500 hover:text-gray-800 shrink-0"
       >
         {copied ? "copied" : "copy"}

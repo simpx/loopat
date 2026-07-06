@@ -8,6 +8,7 @@ import {
 } from "@/components/ui/tooltip";
 import { cn } from "@/lib/utils";
 import { useTranslation } from "react-i18next"
+import copyToClipboard from "copy-to-clipboard";
 
 interface Props {
   /** Wrapper that contains the rendered message DOM. Used to build the rich-text (text/html) clipboard payload. */
@@ -43,7 +44,7 @@ async function writeClipboard(markdown: string, html: string) {
       // fall through to plain-text fallback
     }
   }
-  await navigator.clipboard.writeText(markdown);
+  copyToClipboard(markdown);
 }
 
 export default function MessageCopyButton({

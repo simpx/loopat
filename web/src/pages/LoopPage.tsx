@@ -8,6 +8,7 @@ import { useParams, useNavigate, Navigate, useLocation, useOutletContext } from 
 import { AssistantRuntimeProvider } from "@assistant-ui/react"
 import { PanelLeftClose, PanelLeftOpen, GitBranch, Globe, Lock, Copy, Check, ChevronDown, Hand, FlaskConical, Maximize2, Minimize2 } from "lucide-react"
 import { Panel, Group, Separator } from "react-resizable-panels"
+import copyToClipboard from "copy-to-clipboard"
 import ChatInterface from "@/components/chat/ChatInterface"
 import { useWorkspace } from "../ctx"
 import { useLoopRuntime, LoopRuntimeProvider } from "../useLoopRuntime"
@@ -733,11 +734,10 @@ function ShareToggle({ meta }: { meta: LoopMeta }) {
   }
 
   const onCopy = async () => {
-    try {
-      await navigator.clipboard.writeText(shareUrl)
+    if (copyToClipboard(shareUrl)) {
       setCopied(true)
       setTimeout(() => setCopied(false), 1500)
-    } catch {}
+    }
   }
 
   if (!isOwner) {

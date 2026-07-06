@@ -24,6 +24,7 @@ import { remarkAlert } from "@/lib/remarkAlert";
 import rehypeKatex from "rehype-katex";
 import rehypeRaw from "rehype-raw";
 import type { PluggableList } from "unified";
+import copyToClipboardLib from "copy-to-clipboard";
 import {
   Fragment,
   isValidElement,
@@ -204,10 +205,10 @@ function useClipboard({ copiedDuration = 2000 } = {}) {
 
   const copyToClipboard = (value: string) => {
     if (!value) return;
-    navigator.clipboard.writeText(value).then(() => {
+    if (copyToClipboardLib(value)) {
       setIsCopied(true);
       setTimeout(() => setIsCopied(false), copiedDuration);
-    });
+    }
   };
 
   return { isCopied, copyToClipboard };

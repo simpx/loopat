@@ -4,9 +4,24 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } f
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import { cn } from "@/lib/utils"
-import { Plus, Trash2, Check, AlertCircle } from "lucide-react"
+import { Plus, Trash2, Check, AlertCircle, Copy } from "lucide-react"
+import copyToClipboard from "copy-to-clipboard"
 
 const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors disabled:bg-gray-50 disabled:text-gray-400"
+
+// Generate a random password for admin-initiated resets. The server enforces
+// PASSWORD_MIN_LENGTH=8 (see server/src/auth.ts validatePassword), so the old
+// "123456" default was rejected and resets always failed. 16 chars from a
+// look-alike-safe alphabet passes validation and is easy to copy by hand.
+// Uses crypto.getRandomValues — Math.random() is not cryptographically sound.
+function generateRandomPassword(length = 16): string {
+  const chars = "ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789"
+  const arr = new Uint32Array(length)
+  crypto.getRandomValues(arr)
+  let out = ""
+  for (let i = 0; i < length; i++) out += chars[arr[i] % chars.length]
+  return out
+}
 
 // OpenAI-compat endpoints (e.g. DashScope /compatible-mode/v1) speak the
 // OpenAI Chat Completions shape, not Anthropic's Messages API — they will
@@ -101,6 +116,7 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState("")
   const [busyId, setBusyId] = useState<string | null>(null)
+  const [resetResult, setResetResult] = useState<{ userId: string; password: string } | null>(null)
 
   const reload = useCallback(async () => {
     setLoading(true)
@@ -142,11 +158,16 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
   }
 
   async function resetPwd(u: AdminUser) {
-    if (!confirm(`Reset ${u.id}'s password to "123456"?`)) return
+    if (!confirm(`${i18nT("auto.components.dialog.AdminDialog.reset_pwd_random_confirm")}\n\n${u.id}`)) return
     setBusyId(u.id); setError("")
     try {
-      const r = await resetAdminUserPassword(u.id, "123456")
+      const newPassword = generateRandomPassword()
+      const r = await resetAdminUserPassword(u.id, newPassword)
       if (!r.ok) { setError(r.error ?? "reset failed"); return }
+      // Show the new password in a dialog with a copy button — alert() text
+      // can't be selected/copied in many browsers. The plaintext is not
+      // persisted client-side; the server only stores the scrypt hash.
+      setResetResult({ userId: u.id, password: newPassword })
     } finally { setBusyId(null) }
   }
 
@@ -218,7 +239,7 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
                       variant="outline"
                       onClick={() => resetPwd(u)}
                       disabled={busy}
-                      title={`Reset ${u.id}'s password to 123456`}
+                      title={`Reset ${u.id}'s password to a new random password`}
                     >{i18nT("auto.components.dialog.AdminDialog.reset_pwd")}</Button>
                     <button
                       type="button"
@@ -241,7 +262,65 @@ export function UsersPanel({ currentUserId }: { currentUserId: string }) {
           </tbody>
         </table>
       </div>
+      <ResetResultDialog result={resetResult} onClose={() => setResetResult(null)} t={i18nT} />
     </div>
+  )
+}
+
+function ResetResultDialog({
+  result,
+  onClose,
+  t,
+}: {
+  result: { userId: string; password: string } | null
+  onClose: () => void
+  t: (k: string) => string
+}) {
+  const [copyState, setCopyState] = useState<'idle' | 'ok' | 'fail'>('idle')
+  useEffect(() => { if (!result) setCopyState('idle') }, [result])
+  if (!result) return null
+  const copy = () => {
+    // copy-to-clipboard handles non-secure contexts (http://IP) internally
+    // via a hidden textarea + execCommand fallback — navigator.clipboard
+    // alone is undefined there and silently fails.
+    const ok = copyToClipboard(result.password)
+    setCopyState(ok ? 'ok' : 'fail')
+    setTimeout(() => setCopyState('idle'), 2400)
+  }
+  const K = "auto.components.dialog.AdminDialog."
+  return (
+    <Dialog open={!!result} onOpenChange={(v) => { if (!v) onClose() }}>
+      <DialogContent className="max-w-[95vw] sm:max-w-[480px] p-0 gap-0 overflow-hidden flex flex-col" showCloseButton={false}>
+        <DialogHeader className="px-4 sm:px-6 pt-4 sm:pt-5 pb-0 shrink-0">
+          <DialogTitle>{t(`${K}reset_pwd_title`)}</DialogTitle>
+          <DialogDescription className="sr-only">{t(`${K}reset_pwd_subtitle`)}</DialogDescription>
+        </DialogHeader>
+        <div className="p-4 sm:p-6 flex flex-col gap-3">
+          <p className="text-[13px] text-gray-700 leading-relaxed">{t(`${K}reset_pwd_subtitle`)}</p>
+          <div className="flex items-stretch gap-2">
+            <code
+              className="flex-1 min-w-0 px-3 py-2 bg-gray-50 border border-gray-200 rounded font-mono text-[14px] text-gray-900 select-all break-all leading-6"
+            >{result.password}</code>
+            <Button
+              size="sm"
+              onClick={copy}
+              variant={copyState === 'fail' ? 'outline' : 'default'}
+              className={`shrink-0 self-center ${copyState === 'fail' ? 'text-red-600 border-red-300 hover:bg-red-50' : copyState === 'ok' ? 'bg-emerald-600 hover:bg-emerald-700' : ''}`}
+            >
+              {copyState === 'ok'
+                ? <><Check size={14} className="mr-1" />{t(`${K}reset_pwd_copied`)}</>
+                : copyState === 'fail'
+                ? <><AlertCircle size={14} className="mr-1" />{t(`${K}reset_pwd_copy_failed`)}</>
+                : <><Copy size={14} className="mr-1" />{t(`${K}reset_pwd_copy`)}</>}
+            </Button>
+          </div>
+          <p className="text-[11px] text-gray-400">{t(`${K}reset_pwd_select_hint`)}</p>
+          <div className="flex justify-end pt-2 border-t border-gray-100">
+            <Button size="sm" variant="outline" onClick={onClose}>{t(`${K}reset_pwd_close`)}</Button>
+          </div>
+        </div>
+      </DialogContent>
+    </Dialog>
   )
 }
 
