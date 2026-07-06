@@ -2,7 +2,7 @@ import { spawn, type IPty } from "bun-pty"
 import type { WSContext } from "hono/ws"
 import { mkdir, chmod } from "node:fs/promises"
 import { join } from "node:path"
-import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, V_LOOP_WORKDIR, getLoopWarning } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, touchActivity, V_LOOP_WORKDIR, getLoopWarning } from "./podman"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
 import { effectiveDriver, getLoop, loopEphemeralPorts } from "./loops"
 import { withSpan } from "./tracer"
@@ -215,6 +215,9 @@ export function detachTerm(loopId: string, ws: WSContext) {
 export function writeTerm(loopId: string, data: string) {
   const t = terms.get(loopId)
   if (!t) return
+  // User keystroke = definitive activity; refreshes the LRU timestamp so
+  // gcIdleContainers won't pick this loop even if idle-stop failed to arm.
+  touchActivity(loopId)
   t.proc.write(data)
 }
 

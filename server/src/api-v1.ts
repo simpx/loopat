@@ -46,6 +46,7 @@ import { loadConfig, loadPersonalConfig, parseDefault, type ModelEntry, type Pro
 import { listProfiles } from "./profiles"
 import { extractProfileDescription } from "./tiers"
 import { personalDir, personalKnowledgeProfileClaudeMdPath, personalProfileClaudeMdPath, loopWorkdir } from "./paths"
+import { touchActivity } from "./podman"
 import { existsSync } from "node:fs"
 import { readFile, readdir, stat, lstat, realpath, mkdir, writeFile, rm, rmdir } from "node:fs/promises"
 import { join, relative, resolve, normalize, dirname } from "node:path"
@@ -1022,6 +1023,10 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
   v1.post("/loops/:id/messages", requireApiAuth, async (c) => {
     const userId = c.get("userId") as string
     const id = loopIdFromApi(c.req.param("id") ?? "")
+    // A2A request = external agent driving this loop. Count as user activity
+    // so gcIdleContainers won't reclaim it mid-request (the A2A caller is
+    // still waiting on the SSE stream).
+    touchActivity(id)
     if (!(await loopExists(id))) {
       return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     }
@@ -1245,6 +1250,8 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const id = loopIdFromApi(c.req.param("id") ?? "")
     const choiceId = c.req.param("choiceId") ?? ""
     const toolUseId = choiceIdFromApi(choiceId)
+    // A2A answering a permission/question = active engagement. Refresh LRU.
+    touchActivity(id)
 
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
@@ -1283,6 +1290,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
   v1.post("/loops/:id/interrupt", requireApiAuth, async (c) => {
     const userId = c.get("userId") as string
     const id = loopIdFromApi(c.req.param("id") ?? "")
+    touchActivity(id) // user-initiated interrupt = active engagement
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")

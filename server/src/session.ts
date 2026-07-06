@@ -13,7 +13,7 @@ import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
 import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
-import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
@@ -1027,6 +1027,11 @@ class LoopSession {
         if (msg.type === "result" && (msg as any).modelUsage) {
           this.persistUsage(msg as any)
         }
+        // SDK producing output = active turn. Refresh LRU timestamp so
+        // gcIdleContainers won't pick this loop mid-turn (defense-in-depth
+        // alongside the isBusy check — busy guards the generating window,
+        // this guards the just-finished-but-user-still-around window).
+        touchActivity(this.id)
         this.broadcast(msg)
         this.updateStatus(msg)
       }
@@ -1433,6 +1438,10 @@ class LoopSession {
   }
 
   async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[], executionPolicy?: TurnExecutionPolicy) {
+    // User-initiated chat = activity. Refreshes the LRU timestamp even if
+    // the message lands in the queue (queued means user is actively using
+    // the loop, just hitting it faster than it can drain).
+    touchActivity(this.id)
     updateLoopStatus(this.id, `User: ${text.slice(0, 50)}${text.length > 50 ? "..." : ""}`)
     if (this.generating || this.messageQueue.length > 0 || this.queueProcessing) {
       this.messageQueue.push({ text, permissionMode, images, executionPolicy })
@@ -1860,6 +1869,16 @@ const sessions = new Map<string, LoopSession>()
 // genuinely live iff the session object still exists in the map. If the
 // registry lists "sdk" but the session is gone, the source is stale.
 registerActivityLivenessCheck("sdk", (loopId) => sessions.has(loopId))
+
+// Tell podman's gcIdleContainers when a loop's SDK is mid-generation so it
+// can skip the loop — killing a running query loses user work (chat has no
+// result, tool dies mid-flight). Symmetric with the liveness check above:
+// both are "is this loop genuinely in use" predicates, used by different
+// consumers (reaper vs GC).
+registerBusyChecker((loopId) => {
+  const s = sessions.get(loopId)
+  return s?.isBusy() ?? false
+})
 
 /**
  * Snapshot of in-memory session activity for the admin dashboard.
