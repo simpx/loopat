@@ -13,7 +13,7 @@ import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
 import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
-import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, clearLastActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
@@ -1710,6 +1710,10 @@ class LoopSession {
     // will be `podman stop`'d after CONTAINER_IDLE_MS unless something else
     // (e.g. PTY subscribers) keeps it active.
     markInactive(this.id, "sdk")
+    // Drop the lastActivityAt entry so the LRU map doesn't accumulate stale
+    // entries for archived/destroyed loops (gcIdleContainers only walks running
+    // containers, so dead-loop entries would otherwise live forever).
+    clearLastActivity(this.id)
     // Interrupt the SDK child BEFORE stopping the gateway. The exec process
     // holds the gateway port in its env; stopping the gateway first frees the
     // port while the child is still alive, and another session can grab it —

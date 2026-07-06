@@ -1552,10 +1552,20 @@ async function startContainerResilient(
   // (A2A callers pass 60s; PTY/SDK callers leave undefined → DEFAULT_IP_WAIT_MS
   // = 30min, or LOOPAT_IP_WAIT_MS env override).
   const WAIT_TIMEOUT_MS = ipWaitMs ?? DEFAULT_IP_WAIT_MS
-  // waitForIpSlot pushes its own "IP 池耗尽,排队等待…" progress on entry,
-  // so don't double-broadcast here — the UI would flicker between two
-  // near-identical messages.
-  const ok = await waitForIpSlot(loopId, name, WAIT_TIMEOUT_MS, progress)
+  // Phase management: flip to "waiting" on entry (unless we're mid-build —
+  // "preparing" must stay up so the build overlay isn't hidden). On exit,
+  // restore the prior phase: success → "ready"; failure (timeout return false
+  // OR non-IP throw from inside waitForIpSlot) → prior phase, so the UI
+  // doesn't get stuck showing "ready" for a container that never came up.
+  // Using try/finally around the wait call so a throw still restores phase.
+  const prevPhase = getLoopPhase(loopId)
+  if (prevPhase !== "preparing") setLoopPhase(loopId, "waiting")
+  let ok = false
+  try {
+    ok = await waitForIpSlot(loopId, name, WAIT_TIMEOUT_MS, progress)
+  } finally {
+    if (prevPhase !== "preparing") setLoopPhase(loopId, ok ? "ready" : (prevPhase ?? "ready"))
+  }
   if (!ok) {
     throw new Error(
       `sandbox start timed out after ${Math.round(WAIT_TIMEOUT_MS / 60_000)}min — ` +
@@ -1711,6 +1721,14 @@ const registry: ActivityRegistry = {
  *  safe to call frequently (every keystroke, every SSE chunk). Idempotent. */
 export function touchActivity(loopId: string): void {
   registry.lastActivityAt.set(loopId, Date.now())
+}
+
+/** Drop the lastActivityAt entry for a loop. Called when a loop is
+ *  archived / session destroyed — otherwise the map accumulates entries for
+ *  deleted loops forever (gcIdleContainers only iterates running containers,
+ *  so stale entries never get cleaned by the GC path). */
+export function clearLastActivity(loopId: string): void {
+  registry.lastActivityAt.delete(loopId)
 }
 
 export function markActive(loopId: string, source: string): void {
@@ -2141,24 +2159,21 @@ export async function waitForIpSlot(
   progress?: { onProgress?: (msg: string) => void },
 ): Promise<boolean> {
   const deadline = Date.now() + deadlineMs
-  // Remember the pre-wait phase so we can restore it on exit. A loop that's
-  // still "preparing" (image build in progress) and briefly enters the IP-wait
-  // queue would otherwise be flipped to "ready" on exit, hiding the build
-  // overlay prematurely. Only flip to "waiting" if currently "ready"/undefined;
-  // if "preparing", leave the build overlay up and just let progress messages
-  // flow alongside.
-  const prevPhase = getLoopPhase(loopId)
-  if (prevPhase !== "preparing") setLoopPhase(loopId, "waiting")
+  // Phase management is deliberately NOT done here — see startContainerResilient
+  // which wraps this call and sets "waiting" on entry, restores the prior phase
+  // on exit (success → ready, failure → prior phase so the UI doesn't show
+  // "ready" for a container that never came up). Keeping phase transitions in
+  // the caller avoids the bug where `finally { setLoopPhase("ready") }` would
+  // mark a timed-out / thrown wait as "ready", hiding the failure from the UI.
   progress?.onProgress?.("IP 池耗尽,排队等待(IP 释放后将自动启动)…")
-  try {
-    while (Date.now() < deadline) {
-      // GC is best-effort acceleration — it reclaims the most-idle victims
-      // so the next `podman start` has a chance. Don't gate the retry on it
-      // (see function doc): other paths free IPs too.
-      try {
-        if (_gcIdleOverride) await _gcIdleOverride(GC_IDLE_THRESHOLD_MS, loopId)
-        else await gcIdleContainers(GC_IDLE_THRESHOLD_MS, loopId)
-      } catch {}
+  while (Date.now() < deadline) {
+    // GC is best-effort acceleration — it reclaims the most-idle victims
+    // so the next `podman start` has a chance. Don't gate the retry on it
+    // (see function doc): other paths free IPs too.
+    try {
+      if (_gcIdleOverride) await _gcIdleOverride(GC_IDLE_THRESHOLD_MS, loopId)
+      else await gcIdleContainers(GC_IDLE_THRESHOLD_MS, loopId)
+    } catch {}
       // pruneOrphanCniLeases covers stop-time CNI DEL failures (iptables
       // busy, etc) — a container that exited cleanly may still hold a lease
       // file, and that's exactly the case where `podman start` would say
@@ -2196,13 +2211,6 @@ export async function waitForIpSlot(
       await new Promise((r) => setTimeout(r, sleepMs))
     }
     return false
-  } finally {
-    // Restore the pre-wait phase. If we entered as "preparing" (image build
-    // still going), keep it — the build path will flip to "ready" when done.
-    // If we entered as "ready"/undefined, flip back to "ready" (the wait is
-    // over, success or timeout).
-    if (prevPhase !== "preparing") setLoopPhase(loopId, "ready")
-  }
 }
 
 /** Log the idle distribution of running loops to help operators diagnose
