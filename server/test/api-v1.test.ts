@@ -41,7 +41,7 @@ const { createUser, createSession, COOKIE_NAME } = await import("../src/auth")
 const { _resetCache } = await import("../src/api-tokens")
 const { dismissOnboarding, getLoop } = await import("../src/loops")
 const { personalDir } = await import("../src/paths")
-const { buildLoopEnv } = await import("../src/podman")
+const { buildLoopEnv, _getLastActivityAtForTests } = await import("../src/podman")
 
 const USER_A = "alice"
 const USER_B = "bob"
@@ -537,6 +537,26 @@ describe("idempotency conflict on /messages", () => {
     })
     expect(r.status).toBe(400)
     expect((await r.json()).error.code).toBe("missing_content")
+  })
+
+  test("non-owner message request does not refresh sandbox activity", async () => {
+    const create = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ title: "owner activity guard" }),
+    })
+    const ownedByAlice = (await create.json()).id
+    const rawId = ownedByAlice.replace(/^loop_/, "")
+
+    const r = await app.request(`/api/v1/loops/${ownedByAlice}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_B) },
+      body: JSON.stringify({ content: "do not touch" }),
+    })
+
+    expect(r.status).toBe(403)
+    expect((await r.json()).error.code).toBe("not_loop_owner")
+    expect(_getLastActivityAtForTests(rawId)).toBeUndefined()
   })
 
   test("oversized idempotency key rejected", async () => {

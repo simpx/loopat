@@ -46,6 +46,7 @@ import { loadConfig, loadPersonalConfig, parseDefault, type ModelEntry, type Pro
 import { listProfiles } from "./profiles"
 import { extractProfileDescription } from "./tiers"
 import { personalDir, personalKnowledgeProfileClaudeMdPath, personalProfileClaudeMdPath, loopWorkdir } from "./paths"
+import { touchActivity } from "./podman"
 import { existsSync } from "node:fs"
 import { readFile, readdir, stat, lstat, realpath, mkdir, writeFile, rm, rmdir } from "node:fs/promises"
 import { join, relative, resolve, normalize, dirname } from "node:path"
@@ -1029,6 +1030,12 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
     if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
+    // A2A request = external agent driving this loop. Count as user activity
+    // so gcIdleContainers won't reclaim it mid-request (the A2A caller is
+    // still waiting on the SSE stream). Touch AFTER loopExists + ownership
+    // checks — a stale/deleted loop id shouldn't pollute the lastActivityAt
+    // map, and a forbidden caller must not keep another user's loop fresh.
+    touchActivity(id)
 
     const body = await c.req.json().catch(() => ({}))
     const content = typeof body.content === "string" ? body.content : ""
@@ -1166,7 +1173,12 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       }, 15_000)
 
       if (!isReplay) {
-        session.sendUserText(content, permissionMode, images, executionPolicy).catch(async (e: any) => {
+        // A2A callers get a 60s IP-wait cap: their HTTP client typically
+        // times out around then, and we'd waste the remaining 29min of the
+        // 30min default waiting on a slot the client will never read. PTY/SDK
+        // callers (front-end chat) go through session.ts's own sendUserText
+        // without this arg and keep the 30min default.
+        session.sendUserText(content, permissionMode, images, executionPolicy, 60_000).catch(async (e: any) => {
           await emit({ event: "error", data: { code: "send_failed", message: e?.message ?? String(e) } })
           finishStream()
         })
@@ -1245,10 +1257,12 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const id = loopIdFromApi(c.req.param("id") ?? "")
     const choiceId = c.req.param("choiceId") ?? ""
     const toolUseId = choiceIdFromApi(choiceId)
-
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    // A2A answering a permission/question = active engagement. Refresh LRU.
+    // Touch AFTER loopExists + ownership — see /messages endpoint for why.
+    touchActivity(id)
 
     const body = await c.req.json().catch(() => ({}))
     const session = getSession(id)
@@ -1286,6 +1300,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    touchActivity(id) // user-initiated interrupt = active engagement (after existence + ownership checks)
     const session = getSession(id)
     const runtime = rt(id)
     const turnId = runtime.currentTurnId

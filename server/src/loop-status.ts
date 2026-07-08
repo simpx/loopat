@@ -12,10 +12,14 @@ export type LoopStatusEntry = {
    *    install / base-image pull). Terminal + chat are not yet usable — the UI
    *    shows a blocking "installing tools" overlay so the user doesn't type into
    *    a shell that isn't there or fire a chat turn that just queues.
+   *  - "waiting": sandbox is created but waiting for an IP slot (CNI pool
+   *    exhausted, gcIdleContainers hasn't freed a slot yet). UI shows a
+   *    distinct "queued" state so the user knows it's not stuck — progress
+   *    messages flow through updateLoopStatus alongside this phase.
    *  - "ready": the container is up; normal use.
    * Absent on loops that never needed a build (image already cached).
    */
-  phase?: "preparing" | "ready"
+  phase?: "preparing" | "ready" | "waiting"
 }
 export type LoopStatusMap = Record<string, LoopStatusEntry>
 
@@ -63,7 +67,7 @@ export function updateLoopStatus(loopId: string, status: string) {
  * Kept separate from updateLoopStatus so the human-readable build-progress
  * string (used by the kanban + the overlay) and the gate flag move independently.
  */
-export function setLoopPhase(loopId: string, phase: "preparing" | "ready") {
+export function setLoopPhase(loopId: string, phase: "preparing" | "ready" | "waiting") {
   const prev = { ...cache }
   // New object, not in-place mutation — see updateLoopStatus for why (the
   // prev-aliasing that silently drops the WS broadcast).
@@ -74,6 +78,14 @@ export function setLoopPhase(loopId: string, phase: "preparing" | "ready") {
   for (const fn of watchers) {
     fn(cache, prev)
   }
+}
+
+/** Read a loop's current phase. Used by waitForIpSlot to remember the
+ *  pre-wait phase and restore it on exit (so "preparing" isn't clobbered to
+ *  "ready" when a sandbox that's still building its image briefly enters
+ *  the IP-wait queue). */
+export function getLoopPhase(loopId: string): "preparing" | "ready" | "waiting" | undefined {
+  return cache[loopId]?.phase
 }
 
 export function markLoopViewed(loopId: string) {

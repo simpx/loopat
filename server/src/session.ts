@@ -13,7 +13,7 @@ import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
 import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
-import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkClaudeInContainer, killStaleSdkClaude, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkClaudeInContainer, killStaleSdkClaude, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, clearLastActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
@@ -202,6 +202,17 @@ export function isA2ARestrictedSlsTool(toolName: string): boolean {
 
 const IDLE_TIMEOUT_MS = Number(process.env.LOOPAT_SESSION_IDLE_MS) || 5 * 60 * 1000
 
+/** Hard ceiling on a single turn. A turn whose upstream hangs (gateway /
+ *  model API stall with no timeout) leaves `consuming` true forever — the
+ *  session then never idle-destroys, its "sdk" activity source never
+ *  releases, the container never idle-stops, and its CNI IP is never returned.
+ *  Genuine long agentic turns stream messages continuously and finish well
+ *  under this. */
+const TURN_TIMEOUT_MS = Number(process.env.LOOPAT_TURN_TIMEOUT_MS) || 4 * 60 * 60 * 1000
+/** After a watchdog interrupt, how long to wait for the turn to unwind on
+ *  its own before force-destroying the session. */
+const TURN_TIMEOUT_KILL_GRACE_MS = 60 * 1000
+
 /** Image attached to a queued/incoming user message. Mirrors Anthropic's
  *  Base64ImageSource so we can pass it straight to the SDK. */
 export type ImageInput = {
@@ -302,6 +313,11 @@ class LoopSession {
   private currentPermissionMode: SdkPermissionMode = "bypassPermissions"
   private currentExecutionPolicy: TurnExecutionPolicy | undefined
   private currentToolCalls = 0
+  /** Per-request IP-wait override (ms). Set by sendUserText when the caller
+   *  is A2A (short timeout — their client gives up fast); cleared by
+   *  ensureStarted after one use so subsequent turns use the default. PTY/SDK
+   *  callers never set this and get LOOPAT_IP_WAIT_MS (default 30min). */
+  private _ipWaitMsOverride: number | undefined
   private currentGoal: string | null = null
   private goalSetAt: string | null = null
   private goalStatus: "active" | "completed" | null = null
@@ -326,6 +342,9 @@ class LoopSession {
   private childPid: number | null = null
   /** Configured context window from provider/model maxContextTokens (set during ensureStarted). */
   private configuredContextWindow: number | null = null
+  /** Last time this session did observable work (message persisted / client
+   *  attached). Read by the stale-session sweeper — see startStaleSessionSweeper. */
+  private lastActivityAt = Date.now()
 
   constructor(id: string) {
     this.id = id
@@ -636,6 +655,11 @@ class LoopSession {
     // Ensure the per-loop podman container exists and is running. Idempotent:
     // if the container is already up with the same config-hash, no-op.
     let building = false
+    // Pick up the per-request IP-wait override (set by A2A sendUserText) and
+    // clear it so subsequent turns use the default. A2A callers want a short
+    // timeout (60s); PTY/SDK callers never set it.
+    const ipWaitMs = this._ipWaitMsOverride
+    this._ipWaitMsOverride = undefined
     await ensureContainer({
       loopId,
       createdBy: driver,
@@ -644,6 +668,7 @@ class LoopSession {
       repo: meta.repo,
       extraEnv: baseLoopEnv,
       ephemeralPorts: loopEphemeralPorts(meta),
+      ipWaitMs,
     }, {
       onProgress: (msg) => {
         if (!building) { building = true; setLoopPhase(loopId, "preparing") }
@@ -983,6 +1008,18 @@ class LoopSession {
     // SIGTERM into), the error is cleanup noise, not a real failure — we
     // suppress it from the user-visible history / broadcast.
     let resultReceived = false
+    // Turn watchdog: a hung upstream leaves this generator pending forever,
+    // pinning the session (and its container + CNI IP).
+    const watchdog = setTimeout(() => {
+      console.warn(`[loop:${tag}] turn exceeded ${Math.round(TURN_TIMEOUT_MS / 60_000)}min — interrupting hung turn`)
+      void q.interrupt().catch(() => {})
+      setTimeout(() => {
+        if (this.q === q && this.consuming) {
+          console.warn(`[loop:${tag}] hung turn survived interrupt — destroying session`)
+          void this.destroy()
+        }
+      }, TURN_TIMEOUT_KILL_GRACE_MS)
+    }, TURN_TIMEOUT_MS)
     try {
       for await (const msg of q) {
         if (DEBUG) {
@@ -1057,6 +1094,14 @@ class LoopSession {
         if (msg.type === "result" && (msg as any).modelUsage) {
           this.persistUsage(msg as any)
         }
+        // Refresh LRU timestamp ONLY on turn-end (result), not every chunk.
+        // Reason: a long assistant turn emits dozens of chunks/sec (text,
+        // tool_use, tool_result, thinking) — calling touchActivity on each
+        // is a hot-path map.set with no semantic gain, since isBusy() already
+        // protects the generating window. The "just-finished, user still
+        // around" window is exactly msg.type === "result" — one touch per
+        // turn is enough.
+        if (msg.type === "result") touchActivity(this.id)
         this.broadcast(msg)
         this.updateStatus(msg)
       }
@@ -1084,6 +1129,7 @@ class LoopSession {
         }
       }
     } finally {
+      clearTimeout(watchdog)
       // If a new Query was started by processNextInQueue() above, skip cleanup —
       // the new consume owns the lifecycle from here on.
       if (this.q !== q) return
@@ -1105,6 +1151,7 @@ class LoopSession {
   }
 
   private persist(msg: any) {
+    this.lastActivityAt = Date.now()
     const stamped = { ...msg, _ts: new Date().toISOString() }
     appendFile(loopHistoryPath(this.id), JSON.stringify(stamped) + "\n").catch((e) => {
       console.error("[loopat] persist failed", e)
@@ -1327,6 +1374,7 @@ class LoopSession {
     return withSpan("session.attach", async (span) => {
     span.setAttribute("loop.id", this.id.slice(0, 8))
     await this.historyLoaded
+    this.lastActivityAt = Date.now()
     const state: SubscriberState = { pending: [] }
     this.subscribers.set(ws, state)
     // Send active provider info up-front so UI can render badge + true context window.
@@ -1462,7 +1510,15 @@ class LoopSession {
     this.persist(msg)
   }
 
-  async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[], executionPolicy?: TurnExecutionPolicy) {
+  async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[], executionPolicy?: TurnExecutionPolicy, ipWaitMs?: number) {
+    // A2A callers pass ipWaitMs (e.g. 60_000) so the sandbox-start IP-wait
+    // doesn't outlive their client's timeout. PTY/SDK callers omit it.
+    // Picked up by ensureStarted on the next spawn, then cleared.
+    if (ipWaitMs !== undefined) this._ipWaitMsOverride = ipWaitMs
+    // User-initiated chat = activity. Refreshes the LRU timestamp even if
+    // the message lands in the queue (queued means user is actively using
+    // the loop, just hitting it faster than it can drain).
+    touchActivity(this.id)
     updateLoopStatus(this.id, `User: ${text.slice(0, 50)}${text.length > 50 ? "..." : ""}`)
     if (this.generating || this.messageQueue.length > 0 || this.queueProcessing) {
       this.messageQueue.push({ text, permissionMode, images, executionPolicy })
@@ -1713,6 +1769,10 @@ class LoopSession {
     // will be `podman stop`'d after CONTAINER_IDLE_MS unless something else
     // (e.g. PTY subscribers) keeps it active.
     markInactive(this.id, "sdk")
+    // Drop the lastActivityAt entry so the LRU map doesn't accumulate stale
+    // entries for archived/destroyed loops (gcIdleContainers only walks running
+    // containers, so dead-loop entries would otherwise live forever).
+    clearLastActivity(this.id)
     // Interrupt the SDK child BEFORE stopping the gateway. The exec process
     // holds the gateway port in its env; stopping the gateway first frees the
     // port while the child is still alive, and another session can grab it —
@@ -1896,6 +1956,55 @@ const sessions = new Map<string, LoopSession>()
 // genuinely live iff the session object still exists in the map. If the
 // registry lists "sdk" but the session is gone, the source is stale.
 registerActivityLivenessCheck("sdk", (loopId) => sessions.has(loopId))
+
+// Tell podman's gcIdleContainers when a loop's SDK is mid-generation so it
+// can skip the loop — killing a running query loses user work (chat has no
+// result, tool dies mid-flight). Symmetric with the liveness check above:
+// both are "is this loop genuinely in use" predicates, used by different
+// consumers (reaper vs GC).
+registerBusyChecker((loopId) => {
+  const s = sessions.get(loopId)
+  return s?.isBusy() ?? false
+})
+
+// ── stale-session sweeper (backstop) ────────────────────────────────────────
+// Idle cleanup destroys a session 5 min after its last subscriber leaves —
+// but only if nothing pins it. A pin that never releases (a dead WebSocket
+// that never fired onClose, a hung turn the watchdog somehow missed) keeps
+// the session in the map forever, which keeps the container running and its
+// CNI IP allocated forever. The sweeper is the last line of defense: any
+// session with no observable activity (persisted message / client attach)
+// for SESSION_MAX_STALE_MS is force-destroyed. A genuinely working session
+// persists messages continuously and is never stale.
+
+const SESSION_MAX_STALE_MS = Number(process.env.LOOPAT_SESSION_MAX_STALE_MS) || 24 * 60 * 60 * 1000
+const SESSION_SWEEP_INTERVAL_MS = Number(process.env.LOOPAT_SESSION_SWEEP_INTERVAL_MS) || 10 * 60_000
+
+/** One sweep pass — exported for tests. Returns the ids destroyed. */
+export function sweepStaleSessionsOnce(maxStaleMs = SESSION_MAX_STALE_MS): string[] {
+  const now = Date.now()
+  const destroyed: string[] = []
+  for (const [id, s] of sessions) {
+    const last = (s as any).lastActivityAt as number
+    if (now - last <= maxStaleMs) continue
+    console.warn(`[loop:${id.slice(0, 8)}] session stale for ${Math.round((now - last) / 3_600_000)}h — force-destroying`)
+    destroyed.push(id)
+    void s.destroy()
+  }
+  return destroyed
+}
+
+let _staleSweepTimer: ReturnType<typeof setInterval> | null = null
+/** Start the periodic stale-session sweep. Idempotent. */
+export function startStaleSessionSweeper(): void {
+  if (_staleSweepTimer) return
+  _staleSweepTimer = setInterval(() => {
+    try { sweepStaleSessionsOnce() } catch (e: any) {
+      console.warn(`[loopat] stale-session sweep failed: ${e?.message ?? e}`)
+    }
+  }, SESSION_SWEEP_INTERVAL_MS)
+  if (typeof (_staleSweepTimer as any).unref === "function") (_staleSweepTimer as any).unref()
+}
 
 /**
  * Snapshot of in-memory session activity for the admin dashboard.

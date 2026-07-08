@@ -65,6 +65,7 @@ import { hostExecDir, writeHostShims } from "./host-exec"
 import { resolveSandboxClaudeBinary } from "./claude-binary"
 import { parse as tomlParse, stringify as tomlStringify } from "smol-toml"
 import { withSpan } from "./tracer"
+import { setLoopPhase, getLoopPhase } from "./loop-status"
 
 const execFileP = promisify(execFile)
 
@@ -157,6 +158,11 @@ export type ContainerOptions = {
    *  port. Host port is queried via `podman port` after start. Changing
    *  this list shifts the config hash → container recreate. */
   ephemeralPorts?: { internalPort: number; protocol?: "tcp" | "udp" }[]
+  /** Override the IP-slot wait timeout for this container. A2A callers
+   *  should pass 60_000 (their client times out fast); PTY/SDK callers
+   *  leave undefined to use LOOPAT_IP_WAIT_MS (default 30min). See
+   *  startContainerResilient + waitForIpSlot. */
+  ipWaitMs?: number
 }
 
 /**
@@ -1459,7 +1465,7 @@ export function startCniLeaseGc(): void {
  * allowed". netavark surfaces equivalent "failed to allocate" wording.
  */
 function isStaleNetworkLeaseError(stderr: string): boolean {
-  return /duplicate allocation is not allowed|has been allocated to|failed to allocate for range/i.test(stderr)
+  return /duplicate allocation is not allowed|has been allocated to|failed to allocate for range|no IP addresses available/i.test(stderr)
 }
 
 /**
@@ -1476,6 +1482,8 @@ async function startContainerResilient(
   loopId: string,
   tag: string,
   createArgs: string[],
+  progress?: { onProgress?: (msg: string) => void },
+  ipWaitMs?: number,
 ): Promise<void> {
   const name = containerName(loopId)
   let r = await runPodman(["start", name], { allowFail: true })
@@ -1514,8 +1522,57 @@ async function startContainerResilient(
   await runPodman(["rm", "--force", name], { allowFail: true })
   await runPodman(["create", ...createArgs])
   r = await runPodman(["start", name], { allowFail: true })
-  if (r.code !== 0) {
+  if (r.code === 0) return
+  if (!isStaleNetworkLeaseError(r.stderr)) {
+    // Non-IP failure — nothing the GC path can help with.
     throw new Error(`podman start ${name} failed after recreate (exit ${r.code}): ${r.stderr.trim()}`)
+  }
+
+  // Recreate still failed with an IP-allocation error. The /24 is exhausted
+  // by RUNNING containers (not orphan leases — pruneOrphanCniLeases already
+  // tried). Stop an idle one (lastActivityAt > GC_IDLE_THRESHOLD_MS) to free
+  // a slot, then retry once. If no idle victim exists, fall through to the
+  // wait queue — do NOT just throw, or the UI hangs on "Starting sandbox
+  // container…" with no feedback.
+  const GC_THRESHOLD_MS = Number(process.env.LOOPAT_GC_IDLE_MS) || GC_IDLE_THRESHOLD_MS
+  const stopped = await gcIdleContainers(GC_THRESHOLD_MS, loopId)
+  if (stopped > 0) {
+    console.warn(`[podman:${tag}] GC reclaimed ${stopped} idle container(s) — retrying start`)
+    r = await runPodman(["start", name], { allowFail: true })
+    if (r.code === 0) return
+    if (!isStaleNetworkLeaseError(r.stderr)) {
+      throw new Error(`podman start ${name} failed after GC (exit ${r.code}): ${r.stderr.trim()}`)
+    }
+  }
+
+  // No idle container to GC (or GC succeeded but the IP still didn't free —
+  // e.g. stop-time CNI DEL failed and pruneOrphanCniLeases couldn't clean it
+  // either). Park in the wait queue: poll GC + retry until a slot opens or
+  // the deadline expires. The deadline comes from ContainerOptions.ipWaitMs
+  // (A2A callers pass 60s; PTY/SDK callers leave undefined → DEFAULT_IP_WAIT_MS
+  // = 30min, or LOOPAT_IP_WAIT_MS env override).
+  const WAIT_TIMEOUT_MS = ipWaitMs ?? DEFAULT_IP_WAIT_MS
+  // Phase management: flip to "waiting" on entry (unless we're mid-build —
+  // "preparing" must stay up so the build overlay isn't hidden). On exit,
+  // restore the prior phase: success → "ready"; failure (timeout return false
+  // OR non-IP throw from inside waitForIpSlot) → prior phase, so the UI
+  // doesn't get stuck showing "ready" for a container that never came up.
+  // Using try/finally around the wait call so a throw still restores phase.
+  const prevPhase = getLoopPhase(loopId)
+  if (prevPhase !== "preparing") setLoopPhase(loopId, "waiting")
+  let ok = false
+  try {
+    ok = await waitForIpSlot(loopId, name, WAIT_TIMEOUT_MS, progress)
+  } finally {
+    if (prevPhase !== "preparing") setLoopPhase(loopId, ok ? "ready" : (prevPhase ?? "ready"))
+  }
+  if (!ok) {
+    throw new Error(
+      `sandbox start timed out after ${Math.round(WAIT_TIMEOUT_MS / 60_000)}min — ` +
+      `IP pool exhausted and no idle container (>${Math.round(GC_THRESHOLD_MS / 60_000)}min inactivity) ` +
+      `available to reclaim. Options: raise LOOPAT_GC_IDLE_MS, expand the CNI subnet to /22, ` +
+      `or investigate why running containers aren't being idle-stopped.`,
+    )
   }
 }
 
@@ -1586,7 +1643,7 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
     } else {
       // Hash matches; just (re)start (self-healing against stale IP leases).
       console.log(`[podman:${tag}] restarting stopped container`)
-      await startContainerResilient(opts.loopId, tag, createArgs)
+      await startContainerResilient(opts.loopId, tag, createArgs, progress, opts.ipWaitMs)
       return
     }
   }
@@ -1594,15 +1651,17 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   progress?.onProgress?.("Creating sandbox container…")
   await runPodman(["create", ...createArgs])
   progress?.onProgress?.("Starting sandbox container…")
-  await startContainerResilient(opts.loopId, tag, createArgs)
+  await startContainerResilient(opts.loopId, tag, createArgs, progress, opts.ipWaitMs)
   }) // end withSpan("ensureContainer")
 }
 
-export async function stopContainer(loopId: string): Promise<void> {
-  const r = await runPodman(["stop", "--time", "5", containerName(loopId)], { allowFail: true })
+export async function stopContainer(loopId: string): Promise<boolean> {
+  const r = await _runPodmanForTests(["stop", "--time", "5", containerName(loopId)], { allowFail: true })
+  if (r.code !== 0 && r.stderr.includes("no such container")) return true
   if (r.code !== 0 && !r.stderr.includes("no such container")) {
-    console.warn(`[podman] stop ${loopId} non-zero exit (${r.code}): ${r.stderr.trim()}`)
+    throw new Error(`podman stop ${loopId} failed (exit ${r.code}): ${r.stderr.trim()}`)
   }
+  return true
 }
 
 export async function removeContainer(loopId: string): Promise<void> {
@@ -1644,14 +1703,38 @@ type ActivityRegistry = {
   active: Map<string, Set<string>>
   /** Per-loop idle timer; clears when any source becomes active again. */
   idleTimers: Map<string, ReturnType<typeof setTimeout>>
+  /** Last time any user-driven activity touched this loop (markActive,
+   *  writeTerm, sendUserText, A2A request, SDK message). Used by
+   *  gcIdleContainers to pick victims that are genuinely idle — not just
+   *  ones whose idle-stop timer failed to arm (WS onClose not firing,
+   *  SDK process orphaned, etc). 0 = never active (skip GC, the loop may
+   *  be brand new or pre-date the field). */
+  lastActivityAt: Map<string, number>
 }
 
 const registry: ActivityRegistry = {
   active: new Map(),
   idleTimers: new Map(),
+  lastActivityAt: new Map(),
+}
+
+/** Record user-driven activity on a loop. Distinct from markActive (which
+ *  marks a *source* as held) — this is a timestamp for LRU/GC decisions,
+ *  safe to call frequently (every keystroke, every SSE chunk). Idempotent. */
+export function touchActivity(loopId: string): void {
+  registry.lastActivityAt.set(loopId, Date.now())
+}
+
+/** Drop the lastActivityAt entry for a loop. Called when a loop is
+ *  archived / session destroyed — otherwise the map accumulates entries for
+ *  deleted loops forever (gcIdleContainers only iterates running containers,
+ *  so stale entries never get cleaned by the GC path). */
+export function clearLastActivity(loopId: string): void {
+  registry.lastActivityAt.delete(loopId)
 }
 
 export function markActive(loopId: string, source: string): void {
+  registry.lastActivityAt.set(loopId, Date.now())
   let set = registry.active.get(loopId)
   if (!set) {
     set = new Set()
@@ -1676,6 +1759,26 @@ export function markInactive(loopId: string, source: string): void {
   scheduleIdleStop(loopId)
 }
 
+/** Force-release every activity source for a loop WITHOUT scheduling an
+ *  idle-stop timer. Used by gcIdleContainers right before `podman stop` —
+ *  the container is being stopped *now*, so a 30min idle-timer would be
+ *  redundant at best and actively harmful if it fires later (after a user
+ *  has re-attached and restarted the container, the stale timer would stop
+ *  it out from under them). Clears the source set + any pending idle-timer
+ *  in one shot. */
+function forceReleaseAllSources(loopId: string): void {
+  const set = registry.active.get(loopId)
+  if (set) {
+    set.clear()
+    registry.active.delete(loopId)
+  }
+  const t = registry.idleTimers.get(loopId)
+  if (t) {
+    clearTimeout(t)
+    registry.idleTimers.delete(loopId)
+  }
+}
+
 function scheduleIdleStop(loopId: string): void {
   const existing = registry.idleTimers.get(loopId)
   if (existing) clearTimeout(existing)
@@ -1698,7 +1801,12 @@ export function _resetActivityRegistryForTests(): void {
   for (const t of registry.idleTimers.values()) clearTimeout(t)
   registry.idleTimers.clear()
   registry.active.clear()
+  registry.lastActivityAt.clear()
   activityLivenessChecks.clear()
+  // Don't clear busyCheckers here — they're registered once at module load
+  // by session.ts (via registerBusyChecker) and clearing them would break
+  // subsequent tests that rely on the session busyness predicate. Only
+  // _resetBusyCheckersForTests explicitly clears them.
 }
 
 /** Test-only: read current active sources for a loop. */
@@ -1709,6 +1817,67 @@ export function _getActiveSourcesForTests(loopId: string): string[] {
 /** Test-only: whether a loop currently has an idle-stop timer armed. */
 export function _hasIdleTimerForTests(loopId: string): boolean {
   return registry.idleTimers.has(loopId)
+}
+
+/** Test-only: read the last-activity timestamp for a loop (undefined = never
+ *  touched). Used by sandbox-gc.test.ts to verify touchActivity/markActive
+ *  side effects without exposing the registry publicly. */
+export function _getLastActivityAtForTests(loopId: string): number | undefined {
+  return registry.lastActivityAt.get(loopId)
+}
+
+/** Test-only: backdate the last-activity timestamp for a loop, simulating
+ *  "this loop has been idle for a long time" without waiting in real time. */
+export function _setLastActivityAtForTests(loopId: string, ts: number): void {
+  registry.lastActivityAt.set(loopId, ts)
+}
+
+/** Test-only: clear all registered busy checkers (so a test can register its
+ *  own without interference from session.ts's module-load registration). */
+export function _resetBusyCheckersForTests(): void {
+  busyCheckers.length = 0
+}
+
+/** Test-only: invoke the real isLoopBusy predicate (AND of all registered
+ *  busyCheckers via some()). Used by sandbox-gc.test.ts to verify the
+ *  registerBusyChecker contract — multiple checkers, any true = busy. */
+export function _isLoopBusyForTests(loopId: string): boolean {
+  return isLoopBusy(loopId)
+}
+
+// Test-only: override runPodman for waitForIpSlot tests. The default (real)
+// runPodman spawns the podman binary, which is unusable for deterministic
+// unit tests of the retry/timeout/throw logic. Set to null to restore.
+let _runPodmanOverride: ((args: string[], opts?: { allowFail?: boolean }) => Promise<{ stdout: string; stderr: string; code: number }>) | null = null
+
+/** Test-only: install a fake runPodman. Pass null to restore the real one. */
+export function _setRunPodmanForTests(fn: typeof _runPodmanOverride): void {
+  _runPodmanOverride = fn
+}
+
+// Test-only: override gcIdleContainers + pruneOrphanCniLeases so waitForIpSlot
+// tests can drive the retry loop deterministically without hitting real podman.
+// Both default to the real functions; pass null to restore.
+let _gcIdleOverride: ((thresholdMs: number, excludeLoopId?: string) => Promise<number>) | null = null
+let _pruneOverride: (() => Promise<string[]>) | null = null
+
+/** Test-only: install fake gcIdleContainers / pruneOrphanCniLeases. */
+export function _setWaitDepsForTests(opts: {
+  gcIdle?: (thresholdMs: number, excludeLoopId?: string) => Promise<number>
+  prune?: () => Promise<string[]>
+}): void {
+  _gcIdleOverride = opts.gcIdle ?? null
+  _pruneOverride = opts.prune ?? null
+}
+
+// Internal: the runPodman indirection so tests can intercept retry/GC paths
+// without spawning a real podman binary.
+async function _runPodmanForTests(
+  args: string[],
+  opts: { allowFail?: boolean } = {},
+): Promise<{ stdout: string; stderr: string; code: number }> {
+  if (_runPodmanOverride) return _runPodmanOverride(args, opts)
+  return runPodman(args, opts)
 }
 
 // ── idle container reaper (backstop) ──────────────────────────────────────
@@ -1735,13 +1904,38 @@ export function registerActivityLivenessCheck(source: string, check: ActivityLiv
   activityLivenessChecks.set(source, check)
 }
 
+// ── Busy checker (for gcIdleContainers) ─────────────────────────────────────
+// podman.ts cannot import session.ts (cycle), so session registers a predicate
+// here that reports whether a loop's SDK is mid-generation. gcIdleContainers
+// MUST skip busy loops — killing a running query loses user work (chat has no
+// result, tool dies mid-flight). Same registration pattern as
+// registerActivityLivenessCheck: owners register once at module load.
+type BusyChecker = (loopId: string) => boolean
+const busyCheckers: BusyChecker[] = []
+
+/** Register a predicate reporting whether a loop is currently too busy to be
+ *  GC'd (e.g. SDK generating, A2A turn in flight). Returns true = "do not
+ *  stop this container". Idempotent; multiple checkers are ORed / unioned
+ *  (any true = busy — a loop is protected if ANY registered source considers
+ *  it busy, so default-safe checkers should return true on uncertainty). */
+export function registerBusyChecker(check: BusyChecker): void {
+  if (!busyCheckers.includes(check)) busyCheckers.push(check)
+}
+
+/** True iff any registered busy checker says the loop is busy. */
+function isLoopBusy(loopId: string): boolean {
+  return busyCheckers.some((fn) => {
+    try { return fn(loopId) } catch { return false }
+  })
+}
+
 /** Loop IDs of containers podman currently reports RUNNING for this workspace,
  *  or null if the query failed (callers MUST treat null as "unknown" and skip
  *  reaping — never act on an unconfirmed state). Only loop sandbox containers
  *  carry LABEL_WORKSPACE, so serve/port-proxy are already excluded; their
  *  reserved names are also filtered defensively. */
 async function runningWorkspaceLoopIds(): Promise<string[] | null> {
-  const r = await runPodman(
+  const r = await _runPodmanForTests(
     ["ps", "--filter", `label=${LABEL_WORKSPACE}=${WORKSPACE}`, "--format", "{{.Names}}"],
     { allowFail: true },
   )
@@ -1811,6 +2005,253 @@ export function startIdleContainerReaper(): void {
   _idleReaperTimer = setInterval(tick, REAPER_INTERVAL_MS)
   if (typeof (_idleReaperTimer as any).unref === "function") (_idleReaperTimer as any).unref()
   void tick()
+}
+
+// ── idle-container GC (LRU by lastActivityAt) ──────────────────────────────
+//
+// When the CNI IP pool is exhausted and idle-stop hasn't fired (WS onClose
+// unreliable, SDK process orphaned, etc), this is the backstop: stop containers
+// whose lastActivityAt is older than a threshold, freeing their IP for the
+// requesting loop. Distinct from the reaper above: the reaper arms idle-stop
+// (a 30min *timer* that re-checks at fire time); GC stops the container
+// outright on demand. Uses `podman stop` (not rm) so the container is
+// restartable on next attach — ensureContainer's "restarting stopped
+// container" branch handles the revival, history preserved via bind mounts.
+
+/** Read a non-negative millisecond env var. Returns defaultMs when unset or
+ *  empty; returns 0 only when the user explicitly sets "0" (so "0 disables"
+ *  semantics work — `Number(env) || default` would silently fall back to
+ *  default on "0"). Warns + falls back on NaN / negative / malformed input
+ *  so a typo doesn't quietly flip a threshold to 0 or Infinity. */
+function readMsEnv(name: string, defaultMs: number): number {
+  const raw = process.env[name]
+  if (raw === undefined || raw === "") return defaultMs
+  const n = Number(raw)
+  if (!Number.isFinite(n) || n < 0) {
+    console.warn(`[podman] invalid ${name}=${raw!}, using default ${defaultMs}ms`)
+    return defaultMs
+  }
+  return n
+}
+
+/** Default GC threshold: 2h of no user-driven activity. Conservative on
+ *  purpose — the goal is "user is clearly gone", not LRU churn. Tunable via
+ *  LOOPAT_GC_IDLE_MS. 0 = never GC (defensive — pickGcVictims short-circuits
+ *  on thresholdMs <= 0). */
+const GC_IDLE_THRESHOLD_MS = readMsEnv("LOOPAT_GC_IDLE_MS", 2 * 60 * 60 * 1000)
+
+/** IP-slot wait retry interval. 5s feels responsive without hammering
+ *  podman (a `podman start` call is ~ms when the IP is free). Tunable via
+ *  LOOPAT_IP_WAIT_RETRY_MS. */
+const IP_WAIT_RETRY_MS = readMsEnv("LOOPAT_IP_WAIT_RETRY_MS", 5_000)
+
+/** Default IP-slot wait timeout when the caller doesn't pass ipWaitMs
+ *  explicitly. 30min is for PTY/SDK users (a human is staring at the UI);
+ *  A2A callers should pass a shorter ipWaitMs via ContainerOptions. */
+const DEFAULT_IP_WAIT_MS = readMsEnv("LOOPAT_IP_WAIT_MS", 30 * 60 * 1000)
+
+/** Pure victim-selection step (no podman I/O). Given the running loop IDs,
+ *  the lastActivityAt map, and a busy predicate, returns the loop IDs that
+ *  should be GC'd — oldest-first. Excludes:
+ *  - the requesting loop (never GC the loop we're starting)
+ *  - loops with no lastActivityAt entry (brand-new or pre-field; unknown)
+ *  - loops still within the threshold (active recently)
+ *  - busy loops (SDK generating — killing loses user work)
+ *  Exported for tests; runtime callers go through gcIdleContainers. */
+export function pickGcVictims(
+  running: string[],
+  lastActivityAt: Map<string, number>,
+  isBusy: (loopId: string) => boolean,
+  thresholdMs: number,
+  now: number = Date.now(),
+  excludeLoopId?: string,
+): string[] {
+  if (thresholdMs <= 0) return []
+  const candidates: Array<{ loopId: string; lastActive: number }> = []
+  for (const id of running) {
+    if (id === excludeLoopId) continue
+    const last = lastActivityAt.get(id)
+    if (last === undefined) continue // never touched — unknown, leave alone
+    if (now - last < thresholdMs) continue
+    if (isBusy(id)) continue
+    candidates.push({ loopId: id, lastActive: last })
+  }
+  candidates.sort((a, b) => a.lastActive - b.lastActive)
+  return candidates.map((c) => c.loopId)
+}
+
+/** Stop containers whose lastActivityAt is older than thresholdMs. Skips:
+ *  - the requesting loop (never GC the loop we're starting)
+ *  - loops with no lastActivityAt entry (brand-new or pre-field; unknown)
+ *  - busy loops (SDK generating — killing loses user work)
+ *  Calls pruneOrphanCniLeases after to reclaim leases from any container
+ *  whose stop-time CNI DEL failed (iptables busy, etc).
+ *  Returns the count of containers stopped. */
+export async function gcIdleContainers(
+  thresholdMs: number = GC_IDLE_THRESHOLD_MS,
+  excludeLoopId?: string,
+): Promise<number> {
+  if (thresholdMs <= 0) return 0
+  const running = await runningWorkspaceLoopIds()
+  if (!running) return 0
+  const victims = pickGcVictims(
+    running,
+    registry.lastActivityAt,
+    isLoopBusy,
+    thresholdMs,
+    Date.now(),
+    excludeLoopId,
+  )
+  let stopped = 0
+  for (const loopId of victims) {
+    const last = registry.lastActivityAt.get(loopId) ?? 0
+    const idleMin = Math.round((Date.now() - last) / 60_000)
+    console.warn(
+      `[podman] GC stop ${loopId.slice(0, 8)}: idle ${idleMin}min >= ${Math.round(thresholdMs / 60_000)}min`,
+    )
+    try {
+      await stopContainer(loopId)
+      stopped++
+      // Force-release every activity source WITHOUT scheduling an idle-stop
+      // timer. Do this only after podman confirms the container stopped; a
+      // failed stop still holds its IP and must remain eligible for later GC.
+      forceReleaseAllSources(loopId)
+      // Clear the lastActivityAt entry: the container is stopped now, and
+      // if the user re-attaches (ensureContainer's "restarting stopped
+      // container" branch), markActive will set a fresh timestamp. Leaving
+      // the stale value risks the next GC picking this loop again
+      // immediately (its old timestamp is still hours ago).
+      registry.lastActivityAt.delete(loopId)
+    } catch (e: any) {
+      console.warn(`[podman] GC stop ${loopId.slice(0, 8)} failed: ${e?.message ?? e}`)
+    }
+  }
+  if (stopped > 0) {
+    // Belt-and-suspenders: podman stop runs CNI DEL, but if that failed
+    // (iptables: Device or resource busy, etc), the lease file survives
+    // and the IP is still "taken". pruneOrphanCniLeases now sees these
+    // containers as not-running (we just stopped them) and frees the
+    // lease files.
+    try { await pruneOrphanCniLeases() } catch {}
+  }
+  return stopped
+}
+
+/** Wait for an IP slot to free up so `name` can start. Polls GC + retries
+ *  `podman start` every IP_WAIT_RETRY_MS until success or deadline. Reports
+ *  progress via onProgress so the UI shows "waiting" instead of hanging on
+ *  "Starting sandbox container…". Returns true on success, throws on non-IP
+ *  failure (so the caller surfaces the real error instead of misreporting
+ *  "timeout"), returns false on IP-timeout.
+ *
+ *  Every tick retries `podman start` UNCONDITIONALLY — not just when GC
+ *  reclaimed something. Other paths free IPs too: another loop's natural
+ *  exit, user-initiated stop, idle-stop timer firing, manual `podman stop`
+ *  by an admin. Only retrying on GC>0 would miss all of those and burn the
+ *  whole deadline.
+ *
+ *  Public so tests can drive it with a fake clock / mocked runPodman. */
+export async function waitForIpSlot(
+  loopId: string,
+  name: string,
+  deadlineMs: number,
+  progress?: { onProgress?: (msg: string) => void },
+): Promise<boolean> {
+  const deadline = Date.now() + deadlineMs
+  // Phase management is deliberately NOT done here — see startContainerResilient
+  // which wraps this call and sets "waiting" on entry, restores the prior phase
+  // on exit (success → ready, failure → prior phase so the UI doesn't show
+  // "ready" for a container that never came up). Keeping phase transitions in
+  // the caller avoids the bug where `finally { setLoopPhase("ready") }` would
+  // mark a timed-out / thrown wait as "ready", hiding the failure from the UI.
+  progress?.onProgress?.("IP 池耗尽,排队等待(IP 释放后将自动启动)…")
+  while (Date.now() < deadline) {
+    // GC is best-effort acceleration — it reclaims the most-idle victims
+    // so the next `podman start` has a chance. Don't gate the retry on it
+    // (see function doc): other paths free IPs too.
+    try {
+      if (_gcIdleOverride) await _gcIdleOverride(GC_IDLE_THRESHOLD_MS, loopId)
+      else await gcIdleContainers(GC_IDLE_THRESHOLD_MS, loopId)
+    } catch {}
+      // pruneOrphanCniLeases covers stop-time CNI DEL failures (iptables
+      // busy, etc) — a container that exited cleanly may still hold a lease
+      // file, and that's exactly the case where `podman start` would say
+      // "duplicate allocation" but GC finds nothing to stop.
+      try {
+        if (_pruneOverride) await _pruneOverride()
+        else await pruneOrphanCniLeases()
+      } catch {}
+      const r = await _runPodmanForTests(["start", name], { allowFail: true })
+      if (r.code === 0) {
+        progress?.onProgress?.("Sandbox 已启动")
+        return true
+      }
+      if (!isStaleNetworkLeaseError(r.stderr)) {
+        // Non-IP failure (image gone, bind mount failed, OOMKilled, etc):
+        // throw the original stderr so the caller surfaces the real cause
+        // instead of misreporting "IP pool exhausted, timed out". The
+        // caller (startContainerResilient) lets this propagate.
+        throw new Error(
+          `podman start ${name} failed during IP-wait (non-IP error, exit ${r.code}): ${r.stderr.trim()}`,
+        )
+      }
+      // Still IP-exhausted. Log the idle distribution so an operator watching
+      // journald can see WHY no victim is being reclaimed (e.g. "all 250
+      // running loops have activity within the last 5min" — a hint that the
+      // 2h threshold is too conservative for this deployment).
+      logIdleDistribution(loopId, 5)
+      const remaining = Math.max(0, deadline - Date.now())
+      const remainingSec = Math.max(1, Math.round(remaining / 1000))
+      progress?.onProgress?.(`等待 IP 资源(剩余 ${remainingSec}s,每 ${Math.round(IP_WAIT_RETRY_MS / 1000)}s 重试)…`)
+      // Cap the sleep at the remaining deadline so a tight deadline exits
+      // promptly (otherwise a 200ms deadline would still wait 5s on the
+      // default retry interval). Never sleep less than 1ms.
+      const sleepMs = Math.min(IP_WAIT_RETRY_MS, Math.max(1, deadline - Date.now()))
+      await new Promise((r) => setTimeout(r, sleepMs))
+    }
+    return false
+}
+
+/** Log the idle distribution of running loops to help operators diagnose
+ *  why GC isn't reclaiming enough IPs. Prints the top-N oldest loops' idle
+ *  minutes, plus the count of loops under each threshold bucket. No-op if
+ *  podman query fails (never block the wait path on diagnostics). */
+async function logIdleDistribution(_requesterLoopId: string, topN: number): Promise<void> {
+  // Diagnostics only — never let this throw into the wait path. A test
+  // environment without podman installed, or a transient podman failure,
+  // would otherwise abort the retry loop.
+  try {
+    const running = await runningWorkspaceLoopIds()
+    if (!running || running.length === 0) return
+    const now = Date.now()
+    const idles: Array<{ id: string; idleMin: number }> = []
+  for (const id of running) {
+    const last = registry.lastActivityAt.get(id)
+    if (last === undefined) continue
+    idles.push({ id, idleMin: Math.round((now - last) / 60_000) })
+  }
+  if (idles.length === 0) return
+  idles.sort((a, b) => b.idleMin - a.idleMin)
+  const top = idles.slice(0, topN).map((x) => `${x.id.slice(0, 8)}=${x.idleMin}min`).join(", ")
+  // Buckets: how many loops are idle <5min, 5-30min, 30min-2h, >2h. Tells
+  // the operator if the issue is "everything is genuinely active" (<5min)
+  // vs "idle-stop is broken" (lots in 30min-2h, none >2h because GC ate them
+  // — or vice versa).
+  const b = { under5: 0, "5to30": 0, "30to120": 0, over120: 0 }
+  for (const x of idles) {
+    if (x.idleMin < 5) b.under5++
+    else if (x.idleMin < 30) b["5to30"]++
+    else if (x.idleMin < 120) b["30to120"]++
+    else b.over120++
+  }
+  console.warn(
+    `[podman] IP-wait idle distribution: ${idles.length} running loops, ` +
+    `buckets <5min=${b.under5} 5-30min=${b["5to30"]} 30-120min=${b["30to120"]} >120min=${b.over120}; ` +
+    `top${topN} oldest: ${top}`,
+  )
+  } catch (e: any) {
+    // Swallow — see comment at top of function.
+  }
 }
 
 // ── exec into the container ───────────────────────────────────────────────
