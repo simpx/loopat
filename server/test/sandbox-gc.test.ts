@@ -29,6 +29,7 @@ const {
   _setWaitDepsForTests,
   _getLastActivityAtForTests,
   _setLastActivityAtForTests,
+  _startContainerResilientForTests,
 } = await import("../src/podman")
 
 const T0 = 1_700_000_000_000 // fixed epoch for deterministic tests
@@ -306,6 +307,41 @@ describe("waitForIpSlot", () => {
 })
 
 describe("gcIdleContainers", () => {
+  test("startContainerResilient honors LOOPAT_GC_IDLE_MS=0 on the first GC attempt", async () => {
+    const original = process.env.LOOPAT_GC_IDLE_MS
+    process.env.LOOPAT_GC_IDLE_MS = "0"
+    const gcThresholds: number[] = []
+    let startCalls = 0
+
+    _setRunPodmanForTests(async (args) => {
+      if (args[0] === "start") {
+        startCalls++
+        return { stdout: "", stderr: IP_EXHAUSTED_STDERR, code: 125 }
+      }
+      return { stdout: "", stderr: "", code: 0 }
+    })
+    _setWaitDepsForTests({
+      gcIdle: async (thresholdMs) => {
+        gcThresholds.push(thresholdMs)
+        return 0
+      },
+      prune: async () => [],
+      waitForIpSlot: async () => false,
+    })
+
+    try {
+      await expect(
+        _startContainerResilientForTests("loopZeroGc", [], undefined, 1),
+      ).rejects.toThrow(/timed out/)
+    } finally {
+      if (original === undefined) delete process.env.LOOPAT_GC_IDLE_MS
+      else process.env.LOOPAT_GC_IDLE_MS = original
+    }
+
+    expect(startCalls).toBeGreaterThanOrEqual(3)
+    expect(gcThresholds[0]).toBe(0)
+  })
+
   test("does not clear activity or report success when podman stop fails", async () => {
     markActive("victim", "sdk")
     _setLastActivityAtForTests("victim", Date.now() - 5 * HOUR)
