@@ -1026,17 +1026,16 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     if (!(await loopExists(id))) {
       return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     }
-    // A2A request = external agent driving this loop. Count as user activity
-    // so gcIdleContainers won't reclaim it mid-request (the A2A caller is
-    // still waiting on the SSE stream). Touch AFTER loopExists + ownership
-    // checks — a stale/deleted loop id shouldn't pollute the lastActivityAt
-    // map (it would never be cleaned up since the loop isn't in `running`
-    // for gcIdleContainers to consider).
-    touchActivity(id)
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
     if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
     if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
+    // A2A request = external agent driving this loop. Count as user activity
+    // so gcIdleContainers won't reclaim it mid-request (the A2A caller is
+    // still waiting on the SSE stream). Touch AFTER loopExists + ownership
+    // checks — a stale/deleted loop id shouldn't pollute the lastActivityAt
+    // map, and a forbidden caller must not keep another user's loop fresh.
+    touchActivity(id)
 
     const body = await c.req.json().catch(() => ({}))
     const content = typeof body.content === "string" ? body.content : ""

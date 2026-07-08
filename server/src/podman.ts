@@ -1465,7 +1465,7 @@ export function startCniLeaseGc(): void {
  * allowed". netavark surfaces equivalent "failed to allocate" wording.
  */
 function isStaleNetworkLeaseError(stderr: string): boolean {
-  return /duplicate allocation is not allowed|has been allocated to|failed to allocate for range/i.test(stderr)
+  return /duplicate allocation is not allowed|has been allocated to|failed to allocate for range|no IP addresses available/i.test(stderr)
 }
 
 /**
@@ -1655,11 +1655,13 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   }) // end withSpan("ensureContainer")
 }
 
-export async function stopContainer(loopId: string): Promise<void> {
-  const r = await runPodman(["stop", "--time", "5", containerName(loopId)], { allowFail: true })
+export async function stopContainer(loopId: string): Promise<boolean> {
+  const r = await _runPodmanForTests(["stop", "--time", "5", containerName(loopId)], { allowFail: true })
+  if (r.code !== 0 && r.stderr.includes("no such container")) return true
   if (r.code !== 0 && !r.stderr.includes("no such container")) {
-    console.warn(`[podman] stop ${loopId} non-zero exit (${r.code}): ${r.stderr.trim()}`)
+    throw new Error(`podman stop ${loopId} failed (exit ${r.code}): ${r.stderr.trim()}`)
   }
+  return true
 }
 
 export async function removeContainer(loopId: string): Promise<void> {
@@ -1868,10 +1870,9 @@ export function _setWaitDepsForTests(opts: {
   _pruneOverride = opts.prune ?? null
 }
 
-// Internal: the runPodman indirection so tests can intercept. Used by
-// waitForIpSlot (the only caller in the wait path). Other call sites
-// (ensureContainer, gcIdleContainers, etc.) still hit the real runPodman.
-async function _runPodmanForWait(
+// Internal: the runPodman indirection so tests can intercept retry/GC paths
+// without spawning a real podman binary.
+async function _runPodmanForTests(
   args: string[],
   opts: { allowFail?: boolean } = {},
 ): Promise<{ stdout: string; stderr: string; code: number }> {
@@ -1934,7 +1935,7 @@ function isLoopBusy(loopId: string): boolean {
  *  carry LABEL_WORKSPACE, so serve/port-proxy are already excluded; their
  *  reserved names are also filtered defensively. */
 async function runningWorkspaceLoopIds(): Promise<string[] | null> {
-  const r = await runPodman(
+  const r = await _runPodmanForTests(
     ["ps", "--filter", `label=${LABEL_WORKSPACE}=${WORKSPACE}`, "--format", "{{.Names}}"],
     { allowFail: true },
   )
@@ -2108,15 +2109,13 @@ export async function gcIdleContainers(
     console.warn(
       `[podman] GC stop ${loopId.slice(0, 8)}: idle ${idleMin}min >= ${Math.round(thresholdMs / 60_000)}min`,
     )
-    // Force-release every activity source WITHOUT scheduling an idle-stop
-    // timer (we're about to `podman stop` right now — a 30min timer would
-    // fire later, possibly after the user re-attaches and restarts the
-    // container, and stop it out from under them). Also clears any pending
-    // idle-timer that was already armed. See forceReleaseAllSources.
-    forceReleaseAllSources(loopId)
     try {
       await stopContainer(loopId)
       stopped++
+      // Force-release every activity source WITHOUT scheduling an idle-stop
+      // timer. Do this only after podman confirms the container stopped; a
+      // failed stop still holds its IP and must remain eligible for later GC.
+      forceReleaseAllSources(loopId)
       // Clear the lastActivityAt entry: the container is stopped now, and
       // if the user re-attaches (ensureContainer's "restarting stopped
       // container" branch), markActive will set a fresh timestamp. Leaving
@@ -2182,7 +2181,7 @@ export async function waitForIpSlot(
         if (_pruneOverride) await _pruneOverride()
         else await pruneOrphanCniLeases()
       } catch {}
-      const r = await _runPodmanForWait(["start", name], { allowFail: true })
+      const r = await _runPodmanForTests(["start", name], { allowFail: true })
       if (r.code === 0) {
         progress?.onProgress?.("Sandbox 已启动")
         return true

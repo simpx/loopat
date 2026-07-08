@@ -20,6 +20,8 @@ const {
   markInactive,
   registerBusyChecker,
   waitForIpSlot,
+  gcIdleContainers,
+  containerName,
   _resetActivityRegistryForTests,
   _resetBusyCheckersForTests,
   _isLoopBusyForTests,
@@ -222,6 +224,26 @@ describe("registerBusyChecker", () => {
 })
 
 describe("waitForIpSlot", () => {
+  test("treats bare no-IP-addresses-available as IP exhaustion", async () => {
+    const progress: string[] = []
+    _setRunPodmanForTests(async () => ({
+      stdout: "",
+      stderr: "Error: no IP addresses available",
+      code: 125,
+    }))
+    _setWaitDepsForTests({
+      gcIdle: async () => 0,
+      prune: async () => [],
+    })
+
+    const ok = await waitForIpSlot("loopBare", "loopat-test-loopBare", 200, {
+      onProgress: (m) => progress.push(m),
+    })
+
+    expect(ok).toBe(false)
+    expect(progress.some((m) => m.includes("IP 池耗尽") || m.includes("等待 IP 资源"))).toBe(true)
+  })
+
   test("returns true + pushes 'Sandbox 已启动' when podman start succeeds", async () => {
     const progress: string[] = []
     // Mock runPodman: first "start" succeeds (code 0).
@@ -280,5 +302,29 @@ describe("waitForIpSlot", () => {
     await expect(
       waitForIpSlot("loopC", "loopat-test-loopC", 10_000),
     ).rejects.toThrow(/non-IP error/)
+  })
+})
+
+describe("gcIdleContainers", () => {
+  test("does not clear activity or report success when podman stop fails", async () => {
+    markActive("victim", "sdk")
+    _setLastActivityAtForTests("victim", Date.now() - 5 * HOUR)
+    let stopCalls = 0
+    _setRunPodmanForTests(async (args) => {
+      if (args[0] === "ps") {
+        return { stdout: `${containerName("victim")}\n`, stderr: "", code: 0 }
+      }
+      if (args[0] === "stop") {
+        stopCalls++
+        return { stdout: "", stderr: "permission denied", code: 125 }
+      }
+      return { stdout: "", stderr: "", code: 0 }
+    })
+
+    const stopped = await gcIdleContainers(2 * HOUR)
+
+    expect(stopped).toBe(0)
+    expect(stopCalls).toBe(1)
+    expect(_getLastActivityAtForTests("victim")).toBeDefined()
   })
 })
