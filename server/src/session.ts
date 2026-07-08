@@ -13,7 +13,7 @@ import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
 import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
-import { ensureContainer, buildPodmanExecArgs, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkClaudeInContainer, killStaleSdkClaude, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
@@ -663,6 +663,17 @@ class LoopSession {
       console.error(`[sdk:${tag}] config: binary=${claudeBinary}`)
     }
 
+    // Sweep stale SDK claude processes left inside the container before
+    // spawning a fresh one. At this point this.q is null, so nothing matching
+    // is legitimately alive: it's a prior turn's child that outlived the
+    // host-side teardown (podman exec forwards no signals), a respawn via
+    // restartOnNextMessage(), or an orphan from a server crash/restart.
+    // Best-effort — a failed sweep never blocks the turn.
+    const swept = await killStaleSdkClaude(loopId)
+    if (swept > 0) {
+      console.warn(`[sdk:${loopId.slice(0, 8)}] swept ${swept} stale claude proc(s) in container`)
+    }
+
     this.q = query({
       prompt: this.input.iter,
       options: {
@@ -863,10 +874,14 @@ class LoopSession {
           // NO `tty: true` though — SDK speaks line-delimited stream-json
           // over pipes, not via PTY.
           const spawnBinary = process.env.LOOPAT_PODMAN_BIN || "podman"
+          // Wrap claude in the pidfile shim so the in-container PID is
+          // recorded — host-side signals never cross the podman-exec
+          // boundary, so teardown must kill by that PID (see below).
+          const wrapped = buildSdkClaudeCommand(command, args)
           const fullArgs = buildPodmanExecArgs({
             loopId,
-            command,
-            args,
+            command: wrapped.command,
+            args: wrapped.args,
             env: extraEnv,
             workdir: V_LOOP_WORKDIR(loopId),
             interactive: true,
@@ -893,6 +908,21 @@ class LoopSession {
             signal,
           })
           this.childPid = proc.pid ?? null
+          // The SDK tears the child down via proc.kill (SIGTERM → 5s grace →
+          // SIGKILL), but those signals stop at the host-side podman-exec
+          // wrapper — the claude inside the container survives and leaks.
+          // Mirror every kill to the in-container PID so teardown actually
+          // reclaims the process.
+          const hostKill = proc.kill.bind(proc)
+          proc.kill = (sig?: NodeJS.Signals | number) => {
+            killSdkClaudeInContainer(loopId, sig).catch(() => {})
+            return hostKill(sig)
+          }
+          // Abort via the spawn signal also only kills the host wrapper —
+          // mirror it to an in-container SIGKILL as well.
+          signal?.addEventListener("abort", () => {
+            killSdkClaudeInContainer(loopId, "SIGKILL").catch(() => {})
+          }, { once: true })
 
           if (DEBUG) {
             console.error(`[sdk:${tag}] spawned pid=${proc.pid}`)
@@ -1699,6 +1729,12 @@ class LoopSession {
       try { process.kill(this.childPid, "SIGKILL") } catch {}
       this.childPid = null
     }
+    // The SIGKILL above only reaches the host-side podman-exec wrapper; the
+    // in-container claude needs its own kill. Use the cmdline-verified sweep
+    // rather than the pidfile: destroy() can run long after the last turn,
+    // when the recorded PID is dead and may have been recycled by an
+    // unrelated in-container process.
+    await killStaleSdkClaude(this.id)
     for (const [, pending] of this.pendingQuestions) {
       pending.reject(new Error("loop archived"))
     }

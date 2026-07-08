@@ -1843,3 +1843,79 @@ export function buildPodmanExecArgs(opts: ExecOptions): string[] {
   args.push(containerName(opts.loopId), opts.command, ...opts.args)
   return args
 }
+
+// ---------------------------------------------------------------------------
+// SDK claude process lifecycle inside the container.
+//
+// `podman exec` never forwards host-side signals to the process it started in
+// the container: the SDK's turn-end teardown (SIGTERM → 5s grace → SIGKILL)
+// and session destroy()'s SIGKILL only ever hit the host-side wrapper, so the
+// in-container claude survived, got reparented to the container init, and
+// every turn leaked one process (~240MiB each). The helpers below translate
+// host-side kill semantics into explicit in-container kills, plus a sweep
+// that reaps anything the precise path missed (server crash/restart orphans).
+
+/** In-container pidfile where the SDK-spawned claude records its own PID
+ *  (written by the sh wrapper from buildSdkClaudeCommand). Only one SDK
+ *  claude runs per container at a time, so a fixed path is safe — each new
+ *  spawn overwrites the previous file. */
+export const SDK_CLAUDE_PIDFILE = "/tmp/loopat-sdk-claude.pid"
+
+/** Wrap the SDK-provided claude invocation in a sh shim that records the
+ *  in-container PID to `pidfile`. `exec "$0" "$@"` replaces the shell in
+ *  place, so the recorded PID is claude's own, and argv passes through
+ *  untouched. Pure — feed the result into buildPodmanExecArgs. */
+export function buildSdkClaudeCommand(
+  command: string,
+  args: string[],
+  pidfile: string = SDK_CLAUDE_PIDFILE,
+): { command: string, args: string[] } {
+  return {
+    command: "/bin/sh",
+    args: ["-c", `echo $$ > ${pidfile}; exec "$0" "$@"`, command, ...args],
+  }
+}
+
+/** Best-effort: send `sig` to the in-container claude recorded in
+ *  SDK_CLAUDE_PIDFILE. Never throws — the container may already be stopped,
+ *  the pidfile missing, or the process already gone. */
+export async function killSdkClaudeInContainer(loopId: string, sig: NodeJS.Signals | number | undefined): Promise<void> {
+  // Normalize "SIGTERM" → TERM, 9 → KILL; reject anything that isn't a
+  // plain signal token so nothing unexpected reaches the shell.
+  const s = typeof sig === "number" ? (sig === 9 ? "KILL" : "TERM") : String(sig ?? "SIGTERM").replace(/^SIG/, "")
+  if (!/^[A-Z0-9]+$/.test(s)) return
+  await runPodman([
+    "exec", containerName(loopId), "sh", "-c",
+    `kill -${s} "$(cat ${SDK_CLAUDE_PIDFILE} 2>/dev/null)" 2>/dev/null`,
+  ], { allowFail: true }).catch(() => {})
+}
+
+/** /proc-scan sweep: SIGKILL every process whose argv carries the
+ *  `--output-format stream-json` marker — only SDK-spawned claude does
+ *  (interactive PTY claude has no such flag). The `[-]` bracket keeps the
+ *  script's own cmdline from matching itself. No pgrep/pkill dependency:
+ *  plain sh + tr + grep, which the sandbox image is guaranteed to have. */
+export const SDK_CLAUDE_SWEEP_SCRIPT =
+  'n=0; for d in /proc/[0-9]*; do ' +
+  'tr "\\0" " " < "$d/cmdline" 2>/dev/null | grep -q -- "[-]-output-format stream-json" ' +
+  '&& kill -9 "${d#/proc/}" 2>/dev/null && n=$((n+1)); ' +
+  'done; echo "$n"'
+
+/** SIGKILL every stale SDK claude inside the loop's container; returns the
+ *  count killed (0 on any failure — best-effort, must never block a turn).
+ *  Called before each spawn, when no SDK claude is supposed to be alive:
+ *  anything matching is a leak from a prior turn that outlived the host-side
+ *  teardown, a respawn via restartOnNextMessage(), or an orphan left by a
+ *  server crash/restart. */
+export async function killStaleSdkClaude(loopId: string): Promise<number> {
+  try {
+    const { stdout, code } = await runPodman(
+      ["exec", containerName(loopId), "sh", "-c", SDK_CLAUDE_SWEEP_SCRIPT],
+      { allowFail: true },
+    )
+    if (code !== 0) return 0
+    return Number.parseInt(stdout.trim(), 10) || 0
+  } catch {
+    return 0
+  }
+}
