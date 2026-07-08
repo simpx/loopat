@@ -13,9 +13,9 @@ import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
 import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
-import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkClaudeInContainer, killStaleSdkClaude, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, clearLastActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkClaudeInContainer, killStaleSdkClaude, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
-import { updateLoopStatus, setLoopPhase } from "./loop-status"
+import { updateLoopStatus, setLoopPhase, getLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
 import { recordEvent, classifyToolUse } from "./tool-events"
 import { SpanStatusCode, type Span } from "@opentelemetry/api"
@@ -77,6 +77,18 @@ function resolveContextWindow(p: ProviderConfig, modelId?: string): number {
   if (model?.maxContextTokens && model.maxContextTokens > 0) return model.maxContextTokens
   if (p.maxContextTokens && p.maxContextTokens > 0) return p.maxContextTokens
   return 200_000
+}
+
+export function handleEnsureContainerProgress(
+  loopId: string,
+  building: { value: boolean },
+  msg: string,
+): void {
+  if (!building.value && getLoopPhase(loopId) !== "waiting") {
+    building.value = true
+    setLoopPhase(loopId, "preparing")
+  }
+  updateLoopStatus(loopId, msg)
 }
 
 /** Subset of SDK PermissionMode that the frontend sends. */
@@ -654,7 +666,7 @@ class LoopSession {
     }
     // Ensure the per-loop podman container exists and is running. Idempotent:
     // if the container is already up with the same config-hash, no-op.
-    let building = false
+    const building = { value: false }
     // Pick up the per-request IP-wait override (set by A2A sendUserText) and
     // clear it so subsequent turns use the default. A2A callers want a short
     // timeout (60s); PTY/SDK callers never set it.
@@ -671,11 +683,10 @@ class LoopSession {
       ipWaitMs,
     }, {
       onProgress: (msg) => {
-        if (!building) { building = true; setLoopPhase(loopId, "preparing") }
-        updateLoopStatus(loopId, msg)
+        handleEnsureContainerProgress(loopId, building, msg)
       },
     })
-    if (building) setLoopPhase(loopId, "ready")
+    if (building.value) setLoopPhase(loopId, "ready")
     updateLoopStatus(loopId, "Ready")
     // Tell the container lifecycle scheduler that this loop has an active
     // SDK source. Released in destroy() via markInactive(loopId, "sdk").
@@ -1769,10 +1780,6 @@ class LoopSession {
     // will be `podman stop`'d after CONTAINER_IDLE_MS unless something else
     // (e.g. PTY subscribers) keeps it active.
     markInactive(this.id, "sdk")
-    // Drop the lastActivityAt entry so the LRU map doesn't accumulate stale
-    // entries for archived/destroyed loops (gcIdleContainers only walks running
-    // containers, so dead-loop entries would otherwise live forever).
-    clearLastActivity(this.id)
     // Interrupt the SDK child BEFORE stopping the gateway. The exec process
     // holds the gateway port in its env; stopping the gateway first frees the
     // port while the child is still alive, and another session can grab it —
