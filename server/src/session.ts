@@ -202,6 +202,17 @@ export function isA2ARestrictedSlsTool(toolName: string): boolean {
 
 const IDLE_TIMEOUT_MS = Number(process.env.LOOPAT_SESSION_IDLE_MS) || 5 * 60 * 1000
 
+/** Hard ceiling on a single turn. A turn whose upstream hangs (gateway /
+ *  model API stall with no timeout) leaves `consuming` true forever — the
+ *  session then never idle-destroys, its "sdk" activity source never
+ *  releases, the container never idle-stops, and its CNI IP is never returned.
+ *  Genuine long agentic turns stream messages continuously and finish well
+ *  under this. */
+const TURN_TIMEOUT_MS = Number(process.env.LOOPAT_TURN_TIMEOUT_MS) || 4 * 60 * 60 * 1000
+/** After a watchdog interrupt, how long to wait for the turn to unwind on
+ *  its own before force-destroying the session. */
+const TURN_TIMEOUT_KILL_GRACE_MS = 60 * 1000
+
 /** Image attached to a queued/incoming user message. Mirrors Anthropic's
  *  Base64ImageSource so we can pass it straight to the SDK. */
 export type ImageInput = {
@@ -331,6 +342,9 @@ class LoopSession {
   private childPid: number | null = null
   /** Configured context window from provider/model maxContextTokens (set during ensureStarted). */
   private configuredContextWindow: number | null = null
+  /** Last time this session did observable work (message persisted / client
+   *  attached). Read by the stale-session sweeper — see startStaleSessionSweeper. */
+  private lastActivityAt = Date.now()
 
   constructor(id: string) {
     this.id = id
@@ -994,6 +1008,18 @@ class LoopSession {
     // SIGTERM into), the error is cleanup noise, not a real failure — we
     // suppress it from the user-visible history / broadcast.
     let resultReceived = false
+    // Turn watchdog: a hung upstream leaves this generator pending forever,
+    // pinning the session (and its container + CNI IP).
+    const watchdog = setTimeout(() => {
+      console.warn(`[loop:${tag}] turn exceeded ${Math.round(TURN_TIMEOUT_MS / 60_000)}min — interrupting hung turn`)
+      void q.interrupt().catch(() => {})
+      setTimeout(() => {
+        if (this.q === q && this.consuming) {
+          console.warn(`[loop:${tag}] hung turn survived interrupt — destroying session`)
+          void this.destroy()
+        }
+      }, TURN_TIMEOUT_KILL_GRACE_MS)
+    }, TURN_TIMEOUT_MS)
     try {
       for await (const msg of q) {
         if (DEBUG) {
@@ -1103,6 +1129,7 @@ class LoopSession {
         }
       }
     } finally {
+      clearTimeout(watchdog)
       // If a new Query was started by processNextInQueue() above, skip cleanup —
       // the new consume owns the lifecycle from here on.
       if (this.q !== q) return
@@ -1124,6 +1151,7 @@ class LoopSession {
   }
 
   private persist(msg: any) {
+    this.lastActivityAt = Date.now()
     const stamped = { ...msg, _ts: new Date().toISOString() }
     appendFile(loopHistoryPath(this.id), JSON.stringify(stamped) + "\n").catch((e) => {
       console.error("[loopat] persist failed", e)
@@ -1346,6 +1374,7 @@ class LoopSession {
     return withSpan("session.attach", async (span) => {
     span.setAttribute("loop.id", this.id.slice(0, 8))
     await this.historyLoaded
+    this.lastActivityAt = Date.now()
     const state: SubscriberState = { pending: [] }
     this.subscribers.set(ws, state)
     // Send active provider info up-front so UI can render badge + true context window.
@@ -1937,6 +1966,45 @@ registerBusyChecker((loopId) => {
   const s = sessions.get(loopId)
   return s?.isBusy() ?? false
 })
+
+// ── stale-session sweeper (backstop) ────────────────────────────────────────
+// Idle cleanup destroys a session 5 min after its last subscriber leaves —
+// but only if nothing pins it. A pin that never releases (a dead WebSocket
+// that never fired onClose, a hung turn the watchdog somehow missed) keeps
+// the session in the map forever, which keeps the container running and its
+// CNI IP allocated forever. The sweeper is the last line of defense: any
+// session with no observable activity (persisted message / client attach)
+// for SESSION_MAX_STALE_MS is force-destroyed. A genuinely working session
+// persists messages continuously and is never stale.
+
+const SESSION_MAX_STALE_MS = Number(process.env.LOOPAT_SESSION_MAX_STALE_MS) || 24 * 60 * 60 * 1000
+const SESSION_SWEEP_INTERVAL_MS = Number(process.env.LOOPAT_SESSION_SWEEP_INTERVAL_MS) || 10 * 60_000
+
+/** One sweep pass — exported for tests. Returns the ids destroyed. */
+export function sweepStaleSessionsOnce(maxStaleMs = SESSION_MAX_STALE_MS): string[] {
+  const now = Date.now()
+  const destroyed: string[] = []
+  for (const [id, s] of sessions) {
+    const last = (s as any).lastActivityAt as number
+    if (now - last <= maxStaleMs) continue
+    console.warn(`[loop:${id.slice(0, 8)}] session stale for ${Math.round((now - last) / 3_600_000)}h — force-destroying`)
+    destroyed.push(id)
+    void s.destroy()
+  }
+  return destroyed
+}
+
+let _staleSweepTimer: ReturnType<typeof setInterval> | null = null
+/** Start the periodic stale-session sweep. Idempotent. */
+export function startStaleSessionSweeper(): void {
+  if (_staleSweepTimer) return
+  _staleSweepTimer = setInterval(() => {
+    try { sweepStaleSessionsOnce() } catch (e: any) {
+      console.warn(`[loopat] stale-session sweep failed: ${e?.message ?? e}`)
+    }
+  }, SESSION_SWEEP_INTERVAL_MS)
+  if (typeof (_staleSweepTimer as any).unref === "function") (_staleSweepTimer as any).unref()
+}
 
 /**
  * Snapshot of in-memory session activity for the admin dashboard.

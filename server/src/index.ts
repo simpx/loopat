@@ -31,7 +31,7 @@ import { join as pathJoin, dirname } from "node:path"
 import { ensurePersonalKeypair, getPublicKey } from "./personal-keys"
 // `destroySession` here clashes with auth's session-token destroyer; alias to
 // keep both callable without import-order-dependent shadowing.
-import { getSession, destroySession as destroyLoopSession, restartSession, getActivitySnapshot, MAX_IMAGES_PER_MESSAGE, BASE64_RE } from "./session"
+import { getSession, destroySession as destroyLoopSession, restartSession, getActivitySnapshot, startStaleSessionSweeper, MAX_IMAGES_PER_MESSAGE, BASE64_RE } from "./session"
 import { listDir, listDirRecursive, readWorkdirFile, writeWorkdirFile, deleteWorkdirFile, createWorkdirFolder } from "./files"
 import { vaultList, vaultFlatList, vaultRead, vaultWrite, vaultCreateFile, vaultCreateFolder, vaultDelete, vaultBacklinks, listTopics, type VaultId } from "./workspace"
 // sandboxes module removed — no /api/sandboxes/* routes in the profile model.
@@ -4226,6 +4226,10 @@ if (podmanProbe.ok) {
   // idle-stopping orphans so no leaked source can pin a container's RSS until
   // the next restart (the deploy-host memory leak).
   startIdleContainerReaper()
+  // Last line of defense against pinned sessions: force-destroy sessions with
+  // no observable activity for LOOPAT_SESSION_MAX_STALE_MS, so no unknown pin
+  // path (dead WS, missed teardown) can hold a container + CNI IP forever.
+  startStaleSessionSweeper()
 }
 
 // On graceful shutdown, stop every loopat-managed container so the host
