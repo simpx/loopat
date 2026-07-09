@@ -17,7 +17,7 @@ import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkCla
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
 import { updateLoopStatus, setLoopPhase, getLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
-import { recordEvent, classifyToolUse } from "./tool-events"
+import { recordEvent, classifyToolUse, updateToolResult } from "./tool-events"
 import { SpanStatusCode, type Span } from "@opentelemetry/api"
 import { maybeAutoName } from "./auto-name"
 import { executionPolicyDenial, type TurnExecutionPolicy } from "./turn-execution-policy"
@@ -344,6 +344,7 @@ class LoopSession {
   private ttfbSpan: Span | null = null
   // tool-events / agent-trace: per-turn id + monotonic seq + driver/profiles.
   private traceTurnId = ""
+  private lastTraceTurnId = ""
   private traceSeq = 0
   private traceUser = ""
   private traceProfiles: string[] = []
@@ -672,6 +673,7 @@ class LoopSession {
     // timeout (60s); PTY/SDK callers never set it.
     const ipWaitMs = this._ipWaitMsOverride
     this._ipWaitMsOverride = undefined
+    recordEvent({ loopId, user: driver, turnId: this.traceTurnId || "", seq: 0, type: "sandbox_start" })
     await ensureContainer({
       loopId,
       createdBy: driver,
@@ -686,6 +688,7 @@ class LoopSession {
         handleEnsureContainerProgress(loopId, building, msg)
       },
     })
+    recordEvent({ loopId, user: driver, turnId: this.traceTurnId || "", seq: 0, type: "sandbox_done" })
     if (building.value) setLoopPhase(loopId, "ready")
     updateLoopStatus(loopId, "Ready")
     // Tell the container lifecycle scheduler that this loop has an active
@@ -1043,15 +1046,38 @@ class LoopSession {
         if (msg.type === "assistant" && this.ttfbSpan) {
           this.ttfbSpan.end()
           this.ttfbSpan = null
+          // Trace: first_token event for TTFT computation (first_token.ts - turn_start.ts).
+          if (this.traceTurnId) {
+            recordEvent({ loopId: this.id, user: this.traceUser, profiles: this.traceProfiles, turnId: this.traceTurnId, seq: this.traceSeq++, type: "first_token" })
+          }
         }
         // Trace/usage: emit one tool_use event per tool call (non-blocking).
         if (msg.type === "assistant" && this.traceTurnId) {
           const content = (msg as any).message?.content
           if (Array.isArray(content)) {
+            // NaN-safe: Date.parse returns NaN for invalid strings; recordEvent
+            // stores ts in SQLite INTEGER — NaN would corrupt aggregates.
+            const _msgTs = (msg as any)._ts ? Date.parse((msg as any)._ts) : NaN
+            const safeTs = Number.isFinite(_msgTs) ? _msgTs : undefined
             for (const b of content) {
               if (b && b.type === "tool_use" && typeof b.name === "string") {
                 const { bucket, evkey } = classifyToolUse(b.name, b.input)
-                recordEvent({ loopId: this.id, user: this.traceUser, profiles: this.traceProfiles, turnId: this.traceTurnId, seq: this.traceSeq++, type: "tool_use", tool: b.name, bucket, evkey })
+                recordEvent({ loopId: this.id, user: this.traceUser, profiles: this.traceProfiles, turnId: this.traceTurnId, seq: this.traceSeq++, type: "tool_use", tool: b.name, bucket, evkey, toolUseId: b.id, ts: safeTs })
+              }
+            }
+          }
+        }
+        // tool_result 到达时,UPDATE 对应 tool_use 行的 ok + duration_ms。
+        // tool_result 在 user message 的 content 里,按 tool_use_id 关联回 tool_use 行。
+        if (msg.type === "user" && this.traceTurnId) {
+          const content = (msg as any).message?.content
+          if (Array.isArray(content)) {
+            const _msgTs = (msg as any)._ts ? Date.parse((msg as any)._ts) : NaN
+            const safeTs = Number.isFinite(_msgTs) ? _msgTs : undefined
+            for (const b of content) {
+              if (b && b.type === "tool_result" && typeof b.tool_use_id === "string") {
+                const rc = typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? "")
+                updateToolResult(b.tool_use_id, b.is_error === true, rc.slice(0, 8192), safeTs)
               }
             }
           }
@@ -1069,6 +1095,7 @@ class LoopSession {
           // Trace: close the turn (turn_end) with duration + ok.
           if (this.traceTurnId) {
             recordEvent({ loopId: this.id, user: this.traceUser, profiles: this.traceProfiles, turnId: this.traceTurnId, seq: this.traceSeq++, type: "turn_end", durationMs: (msg as any).duration_ms ?? null, ok: (msg as any).is_error ? 0 : 1, detail: (msg as any).subtype ?? null })
+            this.lastTraceTurnId = this.traceTurnId
             this.traceTurnId = ""
           }
           // Fire-and-forget: try to auto-name the loop if title is still
@@ -1187,6 +1214,7 @@ class LoopSession {
         cacheRead: u?.cacheReadInputTokens ?? 0,
         cacheCreate: u?.cacheCreationInputTokens ?? 0,
         session: this.usageSession,
+        turnId: this.lastTraceTurnId || undefined,
       })
     }
     if (entries.length === 0) return
@@ -1384,6 +1412,10 @@ class LoopSession {
   async attach(ws: WSContext) {
     return withSpan("session.attach", async (span) => {
     span.setAttribute("loop.id", this.id.slice(0, 8))
+    // Trace: session_resume event (distinguishes cold-start vs warm-resume).
+    // attach = a client (Web WS / A2A) opened the loop; if sandbox already
+    // exists this is a warm resume, else cold start (sandbox_start/done will fire).
+    recordEvent({ loopId: this.id, user: this.currentDriver ?? "unknown", turnId: this.traceTurnId || "", seq: 0, type: "session_resume" })
     await this.historyLoaded
     this.lastActivityAt = Date.now()
     const state: SubscriberState = { pending: [] }
@@ -1631,6 +1663,7 @@ class LoopSession {
     // Trace: open a new turn. id + reset seq + capture driver/profiles for the
     // tool_use/turn_end events emitted from consume(). recordEvent is non-blocking.
     this.traceTurnId = randomUUID()
+    this.turnSpan?.setAttribute("turn.id", this.traceTurnId)
     this.traceSeq = 0
     this.traceUser = (meta?.createdBy as string) ?? "unknown"
     this.traceProfiles = Array.isArray(meta?.config?.profiles) ? (meta!.config!.profiles as string[]) : []

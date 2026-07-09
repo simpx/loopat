@@ -15,6 +15,7 @@ export interface UsageEntry {
   cacheRead: number
   cacheCreate: number
   session: number
+  turnId?: string
 }
 
 export async function appendLoopUsage(loopId: string, entries: UsageEntry[]): Promise<void> {
@@ -65,20 +66,24 @@ function db(): Database {
       output_tokens INTEGER NOT NULL DEFAULT 0,
       cache_read    INTEGER NOT NULL DEFAULT 0,
       cache_create  INTEGER NOT NULL DEFAULT 0,
-      session_num   INTEGER NOT NULL DEFAULT 0
+      session_num   INTEGER NOT NULL DEFAULT 0,
+      turn_id       TEXT
     );
 
     CREATE INDEX IF NOT EXISTS idx_usage_user ON usage(user, ts);
     CREATE INDEX IF NOT EXISTS idx_usage_loop ON usage(loop_id);
     CREATE INDEX IF NOT EXISTS idx_usage_ts   ON usage(ts);
+    CREATE INDEX IF NOT EXISTS idx_usage_turn ON usage(turn_id);
   `)
+  // Backward-compat: old DBs created before turn_id column get it added.
+  try { d.exec("ALTER TABLE usage ADD COLUMN turn_id TEXT") } catch {}
   _db = d
   return d
 }
 
 const INSERT_SQL = `
-  INSERT INTO usage (ts, loop_id, user, model, input_tokens, output_tokens, cache_read, cache_create, session_num)
-  VALUES ($ts, $loopId, $user, $model, $input, $output, $cacheRead, $cacheCreate, $session)
+  INSERT INTO usage (ts, loop_id, user, model, input_tokens, output_tokens, cache_read, cache_create, session_num, turn_id)
+  VALUES ($ts, $loopId, $user, $model, $input, $output, $cacheRead, $cacheCreate, $session, $turnId)
 `
 
 export function insertUsageDb(entries: UsageEntry[]): void {
@@ -97,6 +102,7 @@ export function insertUsageDb(entries: UsageEntry[]): void {
         $cacheRead: e.cacheRead,
         $cacheCreate: e.cacheCreate,
         $session: e.session,
+        $turnId: e.turnId ?? null,
       })
     }
   })

@@ -21,7 +21,7 @@ import { toolEventsDbPath, loopsDir, loopMetaPath, loopHistoryPath } from "./pat
 import { extractCli, buildSkillModuleIndex, toolUsesInLine, type UsageStats } from "./usage-stats"
 
 export type Bucket = "builtin" | "mcp" | "skill" | "cli"
-export type EventType = "turn_start" | "tool_use" | "turn_end"
+export type EventType = "turn_start" | "tool_use" | "turn_end" | "first_token" | "sandbox_start" | "sandbox_done" | "session_resume"
 
 export interface ToolEvent {
   ts?: number // ms epoch; defaults to now
@@ -34,6 +34,7 @@ export interface ToolEvent {
   tool?: string | null // raw tool name (tool_use)
   bucket?: Bucket | null
   evkey?: string | null // bucket-specific key: mcp server / skill name / cli bin / builtin name
+  toolUseId?: string | null // SDK tool_use block ID, for UPDATE on tool_result
   durationMs?: number | null
   ok?: number | null // 1/0
   detail?: string | null // turn_start: prompt preview; turn_end: result subtype
@@ -42,7 +43,18 @@ export interface ToolEvent {
 
 /** Cheap classification of a tool_use (no disk reads). */
 export function classifyToolUse(name: string, input: any): { bucket: Bucket; evkey: string } {
-  if (name.startsWith("mcp__")) return { bucket: "mcp", evkey: name.split("__")[1] || "?" }
+  if (name.startsWith("mcp__")) {
+    // Format: mcp__<server>__<tool>. Split on "__" and filter empty parts
+    // (some MCP servers produce names with extra underscores, e.g.
+    // mcp________get_recent_list when the server name is empty/sanitized —
+    // in that case fall back to the tool name part so evkey isn't "?").
+    const parts = name.split("__").filter((p) => p.length > 0)
+    // parts[0]="mcp", parts[1]=server, parts[2]=tool. evkey = server only
+    // (aggregate by MCP server, not per-tool). If server part is empty
+    // (mcp________get_recent_list), parts[1] is the tool name — use as fallback.
+    const evkey = parts.length >= 3 ? parts[1] : (parts[1] ?? "?")
+    return { bucket: "mcp", evkey }
+  }
   if (name === "Skill" || name === "SlashCommand") {
     return { bucket: "skill", evkey: String(input?.skill || input?.command || "?") }
   }
@@ -51,6 +63,21 @@ export function classifyToolUse(name: string, input: any): { bucket: Bucket; evk
     if (cli) return { bucket: "cli", evkey: cli }
   }
   return { bucket: "builtin", evkey: name }
+}
+
+/** Judge whether a tool_use succeeded, by bucket. Layer 1: SDK is_error
+ *  (all buckets, ~70% coverage). Layer 2: bucket-specific semantics —
+ *  cli (Bash) checks <exit_code>, mcp checks content for error JSON,
+ *  skill checks content first segment for error keywords. */
+export function judgeOk(bucket: string | null | undefined, resultContent: string, isError: boolean): number {
+  if (isError) return 0
+  if (bucket === "cli") {
+    const m = resultContent.match(/<exit_code>(\d+)<\/exit_code>/)
+    if (m) return parseInt(m[1]) === 0 ? 1 : 0
+  }
+  if (bucket === "mcp" && /"error"\s*:|Error:|failed to/i.test(resultContent)) return 0
+  if (bucket === "skill" && /^(error|failed|exception)/i.test(resultContent.slice(0, 100))) return 0
+  return 1
 }
 
 // ── DB ───────────────────────────────────────────────────────────────────
@@ -74,6 +101,7 @@ function db(): Database {
       tool        TEXT,
       bucket      TEXT,
       evkey       TEXT,
+      tool_use_id TEXT,
       duration_ms INTEGER,
       ok          INTEGER,
       detail      TEXT,
@@ -82,14 +110,19 @@ function db(): Database {
     CREATE INDEX IF NOT EXISTS idx_te_ts     ON tool_events(ts);
     CREATE INDEX IF NOT EXISTS idx_te_loop   ON tool_events(loop_id, turn_id, seq);
     CREATE INDEX IF NOT EXISTS idx_te_bucket ON tool_events(type, bucket);
+    CREATE INDEX IF NOT EXISTS idx_te_tool_use_id ON tool_events(tool_use_id) WHERE type='tool_use';
+    -- Covers getTurnLatency self-join on (turn_id, loop_id, type).
+    CREATE INDEX IF NOT EXISTS idx_te_turn_loop_type ON tool_events(turn_id, loop_id, type);
   `)
+  // Backward-compat: old DBs created before tool_use_id column get it added.
+  try { d.exec("ALTER TABLE tool_events ADD COLUMN tool_use_id TEXT") } catch {}
   _db = d
   return d
 }
 
 const INSERT_SQL = `
-  INSERT INTO tool_events (ts, loop_id, user, profiles, turn_id, seq, type, tool, bucket, evkey, duration_ms, ok, detail, src)
-  VALUES ($ts,$loop_id,$user,$profiles,$turn_id,$seq,$type,$tool,$bucket,$evkey,$duration_ms,$ok,$detail,$src)
+  INSERT INTO tool_events (ts, loop_id, user, profiles, turn_id, seq, type, tool, bucket, evkey, tool_use_id, duration_ms, ok, detail, src)
+  VALUES ($ts,$loop_id,$user,$profiles,$turn_id,$seq,$type,$tool,$bucket,$evkey,$tool_use_id,$duration_ms,$ok,$detail,$src)
 `
 function rowOf(e: ToolEvent) {
   return {
@@ -103,6 +136,7 @@ function rowOf(e: ToolEvent) {
     $tool: e.tool ?? null,
     $bucket: e.bucket ?? null,
     $evkey: e.evkey ?? null,
+    $tool_use_id: e.toolUseId ?? null,
     $duration_ms: e.durationMs ?? null,
     $ok: e.ok ?? null,
     $detail: e.detail ?? null,
@@ -118,6 +152,38 @@ function insertMany(events: ToolEvent[]): void {
     for (const e of rows) stmt.run(rowOf(e))
   })
   tx(events)
+}
+
+const UPDATE_TOOL_RESULT_SQL = `
+  UPDATE tool_events SET ok = $ok, duration_ms = $duration_ms
+  WHERE tool_use_id = $tool_use_id AND type = 'tool_use'
+`
+
+/** Update a tool_use row with its result (ok + duration). Called when the
+ *  SDK delivers the matching tool_result block. Synchronous (SQLite WAL,
+ *  <1ms) — safe on the consume hot path. No-op if the tool_use_id isn't
+ *  found (e.g. backfilled rows, or result arrived before use was flushed).
+ *  Looks up the tool_use row's ts + bucket, judges ok via judgeOk(), and
+ *  computes duration = Date.now() - ts. */
+export function updateToolResult(toolUseId: string, isError: boolean, resultContent: string, toolResultTs?: number): void {
+  try {
+    // Only flush if the matching tool_use row might still be in the buffer.
+    // Unconditional flush on every tool_result wastes the batch advantage
+    // (10 tool_use in a turn = 10 flushes = 10 disk writes instead of 1).
+    if (buffer.some((e) => e.toolUseId === toolUseId)) flush()
+    const d = db()
+    const row = d.prepare("SELECT ts, bucket FROM tool_events WHERE tool_use_id = ? AND type = 'tool_use' LIMIT 1").get(toolUseId) as { ts: number; bucket: string | null } | null
+    if (!row) return  // tool_use row not found (backfilled or not yet flushed)
+    const ok = judgeOk(row.bucket, resultContent, isError)
+    // Use tool_result's _ts (from messages.jsonl) if provided — more accurate
+    // than Date.now() because SDK may batch tool_use + tool_result in the same
+    // tick, making Date.now() - row.ts ≈ 0 even for long-running tools.
+    const endTs = toolResultTs ?? Date.now()
+    const durationMs = Math.max(0, endTs - row.ts)
+    d.prepare(UPDATE_TOOL_RESULT_SQL).run({ $tool_use_id: toolUseId, $ok: ok, $duration_ms: durationMs })
+  } catch (e: any) {
+    console.warn(`[tool-events] updateToolResult failed (tool_use_id=${toolUseId}): ${e?.message ?? e}`)
+  }
 }
 
 // ── Non-blocking writer ────────────────────────────────────────────────────
@@ -207,6 +273,33 @@ export async function aggregateUsageFromDb(opts: { since?: number | null; until?
     for (const p of String(r.profiles || "").split(",").filter(Boolean)) byProfile[p] = (byProfile[p] ?? 0) + Number(r.c)
   }
 
+  // Per-tool performance: success rate + duration P50/P95.
+  // Pull all tool_use rows with ok+duration_ms, group in JS (data volume is
+  // modest — a few tool_use per turn, hundreds-to-thousands per 24h).
+  const perfRows = d.prepare(
+    `SELECT bucket, evkey, tool, ok, duration_ms FROM tool_events WHERE ${W}`,
+  ).all(params) as any[]
+  const perfGroups: Record<string, { bucket: string; evkey: string; tool?: string; count: number; successCount: number; durations: number[] }> = {}
+  for (const r of perfRows) {
+    const key = `${r.bucket}|${r.evkey}|${r.tool ?? ""}`
+    if (!perfGroups[key]) perfGroups[key] = { bucket: r.bucket, evkey: r.evkey, tool: r.tool ?? undefined, count: 0, successCount: 0, durations: [] }
+    const g = perfGroups[key]
+    g.count++
+    if (r.ok === 1) g.successCount++
+    if (typeof r.duration_ms === "number") g.durations.push(r.duration_ms)
+  }
+  const toolPerf = Object.values(perfGroups).map((g) => {
+    const sorted = g.durations.sort((a, b) => a - b)
+    const p50 = sorted.length ? sorted[Math.floor(sorted.length * 0.5)] : null
+    const p95 = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : null
+    return {
+      bucket: g.bucket, evkey: g.evkey, tool: g.tool ?? null,
+      count: g.count, successCount: g.successCount,
+      successRate: g.count ? g.successCount / g.count : NaN,
+      p50, p95,
+    }
+  }).sort((a, b) => b.count - a.count)
+
   return {
     generatedAt: new Date().toISOString(),
     window: { since: since ? new Date(since).toISOString() : null, until: until ? new Date(until).toISOString() : null },
@@ -214,6 +307,69 @@ export async function aggregateUsageFromDb(opts: { since?: number | null; until?
     loopsScanned: Number(totals?.loops ?? 0),
     toolCalls: Number(totals?.calls ?? 0),
     tools, cli, mcp, mcpByServer, skills, byModule, byUser, byProfile, unusedSkills,
+    toolPerf,
+  }
+}
+
+// ── Per-tool duration distribution (for histogram view) ───────────────────
+/** Return all duration_ms values for a specific tool (by bucket+evkey+tool),
+ *  for the frontend to render a histogram. Only rows with non-null duration. */
+export function getToolPerfDistribution(opts: {
+  bucket?: string | null
+  evkey?: string | null
+  tool?: string | null
+  since?: number | null
+  until?: number | null
+}): { durations: number[]; count: number; successCount: number } {
+  flush()
+  const d = db()
+  const where: string[] = ["type = 'tool_use'", "duration_ms IS NOT NULL"]
+  const params: Record<string, string | number> = {}
+  if (opts.bucket) { where.push("bucket = $bucket"); params.$bucket = opts.bucket }
+  if (opts.evkey) { where.push("evkey = $evkey"); params.$evkey = opts.evkey }
+  if (opts.tool) { where.push("tool = $tool"); params.$tool = opts.tool }
+  if (opts.since) { where.push("ts >= $since"); params.$since = opts.since }
+  if (opts.until) { where.push("ts <= $until"); params.$until = opts.until }
+  const W = where.join(" AND ")
+  const rows = d.prepare(`SELECT duration_ms, ok FROM tool_events WHERE ${W}`).all(params) as any[]
+  const durations = rows.map((r) => Number(r.duration_ms)).filter((n) => Number.isFinite(n))
+  const successCount = rows.filter((r) => r.ok === 1).length
+  return { durations, count: durations.length, successCount }
+}
+
+/** Turn-level latency: TTFT (first_token - turn_start) + TTLT (turn_end - turn_start).
+ *  Uses SQL JOIN on turn_id+loop_id to compute in DB (fast — no JS full-scan
+ *  of all rows). Returns raw duration arrays for frontend histogram.
+ *  Try-catch: never throws — failure returns empty arrays (observability
+ *  must not break the service). */
+export function getTurnLatency(opts: { since?: number | null; until?: number | null } = {}): { ttft: number[]; ttlt: number[]; count: number } {
+  try {
+    flush()
+    const d = db()
+    const where: string[] = ["t1.type = 'turn_start'"]
+    const params: Record<string, number> = {}
+    if (opts.since) { where.push("t1.ts >= $since"); params.$since = opts.since }
+    if (opts.until) { where.push("t1.ts <= $until"); params.$until = opts.until }
+    const W = where.join(" AND ")
+    const rows = d.prepare(`
+      SELECT DISTINCT
+        ft.ts - t1.ts as ttft,
+        te.ts - t1.ts as ttlt
+      FROM tool_events t1
+      LEFT JOIN tool_events ft ON ft.turn_id = t1.turn_id AND ft.loop_id = t1.loop_id AND ft.type = 'first_token'
+      LEFT JOIN tool_events te ON te.turn_id = t1.turn_id AND te.loop_id = t1.loop_id AND te.type = 'turn_end'
+      WHERE ${W}
+    `).all(params) as any[]
+    const ttft: number[] = []
+    const ttlt: number[] = []
+    for (const r of rows) {
+      if (typeof r.ttft === "number" && r.ttft >= 0) ttft.push(r.ttft)
+      if (typeof r.ttlt === "number" && r.ttlt >= 0) ttlt.push(r.ttlt)
+    }
+    return { ttft, ttlt, count: rows.length }
+  } catch (e: any) {
+    console.warn(`[tool-events] getTurnLatency failed: ${e?.message ?? e}`)
+    return { ttft: [], ttlt: [], count: 0 }
   }
 }
 

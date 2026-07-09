@@ -1226,6 +1226,16 @@ export type UsageStats = {
   byUser: Record<string, number>
   byProfile: Record<string, number>
   unusedSkills: Array<{ name: string; module: string }>
+  toolPerf: Array<{
+    bucket: string
+    evkey: string
+    tool?: string | null
+    count: number
+    successCount: number
+    successRate: number
+    p50: number | null
+    p95: number | null
+  }>
 }
 
 export async function getUsageStats(params?: { since?: number; subagents?: boolean }): Promise<UsageStats | null> {
@@ -1235,6 +1245,42 @@ export async function getUsageStats(params?: { since?: number; subagents?: boole
   const r = await apiFetch(`/api/admin/usage-stats${qs.toString() ? `?${qs}` : ""}`)
   if (!r.ok) return null
   return (await r.json()) as UsageStats
+}
+
+export type ToolPerfDistribution = {
+  durations: number[]
+  count: number
+  successCount: number
+}
+
+export async function getToolPerfDistribution(params: {
+  bucket?: string
+  evkey?: string
+  tool?: string
+  since?: number
+}): Promise<ToolPerfDistribution | null> {
+  const qs = new URLSearchParams()
+  if (params.bucket) qs.set("bucket", params.bucket)
+  if (params.evkey) qs.set("evkey", params.evkey)
+  if (params.tool) qs.set("tool", params.tool)
+  if (params.since) qs.set("since", String(params.since))
+  const r = await apiFetch(`/api/admin/tool-perf-distribution?${qs}`)
+  if (!r.ok) return null
+  return (await r.json()) as ToolPerfDistribution
+}
+
+export type TurnLatency = {
+  ttft: number[]
+  ttlt: number[]
+  count: number
+}
+
+export async function getTurnLatency(params?: { since?: number }): Promise<TurnLatency | null> {
+  const qs = new URLSearchParams()
+  if (params?.since) qs.set("since", String(params.since))
+  const r = await apiFetch(`/api/admin/turn-latency?${qs}`)
+  if (!r.ok) return null
+  return (await r.json()) as TurnLatency
 }
 
 export type TraceEvent = {

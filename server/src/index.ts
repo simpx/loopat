@@ -629,6 +629,27 @@ app.post("/api/admin/usage-stats/backfill", requireAdmin, async (c) => {
   return c.json(await backfillToolEvents())
 })
 
+// Per-tool duration distribution: all duration_ms values for one tool,
+// for the frontend histogram view. Admin-only.
+app.get("/api/admin/tool-perf-distribution", requireAdmin, async (c) => {
+  const { getToolPerfDistribution } = await import("./tool-events")
+  const bucket = c.req.query("bucket") || null
+  const evkey = c.req.query("evkey") || null
+  const tool = c.req.query("tool") || null
+  const since = c.req.query("since") ? Number(c.req.query("since")) : null
+  const until = c.req.query("until") ? Number(c.req.query("until")) : null
+  return c.json(getToolPerfDistribution({ bucket, evkey, tool, since, until }))
+})
+
+// Turn-level latency: TTFT + TTLT durations for frontend histogram.
+// SQL JOIN computes in DB (fast). Try-catch in getTurnLatency — never throws.
+app.get("/api/admin/turn-latency", requireAdmin, async (c) => {
+  const { getTurnLatency } = await import("./tool-events")
+  const since = c.req.query("since") ? Number(c.req.query("since")) : null
+  const until = c.req.query("until") ? Number(c.req.query("until")) : null
+  return c.json(getTurnLatency({ since, until }))
+})
+
 // Agent trace: ordered event chain (turn_start → tool_use… → turn_end) for one
 // loop, from the tool-events DB. Read-only.
 app.get("/api/loops/:id/trace", requireAuth, async (c) => {
