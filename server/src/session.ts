@@ -1014,7 +1014,7 @@ class LoopSession {
       console.warn(`[loop:${tag}] turn exceeded ${Math.round(TURN_TIMEOUT_MS / 60_000)}min — interrupting hung turn`)
       void q.interrupt().catch(() => {})
       setTimeout(() => {
-        if (this.q === q && this.consuming) {
+        if (this.consuming && (this.q === q || this.q === null)) {
           console.warn(`[loop:${tag}] hung turn survived interrupt — destroying session`)
           void this.destroy()
         }
@@ -1051,7 +1051,7 @@ class LoopSession {
           this.generating = false
           this.queueProcessing = false
           this.q = null
-          this.processNextInQueue()
+          killSdkClaudeInContainer(this.id, "SIGKILL").catch(() => {})
           resultReceived = true
           this.turnSpan?.end()
           this.turnSpan = null
@@ -1132,7 +1132,9 @@ class LoopSession {
       clearTimeout(watchdog)
       // If a new Query was started by processNextInQueue() above, skip cleanup —
       // the new consume owns the lifecycle from here on.
-      if (this.q !== q) return
+      if (this.queueProcessing && this.q === null) return
+      if (this.q !== null && this.q !== q) return
+      const shouldProcessQueuedMessage = resultReceived && this.messageQueue.length > 0
       this.consuming = false
       this.generating = false
       this.queueProcessing = false
@@ -1140,10 +1142,16 @@ class LoopSession {
       this.input = pushIterable<SDKUserMessage>()
       // Emit a result marker so the frontend knows the run is done,
       // even if the generator ended without one (e.g. after interrupt).
-      const result = { type: "result" as const }
-      this.history.push(result as any)
-      this.broadcast(result)
-      if (this.subscribers.size === 0) this.scheduleIdleCleanup()
+      if (!resultReceived) {
+        const result = { type: "result" as const }
+        this.history.push(result as any)
+        this.broadcast(result)
+      }
+      if (shouldProcessQueuedMessage) {
+        this.processNextInQueue()
+      } else if (this.subscribers.size === 0) {
+        this.scheduleIdleCleanup()
+      }
       // Clean up any dangling trace spans
       if (this.ttfbSpan) { this.ttfbSpan.end(); this.ttfbSpan = null }
       if (this.turnSpan) { this.turnSpan.end(); this.turnSpan = null }
@@ -1667,9 +1675,16 @@ class LoopSession {
     this._pushUserMessage(next.text, next.permissionMode, next.images, next.executionPolicy).catch((e) => {
       console.error("[loopat] queued message failed:", e)
       this.queueProcessing = false
+      if (!this.q) {
+        this.consuming = false
+        this.generating = false
+      }
       // Try next message on failure
       if (this.messageQueue.length > 0) this.processNextInQueue()
-      else this.broadcast({ type: "queue_update", queue: [] })
+      else {
+        this.broadcast({ type: "queue_update", queue: [] })
+        if (this.subscribers.size === 0) this.scheduleIdleCleanup()
+      }
     })
   }
 
