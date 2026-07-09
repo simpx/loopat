@@ -88,6 +88,30 @@ test("consume starts the next queued message after old turn cleanup", async () =
   expect(session.input).toBe(queuedInput)
   expect(session.messageQueue).toHaveLength(0)
   expect(session.history.filter((msg: any) => msg.type === "result")).toHaveLength(1)
+  // Regression: during the handoff boot window (consuming=false,
+  // queueProcessing=true) no idle timer may exist — one firing here would
+  // destroy the session under the starting queued turn.
+  expect(session.idleTimer).toBe(null)
 
   releaseQueued()
+})
+
+test("idle cleanup never arms during the queued handoff boot window", () => {
+  const loopId = `idle-guard-${process.pid}`
+  mkdirSync(join(process.env.LOOPAT_HOME!, "loops", loopId), { recursive: true })
+  const session: any = getSession(loopId)
+  sessionsToDestroy.push(session)
+
+  // Handoff window state: finally cleared consuming, processNextInQueue set
+  // queueProcessing, and the successor turn hasn't reached consume() yet.
+  session.consuming = false
+  session.queueProcessing = true
+  session.scheduleIdleCleanup()
+  expect(session.idleTimer).toBe(null)
+
+  // Once the handoff completes (or fails and resets the flag), idle cleanup
+  // arms normally again.
+  session.queueProcessing = false
+  session.scheduleIdleCleanup()
+  expect(session.idleTimer).not.toBe(null)
 })

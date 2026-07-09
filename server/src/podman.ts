@@ -2296,16 +2296,25 @@ export function buildPodmanExecArgs(opts: ExecOptions): string[] {
 // host-side kill semantics into explicit in-container kills, plus a sweep
 // that reaps anything the precise path missed (server crash/restart orphans).
 
-/** In-container pidfile where the SDK-spawned claude records its own PID
- *  (written by the sh wrapper from buildSdkClaudeCommand). Only one SDK
- *  claude runs per container at a time, so a fixed path is safe — each new
- *  spawn overwrites the previous file. */
+/** Base path for the in-container pidfile where the SDK-spawned claude
+ *  records its own PID (written by the sh wrapper from
+ *  buildSdkClaudeCommand). Callers pass a per-spawn suffixed path
+ *  (`<base>.<nonce>`) so a delayed kill aimed at one spawn can never read a
+ *  successor spawn's PID; the shim removes prior suffixed files on each
+ *  spawn so they don't accumulate. */
 export const SDK_CLAUDE_PIDFILE = "/tmp/loopat-sdk-claude.pid"
+
+/** Cmdline marker unique to the SDK-spawned claude (`--output-format
+ *  stream-json`; interactive PTY claude never carries it). Bracket-escaped
+ *  so a shell grepping /proc for it can't match its own cmdline. */
+const SDK_CLAUDE_CMDLINE_MARKER = "[-]-output-format stream-json"
 
 /** Wrap the SDK-provided claude invocation in a sh shim that records the
  *  in-container PID to `pidfile`. `exec "$0" "$@"` replaces the shell in
  *  place, so the recorded PID is claude's own, and argv passes through
- *  untouched. Pure — feed the result into buildPodmanExecArgs. */
+ *  untouched. Also clears pidfiles left by prior spawns (production naming
+ *  scheme only) so a late kill can't act on a stale file. Pure — feed the
+ *  result into buildPodmanExecArgs. */
 export function buildSdkClaudeCommand(
   command: string,
   args: string[],
@@ -2313,21 +2322,33 @@ export function buildSdkClaudeCommand(
 ): { command: string, args: string[] } {
   return {
     command: "/bin/sh",
-    args: ["-c", `echo $$ > ${pidfile}; exec "$0" "$@"`, command, ...args],
+    args: ["-c", `rm -f ${SDK_CLAUDE_PIDFILE}.* 2>/dev/null; echo $$ > ${pidfile}; exec "$0" "$@"`, command, ...args],
   }
 }
 
-/** Best-effort: send `sig` to the in-container claude recorded in
- *  SDK_CLAUDE_PIDFILE. Never throws — the container may already be stopped,
- *  the pidfile missing, or the process already gone. */
-export async function killSdkClaudeInContainer(loopId: string, sig: NodeJS.Signals | number | undefined): Promise<void> {
+/** Pure: sh script that signals the pidfile PID only after verifying the
+ *  PID's cmdline carries the SDK claude marker. The pidfile PID may be
+ *  stale — recycled by an unrelated in-container process — so a blind
+ *  `kill $(cat pidfile)` could hit the wrong target; the /proc check makes
+ *  the kill a no-op unless the PID is really an SDK claude. */
+export function buildSdkClaudeKillScript(sig: string, pidfile: string = SDK_CLAUDE_PIDFILE): string {
+  return `pid="$(cat ${pidfile} 2>/dev/null)"; [ -n "$pid" ] && tr "\\0" " " < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "${SDK_CLAUDE_CMDLINE_MARKER}" && kill -${sig} "$pid" 2>/dev/null`
+}
+
+/** Best-effort: send `sig` to the in-container claude recorded in `pidfile`.
+ *  Never throws — the container may already be stopped, the pidfile missing,
+ *  or the process already gone. Pass the spawn's own pidfile so the kill is
+ *  scoped to that spawn and can't land on a successor's process. */
+export async function killSdkClaudeInContainer(loopId: string, sig: NodeJS.Signals | number | undefined, pidfile: string = SDK_CLAUDE_PIDFILE): Promise<void> {
   // Normalize "SIGTERM" → TERM, 9 → KILL; reject anything that isn't a
-  // plain signal token so nothing unexpected reaches the shell.
+  // plain signal token, and any pidfile with shell-active characters, so
+  // nothing unexpected reaches the shell.
   const s = typeof sig === "number" ? (sig === 9 ? "KILL" : "TERM") : String(sig ?? "SIGTERM").replace(/^SIG/, "")
   if (!/^[A-Z0-9]+$/.test(s)) return
+  if (!/^[A-Za-z0-9/._-]+$/.test(pidfile)) return
   await runPodman([
     "exec", containerName(loopId), "sh", "-c",
-    `kill -${s} "$(cat ${SDK_CLAUDE_PIDFILE} 2>/dev/null)" 2>/dev/null`,
+    buildSdkClaudeKillScript(s, pidfile),
   ], { allowFail: true }).catch(() => {})
 }
 

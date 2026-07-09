@@ -13,7 +13,7 @@ import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
 import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
-import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkClaudeInContainer, killStaleSdkClaude, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, clearLastActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkClaudeInContainer, killStaleSdkClaude, SDK_CLAUDE_PIDFILE, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, clearLastActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
 import { updateLoopStatus, setLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
@@ -330,6 +330,15 @@ class LoopSession {
   // idle timer on the zombie object whose later destroy() evicts a freshly
   // re-created session for the same loop id.
   private destroyed = false
+  // Pidfile of the current SDK spawn. Result-time kills go through this so
+  // they target exactly the spawn that produced the result, never a
+  // successor spawn that has since rewritten a shared path.
+  private sdkPidfile: string | null = null
+  // Installed by the current spawn's executable; invoked before a deliberate
+  // result-time kill so that spawn's exit handler can tell an expected
+  // teardown exit (137/143) from a genuine crash. Each spawn installs its
+  // own closure, so a late exit from a previous spawn can't be mislabeled.
+  private markSdkExitExpected: (() => void) | null = null
   private consuming = false
   private generating = false
   private messageQueue: QueuedMessage[] = []
@@ -369,17 +378,23 @@ class LoopSession {
     if (this.idleTimer) return
     if (this.subscribers.size > 0) return
     if (this.consuming) return // never interrupt an active generation
+    // Queued handoff boot window: consume()'s finally clears `consuming`
+    // before processNextInQueue(), and the successor turn only sets it back
+    // once ensureStarted (container boot + IP wait, possibly 60s+) finishes.
+    // `queueProcessing` is the only busy signal during that window.
+    if (this.queueProcessing) return
     if (this.pendingQuestions.size > 0) return // SDK waiting for user input (AskUserQuestion)
     const tag = this.id.slice(0, 8)
     this.idleTimer = setTimeout(() => {
       this.idleTimer = null
       // Re-check at FIRE time, not just at schedule time: a turn may have begun
-      // (consuming) or a question opened (pendingQuestions) after we scheduled.
+      // (consuming or the queued-handoff window, queueProcessing) or a question
+      // opened (pendingQuestions) after we scheduled.
       // Destroying then kills the live egress gateway under an active loop — its
       // ephemeral port is freed and can be recycled by another loop's gateway,
       // making this loop's in-flight requests misroute (ConnectionRefused /
       // wrong-upstream 403/400). Only destroy when genuinely idle.
-      if (this.subscribers.size === 0 && !this.consuming && this.pendingQuestions.size === 0) {
+      if (this.subscribers.size === 0 && !this.consuming && !this.queueProcessing && this.pendingQuestions.size === 0) {
         console.log(`[loop:${tag}] idle timeout — destroying session`)
         this.destroy()
       }
@@ -909,7 +924,12 @@ class LoopSession {
           // Wrap claude in the pidfile shim so the in-container PID is
           // recorded — host-side signals never cross the podman-exec
           // boundary, so teardown must kill by that PID (see below).
-          const wrapped = buildSdkClaudeCommand(command, args)
+          // The pidfile is suffixed per spawn: a kill queued for THIS spawn
+          // (result-time or teardown mirror) that lands late must read this
+          // spawn's PID, not a successor's that rewrote a shared path.
+          const pidfile = `${SDK_CLAUDE_PIDFILE}.${randomUUID().slice(0, 8)}`
+          this.sdkPidfile = pidfile
+          const wrapped = buildSdkClaudeCommand(command, args, pidfile)
           const fullArgs = buildPodmanExecArgs({
             loopId,
             command: wrapped.command,
@@ -940,6 +960,12 @@ class LoopSession {
             signal,
           })
           this.childPid = proc.pid ?? null
+          // Every kill below is a teardown we issue ourselves; the wrapper
+          // then exits 137/143 by design. Track that per spawn so the exit
+          // handler can log expected teardown exits at DEBUG instead of the
+          // crash-signature error line.
+          let expectedExit = false
+          this.markSdkExitExpected = () => { expectedExit = true }
           // The SDK tears the child down via proc.kill (SIGTERM → 5s grace →
           // SIGKILL), but those signals stop at the host-side podman-exec
           // wrapper — the claude inside the container survives and leaks.
@@ -947,13 +973,15 @@ class LoopSession {
           // reclaims the process.
           const hostKill = proc.kill.bind(proc)
           proc.kill = (sig?: NodeJS.Signals | number) => {
-            killSdkClaudeInContainer(loopId, sig).catch(() => {})
+            expectedExit = true
+            killSdkClaudeInContainer(loopId, sig, pidfile).catch(() => {})
             return hostKill(sig)
           }
           // Abort via the spawn signal also only kills the host wrapper —
           // mirror it to an in-container SIGKILL as well.
           signal?.addEventListener("abort", () => {
-            killSdkClaudeInContainer(loopId, "SIGKILL").catch(() => {})
+            expectedExit = true
+            killSdkClaudeInContainer(loopId, "SIGKILL", pidfile).catch(() => {})
           }, { once: true })
 
           if (DEBUG) {
@@ -989,7 +1017,11 @@ class LoopSession {
 
           proc.on("exit", (code, sig) => {
             stderrFile.end(`=== exit code=${code} sig=${sig ?? ""} ===\n`)
-            if (code !== 0 && code !== null) {
+            // 137/143 after a kill we issued ourselves (result-time SIGKILL,
+            // SDK teardown mirror, abort) is the wrapper's expected exit,
+            // not a crash — keep it out of the error-level crash signature.
+            const expectedTeardown = expectedExit && (code === 137 || code === 143)
+            if (code !== 0 && code !== null && !expectedTeardown) {
               console.error(`[sdk:${tag}] child exited code=${code}${sig ? ` sig=${sig}` : ""}; full stderr at ${stderrLogPath}`)
             } else if (DEBUG) {
               console.error(`[sdk:${tag}] child exited code=${code}${sig ? ` sig=${sig}` : ""}`)
@@ -1063,7 +1095,12 @@ class LoopSession {
           this.generating = false
           this.queueProcessing = false
           this.q = null
-          killSdkClaudeInContainer(this.id, "SIGKILL").catch(() => {})
+          // Deliberate teardown of this turn's claude: mark the expected
+          // exit first so the wrapper's 137 isn't logged as a crash, and
+          // kill via this spawn's own pidfile so a delayed exec can't hit
+          // a successor spawn's process.
+          this.markSdkExitExpected?.()
+          killSdkClaudeInContainer(this.id, "SIGKILL", this.sdkPidfile ?? undefined).catch(() => {})
           resultReceived = true
           this.turnSpan?.end()
           this.turnSpan = null
@@ -1579,6 +1616,9 @@ class LoopSession {
       this.turnSpan = null
       this.ttfbSpan?.end()
       this.ttfbSpan = null
+      // _pushUserMessage cancelled the idle timer at turn entry; the turn is
+      // dead, so re-arm it or an unwatched session never gets collected.
+      if (this.subscribers.size === 0) this.scheduleIdleCleanup()
     }
   }
 
@@ -1627,6 +1667,11 @@ class LoopSession {
     images?: ImageInput[],
     executionPolicy?: TurnExecutionPolicy,
   ) {
+    // A timer armed while the session sat idle would otherwise survive into
+    // this turn's boot (nothing else cancels it before consume() runs) and
+    // could destroy the session mid-ensureStarted. Failure paths that abort
+    // the turn re-arm it themselves.
+    this.cancelIdleCleanup()
     this.currentExecutionPolicy = executionPolicy
     this.currentToolCalls = 0
     if (permissionMode && permissionMode !== this.currentPermissionMode) {
