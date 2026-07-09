@@ -324,6 +324,12 @@ class LoopSession {
   /** Set of CC task_ids spawned while this goal was active. Used to gauge progress. */
   private goalTaskIds = new Set<string>()
   private idleTimer: ReturnType<typeof setTimeout> | null = null
+  // Set once by destroy(). Guards consume()'s finally and scheduleIdleCleanup
+  // against resurrecting a torn-down session: after destroy() the dying
+  // iterator still reaches finally, and without this flag it would arm an
+  // idle timer on the zombie object whose later destroy() evicts a freshly
+  // re-created session for the same loop id.
+  private destroyed = false
   private consuming = false
   private generating = false
   private messageQueue: QueuedMessage[] = []
@@ -359,6 +365,7 @@ class LoopSession {
   }
 
   private scheduleIdleCleanup() {
+    if (this.destroyed) return // never arm a timer on a torn-down session
     if (this.idleTimer) return
     if (this.subscribers.size > 0) return
     if (this.consuming) return // never interrupt an active generation
@@ -1010,10 +1017,15 @@ class LoopSession {
     let resultReceived = false
     // Turn watchdog: a hung upstream leaves this generator pending forever,
     // pinning the session (and its container + CNI IP).
+    // The grace timer must be cleared in finally alongside the watchdog:
+    // if it outlived this consume, its `q === null` arm would match a
+    // successor turn's healthy post-result drain window and destroy a
+    // live session.
+    let graceTimer: ReturnType<typeof setTimeout> | null = null
     const watchdog = setTimeout(() => {
       console.warn(`[loop:${tag}] turn exceeded ${Math.round(TURN_TIMEOUT_MS / 60_000)}min — interrupting hung turn`)
       void q.interrupt().catch(() => {})
-      setTimeout(() => {
+      graceTimer = setTimeout(() => {
         if (this.consuming && (this.q === q || this.q === null)) {
           console.warn(`[loop:${tag}] hung turn survived interrupt — destroying session`)
           void this.destroy()
@@ -1107,12 +1119,15 @@ class LoopSession {
       }
     } catch (e: any) {
       const msg = e?.message ?? String(e)
-      // Post-result cleanup noise: the SDK kills the idle claude child after
-      // ~7s (SIGTERM → 5s grace → SIGKILL). With our podman-exec wrapper, the
-      // host-side SIGTERM doesn't propagate to claude inside the container,
-      // so the SIGKILL fires and podman reports exit 137. The turn already
-      // succeeded — don't pollute history or alarm the frontend.
-      if (resultReceived && /exited with code|aborted by user|terminated by signal/.test(msg)) {
+      // Post-result cleanup noise: once a result arrived the turn is
+      // semantically complete, and the stream can only end by the child
+      // dying — our own result-time SIGKILL, or the SDK's teardown
+      // (SIGTERM → 5s grace → SIGKILL against the podman-exec wrapper).
+      // Any throw after that point is teardown noise by construction, so
+      // gate on resultReceived alone rather than matching the SDK's error
+      // prose (which changes across SDK versions and would otherwise leak
+      // an error banner into every successful turn).
+      if (resultReceived) {
         console.warn(`[sdk:${tag}] post-result cleanup noise (suppressed): ${msg}`)
       } else {
         console.error(`[sdk:${tag}] consume error:`, msg)
@@ -1130,8 +1145,16 @@ class LoopSession {
       }
     } finally {
       clearTimeout(watchdog)
-      // If a new Query was started by processNextInQueue() above, skip cleanup —
-      // the new consume owns the lifecycle from here on.
+      if (graceTimer) clearTimeout(graceTimer)
+      // destroy() already tore everything down (and the session may have
+      // been re-created under the same loop id) — don't resurrect state or
+      // arm timers on this zombie object.
+      if (this.destroyed) return
+      // Skip cleanup when a successor turn owns the lifecycle from here on:
+      // either the tool-result injection above handed off to
+      // processNextInQueue() but ensureStarted hasn't assigned this.q yet
+      // (queueProcessing set, q still null), or a new Query is already
+      // running (this.q reassigned to a different object).
       if (this.queueProcessing && this.q === null) return
       if (this.q !== null && this.q !== q) return
       const shouldProcessQueuedMessage = resultReceived && this.messageQueue.length > 0
@@ -1775,6 +1798,7 @@ class LoopSession {
   /** Tear down the SDK process and disconnect all subscribers. Used when a
    *  loop is archived so no orphaned processes remain. */
   async destroy() {
+    this.destroyed = true
     this.cancelIdleCleanup()
     this.generating = false
     this.queueProcessing = false
