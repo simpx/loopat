@@ -2309,6 +2309,11 @@ export const SDK_CLAUDE_PIDFILE = "/tmp/loopat-sdk-claude.pid"
  *  so a shell grepping /proc for it can't match its own cmdline. */
 const SDK_CLAUDE_CMDLINE_MARKER = "[-]-output-format stream-json"
 
+/** Both script builders below interpolate `pidfile` into a `sh -c` string,
+ *  so each validates it itself — exported helpers must be injection-safe
+ *  standalone, not rely on callers pre-validating. */
+const SAFE_PIDFILE_RE = /^[A-Za-z0-9/._-]+$/
+
 /** Wrap the SDK-provided claude invocation in a sh shim that records the
  *  in-container PID to `pidfile`. `exec "$0" "$@"` replaces the shell in
  *  place, so the recorded PID is claude's own, and argv passes through
@@ -2320,6 +2325,7 @@ export function buildSdkClaudeCommand(
   args: string[],
   pidfile: string = SDK_CLAUDE_PIDFILE,
 ): { command: string, args: string[] } {
+  if (!SAFE_PIDFILE_RE.test(pidfile)) throw new Error(`invalid pidfile path: ${pidfile}`)
   return {
     command: "/bin/sh",
     args: ["-c", `rm -f ${SDK_CLAUDE_PIDFILE}.* 2>/dev/null; echo $$ > ${pidfile}; exec "$0" "$@"`, command, ...args],
@@ -2332,6 +2338,8 @@ export function buildSdkClaudeCommand(
  *  `kill $(cat pidfile)` could hit the wrong target; the /proc check makes
  *  the kill a no-op unless the PID is really an SDK claude. */
 export function buildSdkClaudeKillScript(sig: string, pidfile: string = SDK_CLAUDE_PIDFILE): string {
+  if (!/^[A-Z0-9]+$/.test(sig)) throw new Error(`invalid signal token: ${sig}`)
+  if (!SAFE_PIDFILE_RE.test(pidfile)) throw new Error(`invalid pidfile path: ${pidfile}`)
   return `pid="$(cat ${pidfile} 2>/dev/null)"; [ -n "$pid" ] && tr "\\0" " " < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "${SDK_CLAUDE_CMDLINE_MARKER}" && kill -${sig} "$pid" 2>/dev/null`
 }
 
@@ -2341,11 +2349,12 @@ export function buildSdkClaudeKillScript(sig: string, pidfile: string = SDK_CLAU
  *  scoped to that spawn and can't land on a successor's process. */
 export async function killSdkClaudeInContainer(loopId: string, sig: NodeJS.Signals | number | undefined, pidfile: string = SDK_CLAUDE_PIDFILE): Promise<void> {
   // Normalize "SIGTERM" → TERM, 9 → KILL; reject anything that isn't a
-  // plain signal token, and any pidfile with shell-active characters, so
-  // nothing unexpected reaches the shell.
+  // plain signal token, and any pidfile with shell-active characters —
+  // early-return rather than let the script builder throw, preserving this
+  // function's never-throws best-effort contract.
   const s = typeof sig === "number" ? (sig === 9 ? "KILL" : "TERM") : String(sig ?? "SIGTERM").replace(/^SIG/, "")
   if (!/^[A-Z0-9]+$/.test(s)) return
-  if (!/^[A-Za-z0-9/._-]+$/.test(pidfile)) return
+  if (!SAFE_PIDFILE_RE.test(pidfile)) return
   await runPodman([
     "exec", containerName(loopId), "sh", "-c",
     buildSdkClaudeKillScript(s, pidfile),

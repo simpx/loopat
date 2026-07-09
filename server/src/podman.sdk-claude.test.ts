@@ -100,6 +100,16 @@ describe("buildSdkClaudeKillScript", () => {
     // [ -n "$pid" ] fails → short-circuit, no kill attempted, no stderr spam.
     expect(res.stderr.trim()).toBe("")
   })
+
+  test("rejects shell-active input instead of interpolating it", () => {
+    // The builders interpolate into `sh -c` strings; they must be
+    // injection-safe standalone, not rely on callers pre-validating.
+    expect(() => buildSdkClaudeKillScript("KILL; rm -rf /")).toThrow()
+    expect(() => buildSdkClaudeKillScript("KILL", "/tmp/x.pid; reboot")).toThrow()
+    expect(() => buildSdkClaudeKillScript("KILL", '/tmp/$(whoami).pid')).toThrow()
+    expect(() => buildSdkClaudeCommand("/opt/claude", [], "/tmp/x.pid; reboot")).toThrow()
+    expect(() => buildSdkClaudeCommand("/opt/claude", [], '/tmp/`id`.pid')).toThrow()
+  })
 })
 
 describe("SDK_CLAUDE_SWEEP_SCRIPT", () => {
