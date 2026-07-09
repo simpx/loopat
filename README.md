@@ -74,7 +74,7 @@ sessions or teammates.
 | | Claude Code | Cursor | opencode | Codex | **loopat** |
 |---|---|---|---|---|---|
 | Form factor | CLI | IDE | TUI | Web (hosted) | **Web (self-hosted)** |
-| License | proprietary | proprietary | MIT | proprietary | **Apache 2.0** |
+| License | proprietary | proprietary | MIT | Apache 2.0 | **Apache 2.0** |
 | Team IM integration | external (manual paste) | external (manual paste) | external (manual paste) | external (manual paste) | **built-in, threads ingested into loop context** |
 | Memory management | personal (`CLAUDE.md`) | personal (rules + memories) | personal (`AGENTS.md`) | none | **personal + team-shared, with distillation pipeline** |
 | Multi-user | single user | per-seat | single user | per-account | **shared workspace** |
