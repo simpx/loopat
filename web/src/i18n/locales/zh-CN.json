@@ -972,7 +972,8 @@
           "tags": "标签",
           "tag_breakdown": "标签拆分",
           "top_loops": "高用量 Loop",
-          "no_member_usage_data_for_this_time_range": "此时间范围内无成员用量数据"
+          "no_member_usage_data_for_this_time_range": "此时间范围内无成员用量数据",
+          "turn_latency": "Turn 延迟分布"
         },
         "ClaudeConfigPanel": {
           "loading_tiers": "正在加载分层…",

@@ -1,11 +1,12 @@
 /**
  * Tool usage overview — tool / skill / MCP / CLI usage scanned from each loop's
  * message log (GET /api/admin/usage-stats). Admin-only. Sub-tabs: MCP / skill /
- * CLI. (Built-in tool counts intentionally omitted.)
+ * CLI. Each row has a bar-chart icon button to view the duration distribution histogram.
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
-import { getUsageStats, type UsageStats } from "@/api"
+import { getUsageStats, getToolPerfDistribution, type UsageStats } from "@/api"
+import { PerfDistModal, fmtMs, rateBarColor, type PerfLookup } from "./perf-histogram"
 
 type TimeRange = "today" | "7d" | "30d" | "all"
 const TIME_RANGES: TimeRange[] = ["today", "7d", "30d", "all"]
@@ -19,21 +20,50 @@ function rangeSince(tr: TimeRange): number | undefined {
 
 type SubTab = "mcp" | "skill" | "cli"
 
-function CountRows({ data, empty }: { data: Record<string, number>; empty: string }) {
+function CountRows({ data, empty, bucket, perfLookup, onPerfClick }: {
+  data: Record<string, number>
+  empty: string
+  bucket?: string
+  perfLookup?: PerfLookup
+  onPerfClick?: (name: string) => void
+}) {
   const rows = Object.entries(data).sort((a, b) => b[1] - a[1])
   const max = rows.length ? rows[0][1] : 0
   if (rows.length === 0) return <div className="px-3 py-4 text-[12px] text-gray-400 italic">{empty}</div>
   return (
     <div className="divide-y divide-gray-100">
-      {rows.map(([name, count]) => (
-        <div key={name} className="px-3 py-1.5 flex items-center gap-2">
-          <span className="text-[12px] text-gray-700 font-mono truncate flex-1 min-w-0" title={name}>{name || "—"}</span>
-          <div className="w-28 h-1.5 bg-gray-100 rounded overflow-hidden shrink-0">
-            <div className="h-full bg-gray-600" style={{ width: max ? `${(count / max) * 100}%` : "0%" }} />
+      {rows.map(([name, count]) => {
+        const perf = perfLookup?.[name]
+        const rate = perf?.successRate
+        return (
+          <div key={name} className="px-3 py-1.5 flex items-center gap-2">
+            <span className="text-[12px] text-gray-700 font-mono truncate flex-1 min-w-0" title={name}>{name || "—"}</span>
+            <div className="w-20 h-1.5 bg-gray-100 rounded overflow-hidden shrink-0">
+              <div className={`h-full ${rateBarColor(rate)}`} style={{ width: max ? `${(count / max) * 100}%` : "0%" }} />
+            </div>
+            <span className="text-[12px] tabular-nums text-gray-900 w-8 text-right shrink-0">{count}</span>
+            {perf ? (
+              <div className="flex items-center gap-2 shrink-0 w-36 justify-end" title={`success ${perf.successCount}/${count}, P50 ${fmtMs(perf.p50)}, P95 ${fmtMs(perf.p95)}`}>
+                <span className="text-[10px] tabular-nums text-gray-500 w-14 text-right">success {Number.isFinite(rate) ? (rate! * 100).toFixed(0) : "—"}%</span>
+                <div className="flex flex-col gap-0.5 w-16">
+                  <span className="text-[10px] tabular-nums text-gray-700 text-right">P50 {fmtMs(perf.p50)}</span>
+                  <span className="text-[10px] tabular-nums text-gray-700 text-right">P95 {fmtMs(perf.p95)}</span>
+                </div>
+              </div>
+            ) : (
+              <span className="text-[10px] text-gray-300 w-36 shrink-0" />
+            )}
+            {onPerfClick && bucket && (
+              <button
+                type="button"
+                onClick={() => onPerfClick(name)}
+                className="text-[11px] px-1.5 h-5 rounded border border-gray-300 text-gray-600 hover:bg-gray-50 shrink-0"
+                title="view duration distribution"
+              ><svg width="11" height="11" viewBox="0 0 12 12" className="shrink-0"><rect x="1" y="6" width="2" height="5" fill="currentColor" /><rect x="5" y="3" width="2" height="8" fill="currentColor" /><rect x="9" y="5" width="2" height="6" fill="currentColor" /></svg></button>
+            )}
           </div>
-          <span className="text-[12px] tabular-nums text-gray-900 w-14 text-right shrink-0">{count}</span>
-        </div>
-      ))}
+        )
+      })}
     </div>
   )
 }
@@ -57,6 +87,8 @@ export function ToolUsagePanel() {
   const [loading, setLoading] = useState(true)
   const [timeRange, setTimeRange] = useState<TimeRange>("30d")
   const [subTab, setSubTab] = useState<SubTab>("mcp")
+  const [perfDist, setPerfDist] = useState<{ name: string; durations: number[]; count: number; successCount: number } | null>(null)
+  const [perfLoading, setPerfLoading] = useState(false)
 
   useEffect(() => {
     let alive = true
@@ -72,6 +104,27 @@ export function ToolUsagePanel() {
     for (const s of stats?.skills ?? []) (m[s.module] ??= []).push({ name: s.name, count: s.count })
     return m
   }, [stats])
+
+  const perfLookup = useMemo<PerfLookup>(() => {
+    const m: PerfLookup = {}
+    for (const p of stats?.toolPerf ?? []) {
+      m[p.evkey] = { successRate: p.successRate, p50: p.p50, p95: p.p95, successCount: p.successCount }
+    }
+    return m
+  }, [stats])
+
+  const onPerfClick = async (name: string) => {
+    const bucket = subTab
+    setPerfLoading(true)
+    try {
+      const data = await getToolPerfDistribution({ bucket, evkey: name, since: rangeSince(timeRange) })
+      if (data) setPerfDist({ name, durations: data.durations, count: data.count, successCount: data.successCount })
+    } catch {
+      // network error — silently ignore
+    } finally {
+      setPerfLoading(false)
+    }
+  }
 
   const SUBTABS: { id: SubTab; label: string; n?: number }[] = [
     { id: "mcp", label: "MCP", n: stats ? Object.keys(stats.mcpByServer).length : undefined },
@@ -96,6 +149,7 @@ export function ToolUsagePanel() {
         {stats && (
           <span className="ml-3 text-[11px] text-gray-400">{T("scanned", { loops: stats.loopsScanned, calls: stats.toolCalls })}</span>
         )}
+        {perfLoading && <span className="ml-2 text-[11px] text-gray-400">loading distribution…</span>}
       </div>
 
       {/* Sub tabs */}
@@ -118,11 +172,11 @@ export function ToolUsagePanel() {
         <div className="text-[13px] text-red-500 py-4">{T("load_failed")}</div>
       ) : subTab === "mcp" ? (
         <Card title={T("mcp_title")} sub={T("mcp_sub", { servers: Object.keys(stats.mcpByServer).length, tools: Object.keys(stats.mcp).length })}>
-          <CountRows data={stats.mcpByServer} empty={T("mcp_empty")} />
+          <CountRows data={stats.mcpByServer} empty={T("mcp_empty")} bucket="mcp" perfLookup={perfLookup} onPerfClick={onPerfClick} />
         </Card>
       ) : subTab === "cli" ? (
         <Card title={T("cli_title")} sub={T("count_sub", { n: Object.keys(stats.cli).length })}>
-          <CountRows data={stats.cli} empty={T("cli_empty")} />
+          <CountRows data={stats.cli} empty={T("cli_empty")} bucket="cli" perfLookup={perfLookup} onPerfClick={onPerfClick} />
         </Card>
       ) : (
         <div className="space-y-4">
@@ -139,6 +193,12 @@ export function ToolUsagePanel() {
                       <div key={it.name} className="px-3 py-1.5 flex items-center gap-2">
                         <span className="text-[12px] text-gray-700 font-mono truncate flex-1 min-w-0">{it.name}</span>
                         <span className="text-[12px] tabular-nums text-gray-900 w-14 text-right">{it.count}</span>
+                        <button
+                          type="button"
+                          onClick={() => onPerfClick(it.name)}
+                          className="text-[11px] px-1.5 h-5 rounded border border-gray-300 text-gray-600 hover:bg-gray-50 shrink-0"
+                          title="view duration distribution"
+                        ><svg width="11" height="11" viewBox="0 0 12 12" className="shrink-0"><rect x="1" y="6" width="2" height="5" fill="currentColor" /><rect x="5" y="3" width="2" height="8" fill="currentColor" /><rect x="9" y="5" width="2" height="6" fill="currentColor" /></svg></button>
                       </div>
                     ))}
                   </div>
@@ -157,6 +217,16 @@ export function ToolUsagePanel() {
             )}
           </Card>
         </div>
+      )}
+
+      {perfDist && (
+        <PerfDistModal
+          name={perfDist.name}
+          durations={perfDist.durations}
+          count={perfDist.count}
+          successCount={perfDist.successCount}
+          onClose={() => setPerfDist(null)}
+        />
       )}
     </div>
   )

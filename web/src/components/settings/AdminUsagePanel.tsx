@@ -1,7 +1,8 @@
 import { useState, useEffect, useMemo, Fragment } from "react"
 import { ChevronDown, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react"
-import { getMemberTokenUsage, type MemberTokenUsage } from "@/api"
+import { getMemberTokenUsage, getTurnLatency, type MemberTokenUsage, type TurnLatency } from "@/api"
 import { useTranslation } from "react-i18next"
+import { PerfHistogram, DEFAULT_BINS, TTLT_BINS } from "./perf-histogram"
 
 type TimeRange = "today" | "7d" | "30d" | "all"
 type SortField = "total" | "input" | "output" | "loops"
@@ -20,6 +21,14 @@ function formatTokens(n: number): string {
   if (n < 1000) return String(n)
   if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`
   return `${(n / 1_000_000).toFixed(2)}M`
+}
+
+function rangeSince(tr: TimeRange): number | undefined {
+  const now = Date.now()
+  if (tr === "today") return now - 86400000
+  if (tr === "7d") return now - 7 * 86400000
+  if (tr === "30d") return now - 30 * 86400000
+  return undefined
 }
 
 // ── Squarified Treemap layout ──
@@ -147,10 +156,17 @@ export function AdminUsagePanel() {
   const [sortField, setSortField] = useState<SortField>("total")
   const [sortDir, setSortDir] = useState<SortDir>("desc")
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
+  const [latency, setLatency] = useState<TurnLatency | null>(null)
 
   useEffect(() => {
     getMemberTokenUsage().then(r => setMemberUsage(r.members)).finally(() => setLoading(false))
   }, [])
+
+  useEffect(() => {
+    getTurnLatency({ since: rangeSince(timeRange) })
+      .then(r => setLatency(r))
+      .catch(() => setLatency(null))
+  }, [timeRange])
 
   const filtered = useMemo(() => {
     const now = Date.now()
@@ -264,6 +280,33 @@ export function AdminUsagePanel() {
         <div className="bg-white border border-gray-200 rounded-lg px-4 py-3">
           <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">{i18nT("auto.components.settings.AdminUsagePanel.total_loops")}</div>
           <div className="text-xl font-semibold text-gray-900 tabular-nums">{totalLoops}</div>
+        </div>
+      </div>
+
+      {/* Turn Latency */}
+      <div className="bg-white border border-gray-200 rounded-lg p-4">
+        <div className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider mb-4">
+          {i18nT("auto.components.settings.AdminUsagePanel.turn_latency")}
+        </div>
+        <div className="grid grid-cols-1 lg:grid-cols-2 gap-6">
+          <div className="border border-gray-100 rounded-lg p-4">
+            <PerfHistogram
+              name="TTFT (time to first token)"
+              durations={latency?.ttft ?? []}
+              count={latency?.count ?? 0}
+              successCount={0}
+              bins={DEFAULT_BINS}
+            />
+          </div>
+          <div className="border border-gray-100 rounded-lg p-4">
+            <PerfHistogram
+              name="TTLT (time to last token)"
+              durations={latency?.ttlt ?? []}
+              count={latency?.count ?? 0}
+              successCount={0}
+              bins={TTLT_BINS}
+            />
+          </div>
         </div>
       </div>
 
