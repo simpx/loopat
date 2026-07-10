@@ -1,10 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync } from "node:fs"
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   buildSdkClaudeCommand,
+  buildSdkClaudeKillScript,
   SDK_CLAUDE_PIDFILE,
   SDK_CLAUDE_SWEEP_SCRIPT,
 } from "./podman"
@@ -26,6 +27,14 @@ describe("buildSdkClaudeCommand", () => {
     expect(args.slice(3)).toEqual(["--continue", "--output-format", "stream-json"])
   })
 
+  test("shim clears prior spawns' suffixed pidfiles before writing its own", () => {
+    const { args } = buildSdkClaudeCommand("/opt/claude", [], `${SDK_CLAUDE_PIDFILE}.abc123`)
+    const script = args[1]
+    expect(script).toContain(`rm -f ${SDK_CLAUDE_PIDFILE}.*`)
+    // rm must run before the new pidfile is written, or it would delete it.
+    expect(script.indexOf("rm -f")).toBeLessThan(script.indexOf("echo $$"))
+  })
+
   test("pidfile records the PID of the exec'd binary itself (exec keeps PID)", () => {
     const dir = mkdtempSync(join(tmpdir(), "sdk-claude-"))
     const pidfile = join(dir, "pid")
@@ -41,6 +50,65 @@ describe("buildSdkClaudeCommand", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true })
     }
+  })
+})
+
+describe("buildSdkClaudeKillScript", () => {
+  test("cannot match its own cmdline (bracketed marker)", () => {
+    const script = buildSdkClaudeKillScript("KILL")
+    expect(script).not.toContain("--output-format stream-json")
+    expect(script).toContain("[-]-output-format stream-json")
+  })
+
+  test("kills only a PID whose cmdline carries the SDK marker", () => {
+    // /proc is Linux-only; elsewhere just assert the script's shape.
+    if (process.platform !== "linux") {
+      const script = buildSdkClaudeKillScript("KILL", "/tmp/x.pid")
+      expect(script).toContain("cat /tmp/x.pid")
+      expect(script).toContain("/proc/$pid/cmdline")
+      expect(script).toContain("kill -KILL")
+      return
+    }
+    const dir = mkdtempSync(join(tmpdir(), "sdk-kill-"))
+    try {
+      // Decoy WITHOUT the marker: the pidfile points at it (stale/recycled
+      // PID scenario) — the ownership check must spare it.
+      const bystander = Bun.spawn(["/bin/sh", "-c", "sleep 300"], { stdout: "ignore", stderr: "ignore" })
+      const bystanderPidfile = join(dir, "bystander.pid")
+      writeFileSync(bystanderPidfile, `${bystander.pid}\n`)
+      // Decoy WITH the marker in argv: the intended target.
+      const target = Bun.spawn(["/bin/sh", "-c", "sleep 300", "decoy", "--output-format", "stream-json"], { stdout: "ignore", stderr: "ignore" })
+      const targetPidfile = join(dir, "target.pid")
+      writeFileSync(targetPidfile, `${target.pid}\n`)
+      try {
+        const spare = spawnSync("/bin/sh", ["-c", buildSdkClaudeKillScript("KILL", bystanderPidfile)], { encoding: "utf8" })
+        expect(spare.status).not.toBe(0) // grep miss → kill never runs
+        expect(bystander.killed).toBe(false)
+        const hit = spawnSync("/bin/sh", ["-c", buildSdkClaudeKillScript("KILL", targetPidfile)], { encoding: "utf8" })
+        expect(hit.status).toBe(0)
+      } finally {
+        bystander.kill()
+        target.kill()
+      }
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("missing pidfile is a no-op", () => {
+    const res = spawnSync("/bin/sh", ["-c", buildSdkClaudeKillScript("KILL", "/nonexistent/none.pid")], { encoding: "utf8" })
+    // [ -n "$pid" ] fails → short-circuit, no kill attempted, no stderr spam.
+    expect(res.stderr.trim()).toBe("")
+  })
+
+  test("rejects shell-active input instead of interpolating it", () => {
+    // The builders interpolate into `sh -c` strings; they must be
+    // injection-safe standalone, not rely on callers pre-validating.
+    expect(() => buildSdkClaudeKillScript("KILL; rm -rf /")).toThrow()
+    expect(() => buildSdkClaudeKillScript("KILL", "/tmp/x.pid; reboot")).toThrow()
+    expect(() => buildSdkClaudeKillScript("KILL", '/tmp/$(whoami).pid')).toThrow()
+    expect(() => buildSdkClaudeCommand("/opt/claude", [], "/tmp/x.pid; reboot")).toThrow()
+    expect(() => buildSdkClaudeCommand("/opt/claude", [], '/tmp/`id`.pid')).toThrow()
   })
 })
 
