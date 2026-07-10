@@ -36,6 +36,31 @@ function getClaudeBinary(): string {
 }
 const DEBUG = !!process.env.LOOPAT_DEBUG || !!process.env.LOOPAT_DEBUG_SPAWN
 
+export function isExpectedSdkCleanupError(
+  resultReceived: boolean,
+  endTurnReceived: boolean,
+  message: string,
+): boolean {
+  if (resultReceived) return true
+  if (!endTurnReceived) return false
+  return (
+    /exited with code (?:137|143)\b/.test(message) ||
+    /terminated by signal (?:SIGTERM|SIGKILL)\b/.test(message) ||
+    /aborted by user/.test(message)
+  )
+}
+
+export interface LoopSessionBusyState {
+  consuming: boolean
+  generating: boolean
+  queueDepth: number
+  queueProcessing: boolean
+}
+
+export function isLoopSessionBusyState(state: LoopSessionBusyState): boolean {
+  return state.consuming || state.generating || state.queueDepth > 0 || state.queueProcessing
+}
+
 const MCP_ENV_REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)(?::-(.*?))?\}/g
 
 export function expandMcpServerEnvRefs(value: unknown, env: Record<string, string | undefined>): unknown {
@@ -1061,6 +1086,7 @@ class LoopSession {
     // SIGTERM into), the error is cleanup noise, not a real failure — we
     // suppress it from the user-visible history / broadcast.
     let resultReceived = false
+    let endTurnReceived = false
     // Turn watchdog: a hung upstream leaves this generator pending forever,
     // pinning the session (and its container + CNI IP).
     // The grace timer must be cleared in finally alongside the watchdog:
@@ -1084,6 +1110,13 @@ class LoopSession {
           const subtype = (msg as any).subtype ? `/${(msg as any).subtype}` : ""
           const event = (msg as any).event?.type ? ` event=${(msg as any).event.type}` : ""
           console.error(`[sdk:${tag}] msg ${msg.type}${subtype}${event}`)
+        }
+        if (
+          msg.type === "stream_event" &&
+          (msg as any).event?.type === "message_delta" &&
+          (msg as any).event?.delta?.stop_reason === "end_turn"
+        ) {
+          endTurnReceived = true
         }
         // Track generating state: init → true, result → false.
         // End TTFB span on first assistant content.
@@ -1199,10 +1232,10 @@ class LoopSession {
       // dying — our own result-time SIGKILL, or the SDK's teardown
       // (SIGTERM → 5s grace → SIGKILL against the podman-exec wrapper).
       // Any throw after that point is teardown noise by construction, so
-      // gate on resultReceived alone rather than matching the SDK's error
-      // prose (which changes across SDK versions and would otherwise leak
-      // an error banner into every successful turn).
-      if (resultReceived) {
+      // gate on resultReceived alone. A background-tool turn can finish the
+      // model stream (`stop_reason=end_turn`) before the SDK emits `result`;
+      // in that narrow window suppress only process-teardown errors.
+      if (isExpectedSdkCleanupError(resultReceived, endTurnReceived, msg)) {
         console.warn(`[sdk:${tag}] post-result cleanup noise (suppressed): ${msg}`)
       } else {
         console.error(`[sdk:${tag}] consume error:`, msg)
@@ -1631,7 +1664,7 @@ class LoopSession {
     // the loop, just hitting it faster than it can drain).
     touchActivity(this.id)
     updateLoopStatus(this.id, `User: ${text.slice(0, 50)}${text.length > 50 ? "..." : ""}`)
-    if (this.generating || this.messageQueue.length > 0 || this.queueProcessing) {
+    if (this.isBusy()) {
       this.messageQueue.push({ text, permissionMode, images, executionPolicy })
       this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
       return
@@ -1666,7 +1699,12 @@ class LoopSession {
   }
 
   isBusy(): boolean {
-    return this.generating || this.messageQueue.length > 0 || this.queueProcessing
+    return isLoopSessionBusyState({
+      consuming: this.consuming,
+      generating: this.generating,
+      queueDepth: this.messageQueue.length,
+      queueProcessing: this.queueProcessing,
+    })
   }
 
   onMessage(listener: LoopSessionMessageListener): () => void {
