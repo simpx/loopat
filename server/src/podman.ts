@@ -2322,6 +2322,23 @@ const SDK_CLAUDE_CMDLINE_MARKER = "[-]-output-format stream-json"
  *  so each validates it itself — exported helpers must be injection-safe
  *  standalone, not rely on callers pre-validating. */
 const SAFE_PIDFILE_RE = /^[A-Za-z0-9/._-]+$/
+const SAFE_PID_TOKEN_RE = /^[A-Za-z0-9_-]+$/
+
+function assertSafePidToken(label: string, value: string): void {
+  if (!SAFE_PID_TOKEN_RE.test(value)) throw new Error(`invalid SDK claude ${label}: ${value}`)
+}
+
+/** Shared-/tmp pidfile prefix scoped to one loop container. */
+export function sdkClaudePidfilePrefix(loopId: string): string {
+  assertSafePidToken("loop id", loopId)
+  return `${SDK_CLAUDE_PIDFILE}.${loopId}`
+}
+
+/** Exact pidfile for one SDK spawn within a loop container. */
+export function sdkClaudePidfile(loopId: string, nonce: string): string {
+  assertSafePidToken("spawn nonce", nonce)
+  return `${sdkClaudePidfilePrefix(loopId)}.${nonce}`
+}
 
 /** Wrap the SDK-provided claude invocation in a sh shim that records the
  *  in-container PID to `pidfile`. `exec "$0" "$@"` replaces the shell in
@@ -2333,11 +2350,20 @@ export function buildSdkClaudeCommand(
   command: string,
   args: string[],
   pidfile: string = SDK_CLAUDE_PIDFILE,
+  pidfilePrefix?: string,
 ): { command: string, args: string[] } {
   if (!SAFE_PIDFILE_RE.test(pidfile)) throw new Error(`invalid pidfile path: ${pidfile}`)
+  if (pidfile !== SDK_CLAUDE_PIDFILE && pidfilePrefix === undefined) {
+    throw new Error("custom pidfile requires an explicit cleanup prefix")
+  }
+  const cleanupPrefix = pidfilePrefix ?? SDK_CLAUDE_PIDFILE
+  if (!SAFE_PIDFILE_RE.test(cleanupPrefix)) throw new Error(`invalid pidfile prefix: ${cleanupPrefix}`)
+  if (pidfile !== cleanupPrefix && !pidfile.startsWith(`${cleanupPrefix}.`)) {
+    throw new Error(`pidfile ${pidfile} is outside cleanup prefix ${cleanupPrefix}`)
+  }
   return {
     command: "/bin/sh",
-    args: ["-c", `rm -f ${SDK_CLAUDE_PIDFILE}.* 2>/dev/null; echo $$ > ${pidfile}; exec "$0" "$@"`, command, ...args],
+    args: ["-c", `rm -f ${cleanupPrefix}.* 2>/dev/null; echo $$ > ${pidfile}; exec "$0" "$@"`, command, ...args],
   }
 }
 
@@ -2349,7 +2375,11 @@ export function buildSdkClaudeCommand(
 export function buildSdkClaudeKillScript(sig: string, pidfile: string = SDK_CLAUDE_PIDFILE): string {
   if (!/^[A-Z0-9]+$/.test(sig)) throw new Error(`invalid signal token: ${sig}`)
   if (!SAFE_PIDFILE_RE.test(pidfile)) throw new Error(`invalid pidfile path: ${pidfile}`)
-  return `pid="$(cat ${pidfile} 2>/dev/null)"; [ -n "$pid" ] && tr "\\0" " " < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "${SDK_CLAUDE_CMDLINE_MARKER}" && kill -${sig} "$pid" 2>/dev/null`
+  // Keep the pidfile after TERM: the SDK may escalate to KILL after its grace
+  // period and needs the same exact spawn target. KILL is terminal, so a
+  // successfully delivered signal can safely remove the now-consumed file.
+  const cleanup = sig === "KILL" ? ` && rm -f ${pidfile}` : ""
+  return `pid="$(cat ${pidfile} 2>/dev/null)"; [ -n "$pid" ] && tr "\\0" " " < "/proc/$pid/cmdline" 2>/dev/null | grep -q -- "${SDK_CLAUDE_CMDLINE_MARKER}" && kill -${sig} "$pid" 2>/dev/null${cleanup}`
 }
 
 /** Best-effort: send `sig` to the in-container claude recorded in `pidfile`.

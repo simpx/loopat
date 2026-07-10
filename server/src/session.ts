@@ -13,7 +13,7 @@ import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
 import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./loops"
 import { spawn as nodeSpawn } from "node:child_process"
-import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkClaudeInContainer, killStaleSdkClaude, SDK_CLAUDE_PIDFILE, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, clearLastActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
+import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkClaudeInContainer, killStaleSdkClaude, sdkClaudePidfile, sdkClaudePidfilePrefix, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, clearLastActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
 import { updateLoopStatus, setLoopPhase, getLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
@@ -941,9 +941,11 @@ class LoopSession {
           // The pidfile is suffixed per spawn: a kill queued for THIS spawn
           // (result-time or teardown mirror) that lands late must read this
           // spawn's PID, not a successor's that rewrote a shared path.
-          const pidfile = `${SDK_CLAUDE_PIDFILE}.${randomUUID().slice(0, 8)}`
+          const nonce = randomUUID().slice(0, 8)
+          const pidfilePrefix = sdkClaudePidfilePrefix(loopId)
+          const pidfile = sdkClaudePidfile(loopId, nonce)
           this.sdkPidfile = pidfile
-          const wrapped = buildSdkClaudeCommand(command, args, pidfile)
+          const wrapped = buildSdkClaudeCommand(command, args, pidfile, pidfilePrefix)
           const fullArgs = buildPodmanExecArgs({
             loopId,
             command: wrapped.command,
