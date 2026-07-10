@@ -195,10 +195,13 @@ type ParsedMsg = {
    *  Falls through to A2AUserConfig.repo when absent. Only consulted when
    *  creating a new loop — ignored for sessionId / contextId resumption. */
   repo?: string
+  /** Per-loop runtime environment requested by the A2A caller. Only used when
+   *  creating a new loop; the v1 create-loop endpoint owns validation. */
+  env?: unknown
   /** Raw message.metadata from upstream caller (e.g. 研小喵), verbatim
-   *  passthrough for observability. Stored to loop metadata as
-   *  a2a_request_metadata so GET /api/loops/:id exposes every field the
-   *  caller sent (eventSource, caller_id, etc) without loopat cherry-picking. */
+   *  passthrough for observability, except env which may contain secrets.
+   *  Stored to loop metadata as a2a_request_metadata so GET /api/loops/:id
+   *  exposes other caller fields without loopat cherry-picking. */
   rawMetadata?: Record<string, unknown>
   importParts: ImportPart[]
 }
@@ -215,6 +218,7 @@ function stringValue(value: unknown): string | undefined {
 export function parseMessage(params: any): ParsedMsg {
   const message = params?.message ?? {}
   const meta = (message.metadata && typeof message.metadata === "object") ? message.metadata : {}
+  const { env, ...rawMetadata } = meta
   let text = ""
   let skillId = stringValue(meta.skillId) ?? stringValue(meta.skill_id) ?? stringValue(meta.skill)
   let cardName = stringValue(meta.cardName) ?? stringValue(meta.card_name) ?? stringValue(meta.agentCardName) ?? stringValue(meta.agent_card_name)
@@ -287,7 +291,8 @@ export function parseMessage(params: any): ParsedMsg {
     callerName,
     loopTitle: typeof meta.loopTitle === "string" && meta.loopTitle ? meta.loopTitle : undefined,
     repo: typeof meta.repo === "string" && meta.repo ? meta.repo : undefined,
-    rawMetadata: meta,
+    env,
+    rawMetadata,
     importParts,
   }
 }
@@ -494,7 +499,28 @@ async function handleImportParts(rawLoopId: string, parts: ImportPart[]): Promis
   return results
 }
 
-async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig): Promise<{ loopId: string; contextId: string }> {
+export function buildA2ALoopCreateBody(parsed: ParsedMsg, cfg: A2AUserConfig, contextId: string): Record<string, unknown> {
+  const title = parsed.loopTitle || parsed.text.slice(0, 60) || "a2a"
+  // Per-message metadata.repo wins over the user's A2A default. The v1 API
+  // validates that the result belongs to the caller's personal repo roster.
+  const repo = parsed.repo || cfg.repo || undefined
+  return {
+    title,
+    profiles: cfg.profiles && cfg.profiles.length ? cfg.profiles : undefined,
+    vault: cfg.vault || undefined,
+    repo,
+    env: parsed.env,
+    metadata: {
+      ...a2aMetadata(contextId, cfg),
+      ...(parsed.source ? { a2a_source: parsed.source } : {}),
+      ...(parsed.callerId ? { a2a_caller_id: parsed.callerId } : {}),
+      ...(parsed.callerName ? { a2a_caller_name: parsed.callerName } : {}),
+      a2a_request_metadata: truncateMetadata(parsed.rawMetadata ?? {}),
+    },
+  }
+}
+
+export async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig): Promise<{ loopId: string; contextId: string }> {
   // ── 0) sessionId takes priority — explicit loop target ──────────────
   // loopat extension: `-s <loopId>` on the client maps to
   // `message.sessionId`. When present, we skip the contextId dance
@@ -571,27 +597,10 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
   // ── 3) Nothing found → create a new loop ────────────────────────────
   if (!contextId) contextId = `ctx_${randomBytes(8).toString("hex")}`
 
-  const title = parsed.loopTitle || parsed.text.slice(0, 60) || "a2a"
-  // Repo selection: per-message metadata.repo wins, otherwise fall back to the
-  // user's A2A default (cfg.repo). Both must name an entry in the caller's
-  // personal repo roster — /api/v1/loops validates and returns 4xx if not.
-  const repo = parsed.repo || cfg.repo || undefined
   const res = await fetch(`${SELF_BASE}/api/v1/loops`, {
     method: "POST",
     headers: { authorization: callerAuth, "content-type": "application/json" },
-    body: JSON.stringify({
-      title,
-      profiles: cfg.profiles && cfg.profiles.length ? cfg.profiles : undefined,
-      vault: cfg.vault || undefined,
-      repo,
-      metadata: {
-        ...a2aMetadata(contextId, cfg),
-        ...(parsed.source ? { a2a_source: parsed.source } : {}),
-        ...(parsed.callerId ? { a2a_caller_id: parsed.callerId } : {}),
-        ...(parsed.callerName ? { a2a_caller_name: parsed.callerName } : {}),
-        a2a_request_metadata: truncateMetadata(parsed.rawMetadata ?? {}),
-      },
-    }),
+    body: JSON.stringify(buildA2ALoopCreateBody(parsed, cfg, contextId)),
   })
   if (!res.ok) {
     const body = await res.text().catch(() => "")
