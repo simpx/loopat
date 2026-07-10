@@ -972,7 +972,8 @@
           "tags": "Tags",
           "tag_breakdown": "Tag Breakdown",
           "top_loops": "Top Loops",
-          "no_member_usage_data_for_this_time_range": "No member usage data for this time range"
+          "no_member_usage_data_for_this_time_range": "No member usage data for this time range",
+          "turn_latency": "Turn Latency"
         },
         "ClaudeConfigPanel": {
           "loading_tiers": "loading tiers…",

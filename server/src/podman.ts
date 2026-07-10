@@ -1486,7 +1486,7 @@ async function startContainerResilient(
   ipWaitMs?: number,
 ): Promise<void> {
   const name = containerName(loopId)
-  let r = await runPodman(["start", name], { allowFail: true })
+  let r = await runPodmanImpl(["start", name], { allowFail: true })
   if (r.code === 0) return
   if (!isStaleNetworkLeaseError(r.stderr)) {
     throw new Error(`podman start ${name} failed (exit ${r.code}): ${r.stderr.trim()}`)
@@ -1494,8 +1494,8 @@ async function startContainerResilient(
 
   // Stale lease: ask podman to release the wedged network allocation, retry.
   console.warn(`[podman:${tag}] stale CNI/netavark IP lease on start — running container cleanup + retry`)
-  await runPodman(["container", "cleanup", name], { allowFail: true })
-  r = await runPodman(["start", name], { allowFail: true })
+  await runPodmanImpl(["container", "cleanup", name], { allowFail: true })
+  r = await runPodmanImpl(["start", name], { allowFail: true })
   if (r.code === 0) return
   if (!isStaleNetworkLeaseError(r.stderr)) {
     throw new Error(`podman start ${name} failed after cleanup (exit ${r.code}): ${r.stderr.trim()}`)
@@ -1506,11 +1506,11 @@ async function startContainerResilient(
   // container's allocation, so neither the retry above nor a recreate below can
   // obtain a free IP while the range is full. Reclaim orphan leases (owner no
   // longer a live container), reload, and retry before falling back to recreate.
-  const freed = await pruneOrphanCniLeases()
+  const freed = await pruneOrphanCniLeasesImpl()
   if (freed.length) {
     console.warn(`[podman:${tag}] reclaimed ${freed.length} orphan CNI IP lease(s) — retrying start`)
-    await runPodman(["network", "reload", "--all"], { allowFail: true })
-    r = await runPodman(["start", name], { allowFail: true })
+    await runPodmanImpl(["network", "reload", "--all"], { allowFail: true })
+    r = await runPodmanImpl(["start", name], { allowFail: true })
     if (r.code === 0) return
     if (!isStaleNetworkLeaseError(r.stderr)) {
       throw new Error(`podman start ${name} failed after lease GC (exit ${r.code}): ${r.stderr.trim()}`)
@@ -1519,9 +1519,9 @@ async function startContainerResilient(
 
   // Last resort: tear the container down and recreate it for a fresh IP.
   console.warn(`[podman:${tag}] recreating container to obtain a fresh IP`)
-  await runPodman(["rm", "--force", name], { allowFail: true })
-  await runPodman(["create", ...createArgs])
-  r = await runPodman(["start", name], { allowFail: true })
+  await runPodmanImpl(["rm", "--force", name], { allowFail: true })
+  await runPodmanImpl(["create", ...createArgs])
+  r = await runPodmanImpl(["start", name], { allowFail: true })
   if (r.code === 0) return
   if (!isStaleNetworkLeaseError(r.stderr)) {
     // Non-IP failure — nothing the GC path can help with.
@@ -1534,11 +1534,11 @@ async function startContainerResilient(
   // a slot, then retry once. If no idle victim exists, fall through to the
   // wait queue — do NOT just throw, or the UI hangs on "Starting sandbox
   // container…" with no feedback.
-  const GC_THRESHOLD_MS = Number(process.env.LOOPAT_GC_IDLE_MS) || GC_IDLE_THRESHOLD_MS
-  const stopped = await gcIdleContainers(GC_THRESHOLD_MS, loopId)
+  const GC_THRESHOLD_MS = readMsEnv("LOOPAT_GC_IDLE_MS", GC_IDLE_THRESHOLD_MS)
+  const stopped = await gcIdleContainersImpl(GC_THRESHOLD_MS, loopId)
   if (stopped > 0) {
     console.warn(`[podman:${tag}] GC reclaimed ${stopped} idle container(s) — retrying start`)
-    r = await runPodman(["start", name], { allowFail: true })
+    r = await runPodmanImpl(["start", name], { allowFail: true })
     if (r.code === 0) return
     if (!isStaleNetworkLeaseError(r.stderr)) {
       throw new Error(`podman start ${name} failed after GC (exit ${r.code}): ${r.stderr.trim()}`)
@@ -1562,7 +1562,7 @@ async function startContainerResilient(
   if (prevPhase !== "preparing") setLoopPhase(loopId, "waiting")
   let ok = false
   try {
-    ok = await waitForIpSlot(loopId, name, WAIT_TIMEOUT_MS, progress)
+    ok = await waitForIpSlotImpl(loopId, name, WAIT_TIMEOUT_MS, progress)
   } finally {
     if (prevPhase !== "preparing") setLoopPhase(loopId, ok ? "ready" : (prevPhase ?? "ready"))
   }
@@ -1656,7 +1656,7 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
 }
 
 export async function stopContainer(loopId: string): Promise<boolean> {
-  const r = await _runPodmanForTests(["stop", "--time", "5", containerName(loopId)], { allowFail: true })
+  const r = await runPodmanImpl(["stop", "--time", "5", containerName(loopId)], { allowFail: true })
   if (r.code !== 0 && r.stderr.includes("no such container")) return true
   if (r.code !== 0 && !r.stderr.includes("no such container")) {
     throw new Error(`podman stop ${loopId} failed (exit ${r.code}): ${r.stderr.trim()}`)
@@ -1845,39 +1845,50 @@ export function _isLoopBusyForTests(loopId: string): boolean {
   return isLoopBusy(loopId)
 }
 
-// Test-only: override runPodman for waitForIpSlot tests. The default (real)
-// runPodman spawns the podman binary, which is unusable for deterministic
-// unit tests of the retry/timeout/throw logic. Set to null to restore.
-let _runPodmanOverride: ((args: string[], opts?: { allowFail?: boolean }) => Promise<{ stdout: string; stderr: string; code: number }>) | null = null
+type RunPodmanFn = (
+  args: string[],
+  opts?: { allowFail?: boolean },
+) => Promise<{ stdout: string; stderr: string; code: number }>
+type GcIdleContainersFn = (thresholdMs: number, excludeLoopId?: string) => Promise<number>
+type WaitForIpSlotFn = (
+  loopId: string,
+  name: string,
+  deadlineMs: number,
+  progress?: { onProgress?: (msg: string) => void },
+) => Promise<boolean>
+
+let runPodmanImpl: RunPodmanFn = runPodman
 
 /** Test-only: install a fake runPodman. Pass null to restore the real one. */
-export function _setRunPodmanForTests(fn: typeof _runPodmanOverride): void {
-  _runPodmanOverride = fn
+export function _setRunPodmanForTests(fn: RunPodmanFn | null): void {
+  runPodmanImpl = fn ?? runPodman
 }
 
 // Test-only: override gcIdleContainers + pruneOrphanCniLeases so waitForIpSlot
 // tests can drive the retry loop deterministically without hitting real podman.
 // Both default to the real functions; pass null to restore.
-let _gcIdleOverride: ((thresholdMs: number, excludeLoopId?: string) => Promise<number>) | null = null
-let _pruneOverride: (() => Promise<string[]>) | null = null
+let gcIdleContainersImpl: GcIdleContainersFn = gcIdleContainers
+let pruneOrphanCniLeasesImpl: () => Promise<string[]> = pruneOrphanCniLeases
+let waitForIpSlotImpl: WaitForIpSlotFn = waitForIpSlot
 
 /** Test-only: install fake gcIdleContainers / pruneOrphanCniLeases. */
 export function _setWaitDepsForTests(opts: {
-  gcIdle?: (thresholdMs: number, excludeLoopId?: string) => Promise<number>
+  gcIdle?: GcIdleContainersFn
   prune?: () => Promise<string[]>
+  waitForIpSlot?: WaitForIpSlotFn
 }): void {
-  _gcIdleOverride = opts.gcIdle ?? null
-  _pruneOverride = opts.prune ?? null
+  gcIdleContainersImpl = opts.gcIdle ?? gcIdleContainers
+  pruneOrphanCniLeasesImpl = opts.prune ?? pruneOrphanCniLeases
+  waitForIpSlotImpl = opts.waitForIpSlot ?? waitForIpSlot
 }
 
-// Internal: the runPodman indirection so tests can intercept retry/GC paths
-// without spawning a real podman binary.
-async function _runPodmanForTests(
-  args: string[],
-  opts: { allowFail?: boolean } = {},
-): Promise<{ stdout: string; stderr: string; code: number }> {
-  if (_runPodmanOverride) return _runPodmanOverride(args, opts)
-  return runPodman(args, opts)
+export async function _startContainerResilientForTests(
+  loopId: string,
+  createArgs: string[],
+  progress?: { onProgress?: (msg: string) => void },
+  ipWaitMs?: number,
+): Promise<void> {
+  return startContainerResilient(loopId, loopId.slice(0, 8), createArgs, progress, ipWaitMs)
 }
 
 // ── idle container reaper (backstop) ──────────────────────────────────────
@@ -1935,7 +1946,7 @@ function isLoopBusy(loopId: string): boolean {
  *  carry LABEL_WORKSPACE, so serve/port-proxy are already excluded; their
  *  reserved names are also filtered defensively. */
 async function runningWorkspaceLoopIds(): Promise<string[] | null> {
-  const r = await _runPodmanForTests(
+  const r = await runPodmanImpl(
     ["ps", "--filter", `label=${LABEL_WORKSPACE}=${WORKSPACE}`, "--format", "{{.Names}}"],
     { allowFail: true },
   )
@@ -2170,18 +2181,16 @@ export async function waitForIpSlot(
     // so the next `podman start` has a chance. Don't gate the retry on it
     // (see function doc): other paths free IPs too.
     try {
-      if (_gcIdleOverride) await _gcIdleOverride(GC_IDLE_THRESHOLD_MS, loopId)
-      else await gcIdleContainers(GC_IDLE_THRESHOLD_MS, loopId)
+      await gcIdleContainersImpl(GC_IDLE_THRESHOLD_MS, loopId)
     } catch {}
       // pruneOrphanCniLeases covers stop-time CNI DEL failures (iptables
       // busy, etc) — a container that exited cleanly may still hold a lease
       // file, and that's exactly the case where `podman start` would say
       // "duplicate allocation" but GC finds nothing to stop.
       try {
-        if (_pruneOverride) await _pruneOverride()
-        else await pruneOrphanCniLeases()
+        await pruneOrphanCniLeasesImpl()
       } catch {}
-      const r = await _runPodmanForTests(["start", name], { allowFail: true })
+      const r = await runPodmanImpl(["start", name], { allowFail: true })
       if (r.code === 0) {
         progress?.onProgress?.("Sandbox 已启动")
         return true

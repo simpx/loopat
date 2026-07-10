@@ -57,6 +57,19 @@ export type UsageStats = {
   byProfile: Record<string, number>
   /** Skills defined on disk but never invoked in the window. */
   unusedSkills: Array<{ name: string; module: string }>
+  /** Per-tool performance: success rate + duration P50/P95, by bucket/evkey.
+   *  Only populated by aggregateUsageFromDb (DB-backed); collectUsageStats
+   *  (jsonl-backed) returns [] since it has no ok/duration data. */
+  toolPerf: Array<{
+    bucket: string
+    evkey: string
+    tool?: string | null
+    count: number
+    successCount: number
+    successRate: number  // 0..1, or NaN if count=0
+    p50: number | null   // median duration_ms
+    p95: number | null   // 95th percentile duration_ms
+  }>
 }
 
 const inc = (m: Record<string, number>, k: string, n = 1) => {
@@ -220,6 +233,7 @@ export async function collectUsageStats(opts: {
     byUser: {},
     byProfile: {},
     unusedSkills: [],
+    toolPerf: [],
   }
   const skillCounts: Record<string, { module: string; count: number }> = {}
 

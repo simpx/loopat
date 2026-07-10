@@ -71,6 +71,16 @@ function a2aMetadata(contextId: string, cfg: A2AUserConfig): Record<string, unkn
   }
 }
 
+/** Truncate raw caller metadata to stay under loop metadata's 16KB server
+ *  limit (api-v1.ts:811). Normal 研小喵 metadata is <1KB; this guards against
+ *  a malicious or buggy caller stuffing a huge payload. When over 8KB, drop
+ *  values and keep only keys so the caller can still see what was sent. */
+function truncateMetadata(meta: Record<string, unknown>): Record<string, unknown> {
+  let json: string; try { json = JSON.stringify(meta) } catch { return { _error: "unserializable metadata", _keys: Object.keys(meta) } }
+  if (json.length <= 8192) return meta
+  return { _truncated: true, _keys: Object.keys(meta), _size: json.length }
+}
+
 async function ensureA2AMetadata(loopId: string, contextId: string, cfg: A2AUserConfig) {
   const meta = await getLoop(loopId.replace(/^loop_/, "")).catch(() => null)
   if (!meta) return
@@ -185,6 +195,11 @@ type ParsedMsg = {
    *  Falls through to A2AUserConfig.repo when absent. Only consulted when
    *  creating a new loop — ignored for sessionId / contextId resumption. */
   repo?: string
+  /** Raw message.metadata from upstream caller (e.g. 研小喵), verbatim
+   *  passthrough for observability. Stored to loop metadata as
+   *  a2a_request_metadata so GET /api/loops/:id exposes every field the
+   *  caller sent (eventSource, caller_id, etc) without loopat cherry-picking. */
+  rawMetadata?: Record<string, unknown>
   importParts: ImportPart[]
 }
 
@@ -272,6 +287,7 @@ export function parseMessage(params: any): ParsedMsg {
     callerName,
     loopTitle: typeof meta.loopTitle === "string" && meta.loopTitle ? meta.loopTitle : undefined,
     repo: typeof meta.repo === "string" && meta.repo ? meta.repo : undefined,
+    rawMetadata: meta,
     importParts,
   }
 }
@@ -573,6 +589,7 @@ async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUs
         ...(parsed.source ? { a2a_source: parsed.source } : {}),
         ...(parsed.callerId ? { a2a_caller_id: parsed.callerId } : {}),
         ...(parsed.callerName ? { a2a_caller_name: parsed.callerName } : {}),
+        a2a_request_metadata: truncateMetadata(parsed.rawMetadata ?? {}),
       },
     }),
   })
@@ -739,6 +756,7 @@ function taskEvent(reqId: unknown, taskId: string, contextId: string, state: "wo
 const A2A_ACK_TEXT = "收到，正在排查中，请稍候…\n\n"
 
 async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
+  console.log(`[a2a] message/stream metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"}`)
   const prepared = prepareA2ATurn(parsed, cfg)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   return streamSSE(c, async (stream) => {
@@ -901,6 +919,7 @@ async function runSendTurnIntoStore(
 }
 
 async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
+  console.log(`[a2a] message/send metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"}`)
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
   const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
   const fromAoneAi = parsed.source === "aone-ai"
