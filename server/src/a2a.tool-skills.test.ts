@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { a2aRouterRolloutBucket, agentCard, parseMessage, prepareA2ATurn } from "./a2a"
+import { a2aRouterRolloutBucket, agentCard, buildA2ALoopCreateBody, getOrCreateLoop, parseMessage, prepareA2ATurn } from "./a2a"
 import type { A2AUserConfig } from "./config"
 
 const BASE = "https://example.test"
@@ -113,6 +113,73 @@ describe("parseMessage — structured tool input folding", () => {
   test("plain text part unaffected", () => {
     const p = parseMessage({ message: { role: "user", parts: [{ kind: "text", text: "hi" }] } })
     expect(p.text).toBe("hi")
+  })
+
+  test("extracts runtime env without retaining it in persisted request metadata", () => {
+    const metadata = {
+      source: "aone-ai",
+      env: { TASK_ID: "task-123", API_TOKEN: "secret-token" },
+    }
+    const p = parseMessage({
+      message: {
+        metadata,
+        parts: [{ kind: "text", text: "run task" }],
+      },
+    })
+
+    expect(p.env).toEqual({ TASK_ID: "task-123", API_TOKEN: "secret-token" })
+    expect(p.rawMetadata).toEqual({ source: "aone-ai" })
+    expect(metadata.env).toEqual({ TASK_ID: "task-123", API_TOKEN: "secret-token" })
+  })
+
+  test("forwards runtime env to the v1 loop create body", () => {
+    const parsed = parseMessage({
+      message: {
+        metadata: {
+          source: "aone-ai",
+          env: { TASK_ID: "task-123", API_TOKEN: "secret-token" },
+        },
+        parts: [{ kind: "text", text: "run task" }],
+      },
+    })
+
+    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_test")
+
+    expect(body.env).toEqual({ TASK_ID: "task-123", API_TOKEN: "secret-token" })
+    expect((body.metadata as any).a2a_request_metadata).toEqual({ source: "aone-ai" })
+  })
+
+  test("ignores runtime env when resuming an existing context", async () => {
+    const originalFetch = globalThis.fetch
+    const createBodies: any[] = []
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      createBodies.push(JSON.parse(String(init?.body)))
+      return Response.json({ id: "loop_test-a2a-runtime-env" })
+    }) as typeof fetch
+
+    try {
+      const initial = parseMessage({
+        message: {
+          metadata: { env: { TASK_ID: "initial" } },
+          parts: [{ kind: "text", text: "first turn" }],
+        },
+      })
+      const created = await getOrCreateLoop(initial, "Bearer test", {})
+      const resumed = parseMessage({
+        message: {
+          contextId: created.contextId,
+          metadata: { env: { TASK_ID: "replacement" } },
+          parts: [{ kind: "text", text: "second turn" }],
+        },
+      })
+
+      await getOrCreateLoop(resumed, "Bearer test", {})
+
+      expect(createBodies).toHaveLength(1)
+      expect(createBodies[0].env).toEqual({ TASK_ID: "initial" })
+    } finally {
+      globalThis.fetch = originalFetch
+    }
   })
 })
 
