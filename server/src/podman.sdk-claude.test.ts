@@ -1,11 +1,13 @@
 import { describe, expect, test } from "bun:test"
 import { spawnSync } from "node:child_process"
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
   buildSdkClaudeCommand,
   buildSdkClaudeKillScript,
+  sdkClaudePidfile,
+  sdkClaudePidfilePrefix,
   SDK_CLAUDE_PIDFILE,
   SDK_CLAUDE_SWEEP_SCRIPT,
 } from "./podman"
@@ -17,6 +19,18 @@ import {
 // stale-process sweep script.
 
 describe("buildSdkClaudeCommand", () => {
+  test("builds a loop-scoped prefix and per-spawn pidfile", () => {
+    expect(sdkClaudePidfilePrefix("loop-a")).toBe(`${SDK_CLAUDE_PIDFILE}.loop-a`)
+    expect(sdkClaudePidfile("loop-a", "abc123")).toBe(`${SDK_CLAUDE_PIDFILE}.loop-a.abc123`)
+  })
+
+  test("rejects loop IDs and nonces that are not plain identifier tokens", () => {
+    expect(() => sdkClaudePidfilePrefix("../loop-a")).toThrow()
+    expect(() => sdkClaudePidfilePrefix("")).toThrow()
+    expect(() => sdkClaudePidfile("loop-a", "nonce/child")).toThrow()
+    expect(() => sdkClaudePidfile("loop-a", "")).toThrow()
+  })
+
   test("wraps with sh -c, passes binary as $0 and argv through untouched", () => {
     const { command, args } = buildSdkClaudeCommand("/opt/claude", ["--continue", "--output-format", "stream-json"])
     expect(command).toBe("/bin/sh")
@@ -27,12 +41,38 @@ describe("buildSdkClaudeCommand", () => {
     expect(args.slice(3)).toEqual(["--continue", "--output-format", "stream-json"])
   })
 
-  test("shim clears prior spawns' suffixed pidfiles before writing its own", () => {
-    const { args } = buildSdkClaudeCommand("/opt/claude", [], `${SDK_CLAUDE_PIDFILE}.abc123`)
-    const script = args[1]
-    expect(script).toContain(`rm -f ${SDK_CLAUDE_PIDFILE}.*`)
-    // rm must run before the new pidfile is written, or it would delete it.
-    expect(script.indexOf("rm -f")).toBeLessThan(script.indexOf("echo $$"))
+  test("shared tmp cleanup removes only the current loop's stale pidfiles", () => {
+    const dir = mkdtempSync(join(tmpdir(), "sdk-claude-shared-tmp-"))
+    const loopAPrefix = join(dir, "sdk.loop-a")
+    const loopBPrefix = join(dir, "sdk.loop-b")
+    const loopAPidfile = `${loopAPrefix}.nonce-a`
+    const loopBStalePidfile = `${loopBPrefix}.stale`
+    const loopBPidfile = `${loopBPrefix}.nonce-b`
+    try {
+      const loopA = buildSdkClaudeCommand("/usr/bin/true", [], loopAPidfile, loopAPrefix)
+      expect(spawnSync(loopA.command, loopA.args).status).toBe(0)
+      writeFileSync(loopBStalePidfile, "123\n")
+
+      const loopB = buildSdkClaudeCommand("/usr/bin/true", [], loopBPidfile, loopBPrefix)
+      expect(spawnSync(loopB.command, loopB.args).status).toBe(0)
+
+      expect(existsSync(loopAPidfile)).toBe(true)
+      expect(existsSync(loopBStalePidfile)).toBe(false)
+      expect(existsSync(loopBPidfile)).toBe(true)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  test("custom pidfiles require their matching cleanup prefix", () => {
+    const pidfile = `${SDK_CLAUDE_PIDFILE}.loop-a.nonce-a`
+    expect(() => buildSdkClaudeCommand("/usr/bin/true", [], pidfile)).toThrow()
+    expect(() => buildSdkClaudeCommand(
+      "/usr/bin/true",
+      [],
+      pidfile,
+      `${SDK_CLAUDE_PIDFILE}.loop-b`,
+    )).toThrow()
   })
 
   test("pidfile records the PID of the exec'd binary itself (exec keeps PID)", () => {
@@ -41,7 +81,7 @@ describe("buildSdkClaudeCommand", () => {
     try {
       // Same wrapper shape, custom pidfile; the wrapped "binary" prints its
       // own PID so we can compare against what the wrapper recorded.
-      const { command, args } = buildSdkClaudeCommand("/bin/sh", ["-c", 'echo "$$"'], pidfile)
+      const { command, args } = buildSdkClaudeCommand("/bin/sh", ["-c", 'echo "$$"'], pidfile, pidfile)
       const res = spawnSync(command, args, { encoding: "utf8" })
       expect(res.status).toBe(0)
       const echoed = res.stdout.trim()
@@ -54,6 +94,12 @@ describe("buildSdkClaudeCommand", () => {
 })
 
 describe("buildSdkClaudeKillScript", () => {
+  test("successful SIGKILL removes the exact pidfile but SIGTERM preserves its escalation target", () => {
+    const pidfile = "/tmp/loop-a.nonce-a.pid"
+    expect(buildSdkClaudeKillScript("KILL", pidfile)).toContain(`&& rm -f ${pidfile}`)
+    expect(buildSdkClaudeKillScript("TERM", pidfile)).not.toContain("rm -f")
+  })
+
   test("cannot match its own cmdline (bracketed marker)", () => {
     const script = buildSdkClaudeKillScript("KILL")
     expect(script).not.toContain("--output-format stream-json")
@@ -86,6 +132,7 @@ describe("buildSdkClaudeKillScript", () => {
         expect(bystander.killed).toBe(false)
         const hit = spawnSync("/bin/sh", ["-c", buildSdkClaudeKillScript("KILL", targetPidfile)], { encoding: "utf8" })
         expect(hit.status).toBe(0)
+        expect(existsSync(targetPidfile)).toBe(false)
       } finally {
         bystander.kill()
         target.kill()
