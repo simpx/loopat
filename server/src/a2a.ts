@@ -182,14 +182,16 @@ type ParsedMsg = {
   source?: string
   skillId?: string
   cardName?: string
-  /** Originating human caller (the person who triggered this A2A call on the
-   *  upstream side, e.g. 研小喵). Not the loopat token owner. Captured from
-   *  message.metadata (caller_id/caller_name and aliases) or, failing that,
-   *  parsed out of a `[structured input]` block in the turn text. Persisted to
-   *  loop metadata (a2a_caller_id / a2a_caller_name) so the UI/aggregation can
-   *  attribute loops to real callers instead of the shared token owner. */
-  callerId?: string
-  callerName?: string
+  /** Display name of the human end-user who triggered this A2A call (e.g.
+   *  the 研小喵 user), extracted from `metadata.user.nickname` (falls back to
+   *  realName, then staffId, so we always attribute the turn to a human
+   *  identifier when one is present). Empty for A2A callers that don't
+   *  populate `metadata.user`. Prefixed into the loop title (`[nickname] …`)
+   *  so the loop list shows the invoker and search-by-nickname matches. The
+   *  full user object is already preserved verbatim in
+   *  metadata.a2a_request_metadata.user, so no separate metadata field is
+   *  needed. */
+  userNickname?: string
   loopTitle?: string
   /** Per-message override for the loop's repo (name from caller's repo roster).
    *  Falls through to A2AUserConfig.repo when absent. Only consulted when
@@ -264,10 +266,6 @@ export function parseMessage(params: any): ParsedMsg {
     (typeof message.sessionId === "string" && message.sessionId ? message.sessionId : undefined)
     ?? (typeof meta.sessionId === "string" && meta.sessionId ? meta.sessionId : undefined)
   const trimmedText = text.trim()
-  // Caller identity: prefer explicit metadata fields, else parse the
-  // `[structured input]` block (upstream, e.g. 研小喵, adds `- caller_id: …`
-  // / `- caller_name: …` there — see the field contract). Values are capped so
-  // a malformed line can't bloat loop metadata (16 KB server limit).
   const firstStr = (...vals: unknown[]): string | undefined => {
     for (const v of vals) if (typeof v === "string" && v.trim()) return v.trim().slice(0, 128)
     return undefined
@@ -276,8 +274,17 @@ export function parseMessage(params: any): ParsedMsg {
     const m = trimmedText.match(new RegExp(`(?:^|\\n)\\s*[-*]?\\s*${key}\\s*[:：]\\s*([^\\n]+)`, "i"))
     return m ? m[1].trim().slice(0, 128) : undefined
   }
-  const callerId = firstStr(meta.caller_id, meta.callerId, meta.userId, meta.uid) ?? fromText("caller_id")
-  const callerName = firstStr(meta.caller_name, meta.callerName, meta.userName, meta.nick) ?? fromText("caller_name")
+  // A2A callers (e.g. 研小喵) embed the invoking user under `metadata.user`.
+  // Prefer nickname (display name); fall back to realName, then staffId, so
+  // we always attribute the turn to a human identifier when one is present.
+  // Prefixed into the loop title so the loop list attributes the turn to the
+  // human invoker (not the shared token owner) and search-by-nickname matches.
+  // The full user object stays in a2a_request_metadata.user verbatim — no
+  // separate field.
+  const rawUser = rawMetadata.user
+  const userNickname = (rawUser && typeof rawUser === "object")
+    ? firstStr((rawUser as Record<string, unknown>).nickname, (rawUser as Record<string, unknown>).realName, (rawUser as Record<string, unknown>).staffId)
+    : fromText("nickname")
   return {
     text: trimmedText,
     contextId: typeof message.contextId === "string" && message.contextId ? message.contextId : undefined,
@@ -287,8 +294,7 @@ export function parseMessage(params: any): ParsedMsg {
     source: typeof meta.source === "string" ? meta.source : undefined,
     skillId,
     cardName,
-    callerId,
-    callerName,
+    userNickname,
     loopTitle: typeof meta.loopTitle === "string" && meta.loopTitle ? meta.loopTitle : undefined,
     repo: typeof meta.repo === "string" && meta.repo ? meta.repo : undefined,
     env,
@@ -500,7 +506,11 @@ async function handleImportParts(rawLoopId: string, parts: ImportPart[]): Promis
 }
 
 export function buildA2ALoopCreateBody(parsed: ParsedMsg, cfg: A2AUserConfig, contextId: string): Record<string, unknown> {
-  const title = parsed.loopTitle || parsed.text.slice(0, 60) || "a2a"
+  const baseTitle = parsed.loopTitle || parsed.text.slice(0, 60) || "a2a"
+  // Prefix the invoker's nickname so the loop list attributes the A2A turn to
+  // the human who triggered it (not the shared token owner). Also makes
+  // loop-list search match on nickname, since the search only scans title+id.
+  const title = parsed.userNickname ? `[${parsed.userNickname}] ${baseTitle}` : baseTitle
   // Per-message metadata.repo wins over the user's A2A default. The v1 API
   // validates that the result belongs to the caller's personal repo roster.
   const repo = parsed.repo || cfg.repo || undefined
@@ -513,8 +523,6 @@ export function buildA2ALoopCreateBody(parsed: ParsedMsg, cfg: A2AUserConfig, co
     metadata: {
       ...a2aMetadata(contextId, cfg),
       ...(parsed.source ? { a2a_source: parsed.source } : {}),
-      ...(parsed.callerId ? { a2a_caller_id: parsed.callerId } : {}),
-      ...(parsed.callerName ? { a2a_caller_name: parsed.callerName } : {}),
       a2a_request_metadata: truncateMetadata(parsed.rawMetadata ?? {}),
     },
   }

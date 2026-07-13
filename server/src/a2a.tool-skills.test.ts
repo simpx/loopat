@@ -149,6 +149,62 @@ describe("parseMessage — structured tool input folding", () => {
     expect((body.metadata as any).a2a_request_metadata).toEqual({ source: "aone-ai" })
   })
 
+  test("extracts nickname from metadata.user and surfaces it in title + metadata", () => {
+    const parsed = parseMessage({
+      message: {
+        metadata: {
+          source: "aone-ai",
+          user: {
+            realName: "测试用户",
+            nickname: "测试用户",
+            staffId: "TEST0001",
+            email: "test@example.com",
+          },
+        },
+        parts: [{ kind: "text", text: "请帮我排查 request id 是否报错" }],
+      },
+    })
+
+    expect(parsed.userNickname).toBe("测试用户")
+
+    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_user")
+    expect(body.title).toBe("[测试用户] 请帮我排查 request id 是否报错")
+    // raw metadata still carries the full user object verbatim
+    expect((body.metadata as any).a2a_request_metadata.user).toMatchObject({ nickname: "测试用户", staffId: "TEST0001" })
+  })
+
+  test("falls back to realName when nickname is missing, and skips prefix when user is absent", () => {
+    const withRealNameOnly = parseMessage({
+      message: {
+        metadata: { source: "aone-ai", user: { realName: "张三", staffId: "X1" } },
+        parts: [{ kind: "text", text: "hi" }],
+      },
+    })
+    expect(withRealNameOnly.userNickname).toBe("张三")
+
+    const noUser = parseMessage({
+      message: {
+        metadata: { source: "aone-ai" },
+        parts: [{ kind: "text", text: "hi" }],
+      },
+    })
+    expect(noUser.userNickname).toBeUndefined()
+    const body = buildA2ALoopCreateBody(noUser, {}, "ctx_nouser")
+    expect(body.title).toBe("hi")
+  })
+
+  test("falls back to staffId when neither nickname nor realName is present", () => {
+    const parsed = parseMessage({
+      message: {
+        metadata: { source: "aone-ai", user: { staffId: "TEST0001", email: "test@example.com" } },
+        parts: [{ kind: "text", text: "查一下" }],
+      },
+    })
+    expect(parsed.userNickname).toBe("TEST0001")
+    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_staff")
+    expect(body.title).toBe("[TEST0001] 查一下")
+  })
+
   test("ignores runtime env when resuming an existing context", async () => {
     const originalFetch = globalThis.fetch
     const createBodies: any[] = []

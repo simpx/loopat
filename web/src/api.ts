@@ -43,10 +43,9 @@ export type LoopMeta = {
     [k: string]: unknown
   }
   /** Free-form loop metadata. For A2A-originated loops this carries
-   *  a2a_context_id and, when the upstream caller forwards it, the originating
-   *  human caller (a2a_caller_id / a2a_caller_name) plus a2a_source. Used by the
-   *  loop list to attribute the loop to the real caller rather than the shared
-   *  API-token owner shown in createdBy. */
+   *  a2a_context_id and a2a_source, plus a2a_request_metadata (with the
+   *  full upstream message.metadata including the invoker's user object).
+   *  The invoker's nickname is prefixed into `title` as `[nickname] …`. */
   metadata?: Record<string, unknown>
 }
 
