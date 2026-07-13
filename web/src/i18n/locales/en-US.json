@@ -242,9 +242,7 @@
         "done": "Done",
         "ready": "Ready",
         "archive_hide_read_only": "archive (hide + read-only)",
-        "no_loops_click_new_loop": "no loops · click \"+ New Loop\"",
-        "caller": "Caller {{name}}",
-        "caller_title": "Caller {{name}}{{suffix}}"
+        "no_loops_click_new_loop": "no loops · click \"+ New Loop\""
       },
       "McpStatusPanel": {
         "start_failed": "start failed",
