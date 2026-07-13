@@ -270,10 +270,6 @@ export function parseMessage(params: any): ParsedMsg {
     for (const v of vals) if (typeof v === "string" && v.trim()) return v.trim().slice(0, 128)
     return undefined
   }
-  const fromText = (key: string): string | undefined => {
-    const m = trimmedText.match(new RegExp(`(?:^|\\n)\\s*[-*]?\\s*${key}\\s*[:：]\\s*([^\\n]+)`, "i"))
-    return m ? m[1].trim().slice(0, 128) : undefined
-  }
   // A2A callers (e.g. 研小喵) embed the invoking user under `metadata.user`.
   // Prefer nickname (display name); fall back to realName, then staffId, so
   // we always attribute the turn to a human identifier when one is present.
@@ -281,10 +277,16 @@ export function parseMessage(params: any): ParsedMsg {
   // human invoker (not the shared token owner) and search-by-nickname matches.
   // The full user object stays in a2a_request_metadata.user verbatim — no
   // separate field.
+  //
+  // Only trust `metadata.user` — do NOT scan the free-form turn text for a
+  // `nickname: ...` line. A plain user message can contain that pattern by
+  // coincidence (e.g. "my nickname: 张三"), and we'd misattribute the loop
+  // to that string and pollute the title + search index. The contract is:
+  // no metadata.user → no userNickname (undefined), title has no prefix.
   const rawUser = rawMetadata.user
   const userNickname = (rawUser && typeof rawUser === "object")
     ? firstStr((rawUser as Record<string, unknown>).nickname, (rawUser as Record<string, unknown>).realName, (rawUser as Record<string, unknown>).staffId)
-    : fromText("nickname")
+    : undefined
   return {
     text: trimmedText,
     contextId: typeof message.contextId === "string" && message.contextId ? message.contextId : undefined,

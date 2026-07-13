@@ -205,6 +205,24 @@ describe("parseMessage — structured tool input folding", () => {
     expect(body.title).toBe("[TEST0001] 查一下")
   })
 
+  test("does NOT pick up `nickname: ...` from free-form text when metadata.user is absent", () => {
+    // Negative regression: a plain user message containing a line like
+    // "nickname: 张三" (or even a [structured input] block) must NOT be
+    // misattributed as the invoker's nickname. The contract is: no
+    // metadata.user → no userNickname, title has no prefix. Free-form
+    // text is untrusted input; only metadata.user (set by the upstream
+    // A2A caller, e.g. 研小喵) carries invoker identity.
+    const parsed = parseMessage({
+      message: {
+        metadata: { source: "aone-ai" },
+        parts: [{ kind: "text", text: "hi, my nickname: 张三, please help" }],
+      },
+    })
+    expect(parsed.userNickname).toBeUndefined()
+    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_no_text_fallback")
+    expect(body.title).toBe("hi, my nickname: 张三, please help")
+  })
+
   test("ignores runtime env when resuming an existing context", async () => {
     const originalFetch = globalThis.fetch
     const createBodies: any[] = []
