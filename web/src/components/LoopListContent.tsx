@@ -18,6 +18,18 @@ export interface LoopListContentProps {
   onSelect?: (loopId: string) => void
 }
 
+/** Format an ISO timestamp (e.g. 2026-07-08T09:36:03.909Z) as compact
+ *  "年月日" (e.g. 20260708) in the browser's local timezone. Sidebar real
+ *  estate is tight, so date only and no separators; the full ISO is
+ *  available via the span's title tooltip. Covers both manual and
+ *  a2a-originated loops. */
+function formatCreatedAt(iso: string): string {
+  const d = new Date(iso)
+  if (isNaN(d.getTime())) return ""
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}${pad(d.getMonth() + 1)}${pad(d.getDate())}`
+}
+
 export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
   const { t: i18nT } = useTranslation()
   const ws = useWorkspace()
@@ -142,10 +154,19 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
                       <span className="shrink-0 text-[9px] px-1 rounded bg-amber-100 text-amber-800 font-medium tracking-wide">{i18nT("auto.components.LoopListContent.rfd")}</span>
                     )}
                     <span className="truncate">{loop.title}</span>
+                  </div>
+                  <div className="text-[11px] text-gray-500 truncate flex items-center gap-1 mt-0.5">
+                    <span className="truncate min-w-0">{loop.driver ?? loop.createdBy}</span>
+                    <span className="font-mono text-[10px] text-gray-400 shrink-0" title={loop.createdAt}>
+                      {formatCreatedAt(loop.createdAt)}
+                    </span>
+                    <span className="font-mono text-[10px] text-gray-400 shrink-0">
+                      {loop.id.slice(0, 6)}
+                    </span>
                     {entry && (
                       <span
                         className={
-                          "shrink-0 text-[10px] font-medium " +
+                          "truncate min-w-0 text-[10px] font-medium " +
                           (isRunning
                             ? "text-blue-500"
                             : isDone
@@ -156,35 +177,6 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
                         {entry.status}
                       </span>
                     )}
-                  </div>
-                  <div className="text-[11px] text-gray-500 truncate flex items-center gap-1 mt-0.5">
-                    <span>{loop.driver ?? loop.createdBy}</span>
-                    {(() => {
-                      // A2A loops carry the real upstream caller (e.g. 研小喵
-                      // end-user); createdBy is just the shared token owner, so
-                      // surface the caller here for per-person attribution.
-                      const m = loop.metadata as Record<string, unknown> | undefined
-                      const name = typeof m?.a2a_caller_name === "string" ? m.a2a_caller_name : ""
-                      const id = typeof m?.a2a_caller_id === "string" ? m.a2a_caller_id : ""
-                      const label = name || id
-                      if (!label) return null
-                      const suffix = id ? ` (${id})` : ""
-                      return (
-                        <>
-                          <span className="text-gray-300">·</span>
-                          <span
-                            className="truncate text-indigo-500"
-                            title={i18nT("auto.components.LoopListContent.caller_title", { name: name || "?", suffix })}
-                          >
-                            {i18nT("auto.components.LoopListContent.caller", { name: label })}
-                          </span>
-                        </>
-                      )
-                    })()}
-                    <span className="text-gray-300">·</span>
-                    <span className="font-mono text-[10px] text-gray-400">
-                      {loop.id.slice(0, 6)}
-                    </span>
                   </div>
                 </div>
               </button>

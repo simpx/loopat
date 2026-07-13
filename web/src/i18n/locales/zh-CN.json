@@ -242,9 +242,7 @@
         "done": "完成",
         "ready": "就绪",
         "archive_hide_read_only": "归档（隐藏 + 只读）",
-        "no_loops_click_new_loop": "暂无 Loop，点击“+ 新建 Loop”",
-        "caller": "调用人 {{name}}",
-        "caller_title": "调用人 {{name}}{{suffix}}"
+        "no_loops_click_new_loop": "暂无 Loop，点击“+ 新建 Loop”"
       },
       "McpStatusPanel": {
         "start_failed": "启动失败",

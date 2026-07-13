@@ -52,6 +52,8 @@ let _db: Database | null = null
 function db(): Database {
   if (_db) return _db
   const d = new Database(usageDbPath(), { create: true })
+  // Step 1: PRAGMA + base table. CREATE TABLE IF NOT EXISTS is a no-op on
+  // existing tables — it does NOT add columns the original schema lacks.
   d.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
@@ -69,14 +71,21 @@ function db(): Database {
       session_num   INTEGER NOT NULL DEFAULT 0,
       turn_id       TEXT
     );
-
+  `)
+  // Step 2: Backfill the turn_id column on DBs created before it existed.
+  // MUST run before Step 3 — idx_usage_turn references this column, so
+  // CREATE INDEX on a pre-column table throws "no such column: turn_id",
+  // aborts the whole exec, leaves _db null, and every subsequent db() call
+  // rethrows (manifests as HTTP 500 on GET /api/settings/workspace and
+  // every consume() that calls persistUsage → insertUsageDb).
+  try { d.exec("ALTER TABLE usage ADD COLUMN turn_id TEXT") } catch {}
+  // Step 3: indexes (idx_usage_turn references turn_id — only safe after Step 2).
+  d.exec(`
     CREATE INDEX IF NOT EXISTS idx_usage_user ON usage(user, ts);
     CREATE INDEX IF NOT EXISTS idx_usage_loop ON usage(loop_id);
     CREATE INDEX IF NOT EXISTS idx_usage_ts   ON usage(ts);
     CREATE INDEX IF NOT EXISTS idx_usage_turn ON usage(turn_id);
   `)
-  // Backward-compat: old DBs created before turn_id column get it added.
-  try { d.exec("ALTER TABLE usage ADD COLUMN turn_id TEXT") } catch {}
   _db = d
   return d
 }
@@ -119,74 +128,91 @@ type TokenUsageEntry = {
 }
 
 export function queryUserTokenUsage(userId: string): Record<string, TokenUsageEntry> {
-  const rows = db().query(`
-    SELECT model,
-           SUM(input_tokens)  AS input,
-           SUM(output_tokens) AS output,
-           SUM(cache_read)    AS cacheRead,
-           SUM(cache_create)  AS cacheCreate
-    FROM usage WHERE user = $user
-    GROUP BY model
-  `).all({ $user: userId }) as Array<{ model: string; input: number; output: number; cacheRead: number; cacheCreate: number }>
+  try {
+    const rows = db().query(`
+      SELECT model,
+             SUM(input_tokens)  AS input,
+             SUM(output_tokens) AS output,
+             SUM(cache_read)    AS cacheRead,
+             SUM(cache_create)  AS cacheCreate
+      FROM usage WHERE user = $user
+      GROUP BY model
+    `).all({ $user: userId }) as Array<{ model: string; input: number; output: number; cacheRead: number; cacheCreate: number }>
 
-  const result: Record<string, TokenUsageEntry> = {}
-  for (const r of rows) {
-    result[r.model] = {
-      inputTokens: r.input,
-      outputTokens: r.output,
-      cacheReadInputTokens: r.cacheRead,
-      cacheCreationInputTokens: r.cacheCreate,
+    const result: Record<string, TokenUsageEntry> = {}
+    for (const r of rows) {
+      result[r.model] = {
+        inputTokens: r.input,
+        outputTokens: r.output,
+        cacheReadInputTokens: r.cacheRead,
+        cacheCreationInputTokens: r.cacheCreate,
+      }
     }
+    return result
+  } catch (e: any) {
+    // Degrade to empty instead of 500'ing the admin/settings endpoints.
+    // Matches aggregateUsageFromDb + getTurnLatency try-catch pattern.
+    console.warn(`[usage] queryUserTokenUsage failed (returning empty): ${e?.message ?? e}`)
+    return {}
   }
-  return result
 }
 
 export function queryWorkspaceTokenUsage(): Record<string, TokenUsageEntry> {
-  const rows = db().query(`
-    SELECT model,
-           SUM(input_tokens)  AS input,
-           SUM(output_tokens) AS output,
-           SUM(cache_read)    AS cacheRead,
-           SUM(cache_create)  AS cacheCreate
-    FROM usage
-    GROUP BY model
-  `).all() as Array<{ model: string; input: number; output: number; cacheRead: number; cacheCreate: number }>
+  try {
+    const rows = db().query(`
+      SELECT model,
+             SUM(input_tokens)  AS input,
+             SUM(output_tokens) AS output,
+             SUM(cache_read)    AS cacheRead,
+             SUM(cache_create)  AS cacheCreate
+      FROM usage
+      GROUP BY model
+    `).all() as Array<{ model: string; input: number; output: number; cacheRead: number; cacheCreate: number }>
 
-  const result: Record<string, TokenUsageEntry> = {}
-  for (const r of rows) {
-    result[r.model] = {
-      inputTokens: r.input,
-      outputTokens: r.output,
-      cacheReadInputTokens: r.cacheRead,
-      cacheCreationInputTokens: r.cacheCreate,
+    const result: Record<string, TokenUsageEntry> = {}
+    for (const r of rows) {
+      result[r.model] = {
+        inputTokens: r.input,
+        outputTokens: r.output,
+        cacheReadInputTokens: r.cacheRead,
+        cacheCreationInputTokens: r.cacheCreate,
+      }
     }
+    return result
+  } catch (e: any) {
+    console.warn(`[usage] queryWorkspaceTokenUsage failed (returning empty): ${e?.message ?? e}`)
+    return {}
   }
-  return result
 }
 
 export function queryDailyTokenUsage(userId: string): Record<string, Record<string, TokenUsageEntry>> {
-  const rows = db().query(`
-    SELECT model,
-           substr(ts, 1, 10) AS date,
-           SUM(input_tokens)  AS input,
-           SUM(output_tokens) AS output,
-           SUM(cache_read)    AS cacheRead,
-           SUM(cache_create)  AS cacheCreate
-    FROM usage WHERE user = $user
-    GROUP BY model, date
-  `).all({ $user: userId }) as Array<{ model: string; date: string; input: number; output: number; cacheRead: number; cacheCreate: number }>
+  try {
+    const rows = db().query(`
+      SELECT model,
+             substr(ts, 1, 10) AS date,
+             SUM(input_tokens)  AS input,
+             SUM(output_tokens) AS output,
+             SUM(cache_read)    AS cacheRead,
+             SUM(cache_create)  AS cacheCreate
+      FROM usage WHERE user = $user
+      GROUP BY model, date
+    `).all({ $user: userId }) as Array<{ model: string; date: string; input: number; output: number; cacheRead: number; cacheCreate: number }>
 
-  const daily: Record<string, Record<string, TokenUsageEntry>> = {}
-  for (const r of rows) {
-    daily[r.model] ??= {}
-    daily[r.model][r.date] = {
-      inputTokens: r.input,
-      outputTokens: r.output,
-      cacheReadInputTokens: r.cacheRead,
-      cacheCreationInputTokens: r.cacheCreate,
+    const daily: Record<string, Record<string, TokenUsageEntry>> = {}
+    for (const r of rows) {
+      daily[r.model] ??= {}
+      daily[r.model][r.date] = {
+        inputTokens: r.input,
+        outputTokens: r.output,
+        cacheReadInputTokens: r.cacheRead,
+        cacheCreationInputTokens: r.cacheCreate,
+      }
     }
+    return daily
+  } catch (e: any) {
+    console.warn(`[usage] queryDailyTokenUsage failed (returning empty): ${e?.message ?? e}`)
+    return {}
   }
-  return daily
 }
 
 export function queryLoopTokenUsage(userId: string): Array<{
@@ -198,18 +224,23 @@ export function queryLoopTokenUsage(userId: string): Array<{
   model: string
   lastActivity: string
 }> {
-  return db().query(`
-    SELECT loop_id       AS loopId,
-           GROUP_CONCAT(DISTINCT model) AS model,
-           SUM(input_tokens)  AS inputTokens,
-           SUM(output_tokens) AS outputTokens,
-           SUM(cache_read)    AS cacheReadInputTokens,
-           SUM(cache_create)  AS cacheCreationInputTokens,
-           MAX(ts)            AS lastActivity
-    FROM usage WHERE user = $user
-    GROUP BY loop_id
-    ORDER BY lastActivity DESC
-  `).all({ $user: userId }) as any[]
+  try {
+    return db().query(`
+      SELECT loop_id       AS loopId,
+             GROUP_CONCAT(DISTINCT model) AS model,
+             SUM(input_tokens)  AS inputTokens,
+             SUM(output_tokens) AS outputTokens,
+             SUM(cache_read)    AS cacheReadInputTokens,
+             SUM(cache_create)  AS cacheCreationInputTokens,
+             MAX(ts)            AS lastActivity
+      FROM usage WHERE user = $user
+      GROUP BY loop_id
+      ORDER BY lastActivity DESC
+    `).all({ $user: userId }) as any[]
+  } catch (e: any) {
+    console.warn(`[usage] queryLoopTokenUsage failed (returning empty): ${e?.message ?? e}`)
+    return []
+  }
 }
 
 // ── Rebuild L2 from L1 ──

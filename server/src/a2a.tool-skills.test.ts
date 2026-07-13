@@ -149,6 +149,80 @@ describe("parseMessage — structured tool input folding", () => {
     expect((body.metadata as any).a2a_request_metadata).toEqual({ source: "aone-ai" })
   })
 
+  test("extracts nickname from metadata.user and surfaces it in title + metadata", () => {
+    const parsed = parseMessage({
+      message: {
+        metadata: {
+          source: "aone-ai",
+          user: {
+            realName: "测试用户",
+            nickname: "测试用户",
+            staffId: "TEST0001",
+            email: "test@example.com",
+          },
+        },
+        parts: [{ kind: "text", text: "请帮我排查 request id 是否报错" }],
+      },
+    })
+
+    expect(parsed.userNickname).toBe("测试用户")
+
+    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_user")
+    expect(body.title).toBe("[测试用户] 请帮我排查 request id 是否报错")
+    // raw metadata still carries the full user object verbatim
+    expect((body.metadata as any).a2a_request_metadata.user).toMatchObject({ nickname: "测试用户", staffId: "TEST0001" })
+  })
+
+  test("falls back to realName when nickname is missing, and skips prefix when user is absent", () => {
+    const withRealNameOnly = parseMessage({
+      message: {
+        metadata: { source: "aone-ai", user: { realName: "张三", staffId: "X1" } },
+        parts: [{ kind: "text", text: "hi" }],
+      },
+    })
+    expect(withRealNameOnly.userNickname).toBe("张三")
+
+    const noUser = parseMessage({
+      message: {
+        metadata: { source: "aone-ai" },
+        parts: [{ kind: "text", text: "hi" }],
+      },
+    })
+    expect(noUser.userNickname).toBeUndefined()
+    const body = buildA2ALoopCreateBody(noUser, {}, "ctx_nouser")
+    expect(body.title).toBe("hi")
+  })
+
+  test("falls back to staffId when neither nickname nor realName is present", () => {
+    const parsed = parseMessage({
+      message: {
+        metadata: { source: "aone-ai", user: { staffId: "TEST0001", email: "test@example.com" } },
+        parts: [{ kind: "text", text: "查一下" }],
+      },
+    })
+    expect(parsed.userNickname).toBe("TEST0001")
+    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_staff")
+    expect(body.title).toBe("[TEST0001] 查一下")
+  })
+
+  test("does NOT pick up `nickname: ...` from free-form text when metadata.user is absent", () => {
+    // Negative regression: a plain user message containing a line like
+    // "nickname: 张三" (or even a [structured input] block) must NOT be
+    // misattributed as the invoker's nickname. The contract is: no
+    // metadata.user → no userNickname, title has no prefix. Free-form
+    // text is untrusted input; only metadata.user (set by the upstream
+    // A2A caller, e.g. 研小喵) carries invoker identity.
+    const parsed = parseMessage({
+      message: {
+        metadata: { source: "aone-ai" },
+        parts: [{ kind: "text", text: "hi, my nickname: 张三, please help" }],
+      },
+    })
+    expect(parsed.userNickname).toBeUndefined()
+    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_no_text_fallback")
+    expect(body.title).toBe("hi, my nickname: 张三, please help")
+  })
+
   test("ignores runtime env when resuming an existing context", async () => {
     const originalFetch = globalThis.fetch
     const createBodies: any[] = []

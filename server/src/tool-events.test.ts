@@ -1,0 +1,164 @@
+/**
+ * Regression test for the schema-migration order bug in `db()`:
+ *   - Pre-fix: CREATE INDEX idx_te_tool_use_id (references tool_use_id)
+ *     ran BEFORE ALTER TABLE ADD COLUMN tool_use_id, so on an old DB
+ *     (created before the column existed) the whole schema exec threw
+ *     "no such column: tool_use_id", _db stayed null, and every
+ *     aggregateUsageFromDb call → HTTP 500 on /api/admin/usage-stats.
+ *   - Post-fix: ALTER runs before CREATE INDEX, so the column is
+ *     backfilled and the index builds cleanly.
+ */
+import { afterAll, beforeAll, describe, expect, test } from "bun:test"
+import { existsSync } from "node:fs"
+import { mkdir } from "node:fs/promises"
+import { Database } from "bun:sqlite"
+
+// Share LOOPAT_HOME with other test files in the same bun test process
+// (paths.ts module is loaded once; first writer wins). Matches the
+// `??= /tmp/loopat-<name>-${pid}` pattern used by other server tests.
+process.env.LOOPAT_HOME ??= `/tmp/loopat-tool-events-${process.pid}`
+await mkdir(process.env.LOOPAT_HOME, { recursive: true })
+
+const { recordEvent, aggregateUsageFromDb, flushToolEvents } = await import("./tool-events")
+const { toolEventsDbPath } = await import("./paths")
+
+afterAll(() => {
+  flushToolEvents()
+})
+
+describe("tool-events: db() backfills tool_use_id on legacy DBs", () => {
+  test("aggregation works on a DB created before the tool_use_id column existed", async () => {
+    const dbPath = toolEventsDbPath()
+    // Build a DB with the pre-tool_use_id schema (no tool_use_id column at all).
+    const old = new Database(dbPath, { create: true })
+    old.exec(`
+      CREATE TABLE tool_events (
+        id          INTEGER PRIMARY KEY AUTOINCREMENT,
+        ts          INTEGER NOT NULL,
+        loop_id     TEXT    NOT NULL,
+        user        TEXT    NOT NULL DEFAULT '',
+        profiles    TEXT    NOT NULL DEFAULT '',
+        turn_id     TEXT    NOT NULL,
+        seq         INTEGER NOT NULL DEFAULT 0,
+        type        TEXT    NOT NULL,
+        tool        TEXT,
+        bucket      TEXT,
+        evkey       TEXT,
+        duration_ms INTEGER,
+        ok          INTEGER,
+        detail      TEXT,
+        src         TEXT    NOT NULL DEFAULT 'live'
+      );
+    `)
+    // Sanity: the legacy DB really doesn't have the column yet.
+    const cols = old.prepare("PRAGMA table_info(tool_events)").all() as any[]
+    expect(cols.map((c) => c.name)).not.toContain("tool_use_id")
+    old.close()
+
+    // Queue an event that carries a toolUseId; the INSERT references the
+    // missing column. With the schema-order bug, flush() would drop it
+    // and aggregateUsageFromDb would rethrow → 500. Post-fix, db()'s
+    // ALTER TABLE backfills the column first and the INSERT succeeds.
+    recordEvent({
+      ts: Date.now(),
+      loopId: "loop_legacy",
+      user: "tester",
+      turnId: "turn_1",
+      seq: 0,
+      type: "tool_use",
+      tool: "Bash",
+      bucket: "cli",
+      evkey: "bash",
+      toolUseId: "toolu_legacy_1",
+      durationMs: 42,
+      ok: 1,
+    })
+
+    const stats = await aggregateUsageFromDb({})
+    expect(stats.toolCalls).toBe(1)
+    expect(stats.cli.bash).toBe(1)
+
+    // Verify the column was actually added to the on-disk DB.
+    const verify = new Database(dbPath, { readonly: true })
+    const colsAfter = verify.prepare("PRAGMA table_info(tool_events)").all() as any[]
+    expect(colsAfter.map((c) => c.name)).toContain("tool_use_id")
+    // And the index that previously crashed on creation now exists.
+    const idx = verify.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_te_tool_use_id'").get() as { name: string } | null
+    expect(idx?.name).toBe("idx_te_tool_use_id")
+    verify.close()
+  })
+})
+
+describe("tool-events: successRate excludes ok=NULL rows", () => {
+  beforeAll(() => {
+    // Clear rows left by the previous describe (shared DB, cached _db).
+    flushToolEvents()
+    const d = new Database(toolEventsDbPath())
+    d.exec("DELETE FROM tool_events")
+    d.close()
+  })
+
+  test("backfill / in-flight rows (ok IS NULL) don't tank the success rate", async () => {
+    // Three tool_use rows for the same tool (cli/bash):
+    //   1) ok=1, duration=50    — succeeded
+    //   2) ok=0, duration=200   — failed
+    //   3) ok=NULL (backfill, no tool_result) — result unknown
+    // Pre-fix: all three entered perfGroups.count, only row 1 entered
+    // successCount → successRate = 1/3 ≈ 0.33 (looks bad).
+    // Post-fix (perfRows filter `ok IS NOT NULL`): only rows 1+2 enter the
+    // ratio → successRate = 1/2 = 0.5 (true success/fail ratio).
+    // The headline toolCalls count still reflects ALL tool_use rows (3).
+    recordEvent({
+      ts: Date.now(),
+      loopId: "loop_okfilter",
+      user: "tester",
+      turnId: "turn_okfilter",
+      seq: 0,
+      type: "tool_use",
+      tool: "Bash",
+      bucket: "cli",
+      evkey: "bash",
+      toolUseId: "toolu_ok_1",
+      durationMs: 50,
+      ok: 1,
+    })
+    recordEvent({
+      ts: Date.now(),
+      loopId: "loop_okfilter",
+      user: "tester",
+      turnId: "turn_okfilter",
+      seq: 1,
+      type: "tool_use",
+      tool: "Bash",
+      bucket: "cli",
+      evkey: "bash",
+      toolUseId: "toolu_ok_2",
+      durationMs: 200,
+      ok: 0,
+    })
+    recordEvent({
+      ts: Date.now(),
+      loopId: "loop_okfilter",
+      user: "tester",
+      turnId: "turn_okfilter",
+      seq: 2,
+      type: "tool_use",
+      tool: "Bash",
+      bucket: "cli",
+      evkey: "bash",
+      toolUseId: "toolu_ok_3",
+      // ok omitted — simulates a backfill / in-flight row (no tool_result yet)
+    })
+
+    const stats = await aggregateUsageFromDb({})
+    // Headline count from the other SQL (rows above) — all tool_use rows.
+    expect(stats.toolCalls).toBe(3)
+    expect(stats.cli.bash).toBe(3)
+    // Per-tool perf — only rows with ok set enter the ratio.
+    const bash = stats.toolPerf.find((p) => p.bucket === "cli" && p.evkey === "bash")
+    expect(bash).toBeDefined()
+    expect(bash!.count).toBe(2)            // ok=1 + ok=0, the NULL row is excluded
+    expect(bash!.successCount).toBe(1)
+    expect(bash!.successRate).toBe(0.5)    // 1 success / 2 decided — not 1/3
+  })
+})
