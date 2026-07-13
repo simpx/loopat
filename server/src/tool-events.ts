@@ -85,6 +85,8 @@ let _db: Database | null = null
 function db(): Database {
   if (_db) return _db
   const d = new Database(toolEventsDbPath(), { create: true })
+  // Step 1: PRAGMA + base table. CREATE TABLE IF NOT EXISTS is a no-op on
+  // existing tables — it does NOT add columns the original schema lacks.
   d.exec(`
     PRAGMA journal_mode = WAL;
     PRAGMA synchronous = NORMAL;
@@ -107,6 +109,15 @@ function db(): Database {
       detail      TEXT,
       src         TEXT    NOT NULL DEFAULT 'live'
     );
+  `)
+  // Step 2: Backfill the tool_use_id column on DBs created before it existed.
+  // MUST run before Step 3 — idx_te_tool_use_id references this column, so
+  // CREATE INDEX on a pre-column table throws "no such column: tool_use_id",
+  // aborts the whole exec, leaves _db null, and every subsequent db() call
+  // rethrows (manifests as HTTP 500 on GET /api/admin/usage-stats).
+  try { d.exec("ALTER TABLE tool_events ADD COLUMN tool_use_id TEXT") } catch {}
+  // Step 3: indexes (some reference tool_use_id — only safe after Step 2).
+  d.exec(`
     CREATE INDEX IF NOT EXISTS idx_te_ts     ON tool_events(ts);
     CREATE INDEX IF NOT EXISTS idx_te_loop   ON tool_events(loop_id, turn_id, seq);
     CREATE INDEX IF NOT EXISTS idx_te_bucket ON tool_events(type, bucket);
@@ -114,8 +125,6 @@ function db(): Database {
     -- Covers getTurnLatency self-join on (turn_id, loop_id, type).
     CREATE INDEX IF NOT EXISTS idx_te_turn_loop_type ON tool_events(turn_id, loop_id, type);
   `)
-  // Backward-compat: old DBs created before tool_use_id column get it added.
-  try { d.exec("ALTER TABLE tool_events ADD COLUMN tool_use_id TEXT") } catch {}
   _db = d
   return d
 }
@@ -225,6 +234,30 @@ export function flushToolEvents(): void {
 
 // ── Aggregation (usage stats from DB) ──────────────────────────────────────
 export async function aggregateUsageFromDb(opts: { since?: number | null; until?: number | null } = {}): Promise<UsageStats> {
+  try {
+    return await aggregateUsageFromDbImpl(opts)
+  } catch (e: any) {
+    // Never let the admin stats endpoint 500 — degrade to empty stats so the
+    // UI shows "no data" instead of a load_failed error. Matches getTurnLatency's
+    // try-catch pattern. Triggers on schema-migration regressions or DB I/O faults.
+    console.warn(`[tool-events] aggregateUsageFromDb failed (returning empty): ${e?.message ?? e}`)
+    return {
+      generatedAt: new Date().toISOString(),
+      window: {
+        since: opts.since ? new Date(opts.since).toISOString() : null,
+        until: opts.until ? new Date(opts.until).toISOString() : null,
+      },
+      subagents: false,
+      loopsScanned: 0,
+      toolCalls: 0,
+      tools: {}, cli: {}, mcp: {}, mcpByServer: {},
+      skills: [], byModule: {}, byUser: {}, byProfile: {},
+      unusedSkills: [], toolPerf: [],
+    }
+  }
+}
+
+async function aggregateUsageFromDbImpl(opts: { since?: number | null; until?: number | null } = {}): Promise<UsageStats> {
   flush() // make the freshest events queryable
   const d = db()
   const since = opts.since ?? null
@@ -276,8 +309,15 @@ export async function aggregateUsageFromDb(opts: { since?: number | null; until?
   // Per-tool performance: success rate + duration P50/P95.
   // Pull all tool_use rows with ok+duration_ms, group in JS (data volume is
   // modest — a few tool_use per turn, hundreds-to-thousands per 24h).
+  // Filter `ok IS NOT NULL`: backfilled historical rows (no tool_use_id and
+  // no ok — backfillToolEvents never set ok) and in-flight live rows (tool_use
+  // emitted but tool_result not yet received) both have ok=NULL. Counting them
+  // in the denominator tanks successRate toward 0; excluding them yields the
+  // true successRate = successCount / (success + failure), with "result
+  // unknown" rows out of the ratio. The headline `count` shown in the UI comes
+  // from a different SQL (rows above) so it still reflects all tool_use calls.
   const perfRows = d.prepare(
-    `SELECT bucket, evkey, tool, ok, duration_ms FROM tool_events WHERE ${W}`,
+    `SELECT bucket, evkey, tool, ok, duration_ms FROM tool_events WHERE ${W} AND ok IS NOT NULL`,
   ).all(params) as any[]
   const perfGroups: Record<string, { bucket: string; evkey: string; tool?: string; count: number; successCount: number; durations: number[] }> = {}
   for (const r of perfRows) {
