@@ -139,6 +139,12 @@ app.get("/api/version", (c) => {
 import { buildApiV1 } from "./api-v1"
 app.route("/api/v1", buildApiV1())
 
+// Internal service contract for Birds Eye answer-quality governance. This is
+// deliberately separate from user-scoped v1 tokens: it reads team-wide loops
+// and accepts idempotent review feedback without changing the loop transcript.
+import { buildBirdsEyeIntegration } from "./birds-eye-integration"
+app.route("/api/integrations/birds-eye/answer-quality", buildBirdsEyeIntegration())
+
 // A2A (Agent-to-Agent) adapter — per-user Agent Card + JSON-RPC under /a2a/<user>.
 // Mounted before the SPA catch-all so those routes resolve.
 import { buildA2A } from "./a2a"
