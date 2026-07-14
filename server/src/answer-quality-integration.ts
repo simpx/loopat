@@ -1,5 +1,4 @@
-import { timingSafeEqual } from "node:crypto"
-import { Hono, type MiddlewareHandler } from "hono"
+import { Hono } from "hono"
 
 import { distillLoop, getLoop, listLoops, patchLoopMeta, type LoopMeta } from "./loops"
 import { getSession, peekSession, readHistoryFromDisk } from "./session"
@@ -8,8 +7,6 @@ const LOOP_PREFIX = "loop_"
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
 const DISTILL_MODES = new Set(["confirmed", "corrective"])
 const pendingDistills = new Map<string, Promise<DistillView>>()
-
-type IntegrationVariables = { answerQualityService: true }
 
 interface DistillPayload {
   requestId: string
@@ -40,31 +37,6 @@ interface AnswerQualityIntegrationOptions {
 
 function rawLoopId(value: string): string {
   return value.startsWith(LOOP_PREFIX) ? value.slice(LOOP_PREFIX.length) : value
-}
-
-function bearerToken(value: string | undefined): string {
-  return value?.startsWith("Bearer ") ? value.slice("Bearer ".length).trim() : ""
-}
-
-function equalSecret(actual: string, expected: string): boolean {
-  const actualBytes = Buffer.from(actual)
-  const expectedBytes = Buffer.from(expected)
-  return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes)
-}
-
-const requireAnswerQualityService: MiddlewareHandler<{ Variables: IntegrationVariables }> = async (
-  c,
-  next,
-) => {
-  const expected = process.env.LOOPAT_ANSWER_QUALITY_TOKEN?.trim() ?? ""
-  if (!expected) {
-    return c.json({ error: "Answer-quality integration is not configured" }, 503)
-  }
-  if (!equalSecret(bearerToken(c.req.header("authorization")), expected)) {
-    return c.json({ error: "unauthorized" }, 401)
-  }
-  c.set("answerQualityService", true)
-  await next()
 }
 
 function loopView(meta: Awaited<ReturnType<typeof getLoop>> & {}): Record<string, unknown> {
@@ -273,9 +245,8 @@ async function startDistill(sourceId: string, payload: DistillPayload): Promise<
 
 export function buildAnswerQualityIntegration(
   options: AnswerQualityIntegrationOptions = {},
-): Hono<{ Variables: IntegrationVariables }> {
-  const api = new Hono<{ Variables: IntegrationVariables }>()
-  api.use("*", requireAnswerQualityService)
+): Hono {
+  const api = new Hono()
   const start = options.startDistill ?? startDistill
   const getDistill = options.getDistill ?? findDistill
 

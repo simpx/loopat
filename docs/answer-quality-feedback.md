@@ -1,16 +1,12 @@
 # Answer-quality feedback integration
 
-Loopat exposes an internal, service-authenticated contract for quality systems
-to pull team-wide diagnostic conversations and trigger reviewed distillation
-jobs. It is separate from user-scoped Loop API tokens and is not tied to one
-feedback product.
+Loopat exposes an internal contract for quality systems to pull team-wide
+diagnostic conversations and trigger reviewed distillation jobs. It is separate
+from user-scoped Loop API tokens and is not tied to one feedback product.
 
-Set the same high-entropy secret in both services:
-
-```bash
-# Loopat
-LOOPAT_ANSWER_QUALITY_TOKEN=...
-```
+These endpoints do not implement application-level authentication. Deploy them
+only on an internal network or behind gateway access control; do not expose them
+directly to the public internet.
 
 Endpoints are mounted below `/api/integrations/answer-quality`:
 

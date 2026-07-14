@@ -3,7 +3,6 @@ import { mkdir, rm, writeFile } from "node:fs/promises"
 import { Hono } from "hono"
 
 process.env.LOOPAT_HOME = `/tmp/loopat-answer-quality-${process.pid}`
-process.env.LOOPAT_ANSWER_QUALITY_TOKEN = "test-answer-quality-service-token"
 
 const HOME = process.env.LOOPAT_HOME
 const { buildAnswerQualityIntegration } = await import("../src/answer-quality-integration")
@@ -39,8 +38,6 @@ app.route(
     }),
   }),
 )
-const auth = { Authorization: `Bearer ${process.env.LOOPAT_ANSWER_QUALITY_TOKEN}` }
-
 async function seedLoop(
   id: string,
   createdBy: string,
@@ -87,16 +84,13 @@ afterAll(async () => {
 })
 
 describe("Answer-quality feedback integration", () => {
-  test("requires the dedicated service token", async () => {
+  test("allows internal calls without a service token", async () => {
     const response = await app.request("/api/integrations/answer-quality/loops")
-    expect(response.status).toBe(401)
+    expect(response.status).toBe(200)
   })
 
   test("lists team loops instead of one token owner's loops", async () => {
-    const response = await app.request(
-      "/api/integrations/answer-quality/loops?limit=1",
-      { headers: auth },
-    )
+    const response = await app.request("/api/integrations/answer-quality/loops?limit=1")
     expect(response.status).toBe(200)
     const body = (await response.json()) as any
     expect(body.data).toHaveLength(1)
@@ -105,29 +99,23 @@ describe("Answer-quality feedback integration", () => {
 
     const second = await app.request(
       `/api/integrations/answer-quality/loops?after=${body.next_cursor}`,
-      { headers: auth },
     )
     expect(((await second.json()) as any).data[0]).toMatchObject({ id: "loop-b", created_by: "bob" })
 
     const expiredWindow = await app.request(
       "/api/integrations/answer-quality/loops?after=loop-b&created_after=2026-07-14T00:00:00.000Z",
-      { headers: auth },
     )
     expect(expiredWindow.status).toBe(200)
     expect((await expiredWindow.json()) as any).toMatchObject({ data: [], has_more: false })
 
     const missingCursor = await app.request(
       "/api/integrations/answer-quality/loops?after=deleted-loop",
-      { headers: auth },
     )
     expect(await missingCursor.json()).toMatchObject({ cursor_reset: true, has_more: false })
   })
 
   test("returns persisted evidence history without private thinking", async () => {
-    const response = await app.request(
-      "/api/integrations/answer-quality/loops/loop-a",
-      { headers: auth },
-    )
+    const response = await app.request("/api/integrations/answer-quality/loops/loop-a")
     const body = (await response.json()) as any
     expect(body.messages).toHaveLength(2)
     expect(JSON.stringify(body.messages)).not.toContain("private reasoning")
@@ -147,7 +135,7 @@ describe("Answer-quality feedback integration", () => {
     const url = "/api/integrations/answer-quality/loops/loop-a/distill"
     const first = await app.request(url, {
       method: "POST",
-      headers: { ...auth, "content-type": "application/json" },
+      headers: { "content-type": "application/json" },
       body: JSON.stringify(payload),
     })
     expect(first.status).toBe(201)
@@ -168,15 +156,12 @@ describe("Answer-quality feedback integration", () => {
 
     const invalid = await app.request(url, {
       method: "POST",
-      headers: { ...auth, "content-type": "application/json" },
+      headers: { "content-type": "application/json" },
       body: JSON.stringify({ ...payload, correct_investigation_steps: [] }),
     })
     expect(invalid.status).toBe(400)
 
-    const status = await app.request(
-      "/api/integrations/answer-quality/distill/quality-review:42:1",
-      { headers: auth },
-    )
+    const status = await app.request("/api/integrations/answer-quality/distill/quality-review:42:1")
     expect(await status.json()).toMatchObject({ status: "completed", duplicate: true })
   })
 })
