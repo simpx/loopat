@@ -1,30 +1,41 @@
 import { timingSafeEqual } from "node:crypto"
-import { existsSync } from "node:fs"
-import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
-import { join } from "node:path"
 import { Hono, type MiddlewareHandler } from "hono"
 
-import { getLoop, listLoops } from "./loops"
-import { loopDir } from "./paths"
-import { peekSession, readHistoryFromDisk } from "./session"
+import { distillLoop, getLoop, listLoops, patchLoopMeta, type LoopMeta } from "./loops"
+import { getSession, peekSession, readHistoryFromDisk } from "./session"
 
 const LOOP_PREFIX = "loop_"
-const FEEDBACK_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
-const OUTCOMES = new Set(["diagnosis_success", "diagnosis_failure", "needs_evidence"])
-const VERDICTS = new Set(["located", "partially_located", "missed", "unverifiable"])
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
+const DISTILL_MODES = new Set(["confirmed", "corrective"])
+const pendingDistills = new Map<string, Promise<DistillView>>()
 
 type IntegrationVariables = { birdsEyeService: true }
 
-interface FeedbackPayload {
-  feedback_id: string
-  outcome: string
-  diagnosis_verdict: string
-  diagnosis_component: string
-  root_cause: string
-  comment: string
-  reviewer: string
-  reviewed_at: string
-  source_url: string
+interface DistillPayload {
+  requestId: string
+  mode: "confirmed" | "corrective"
+  reviewUrl: string
+  distillLens: string
+  correctInvestigationSteps: string[]
+  correctConclusion: string
+  evidence: string
+  scope: string
+}
+
+interface DistillView {
+  request_id: string
+  source_loop_id: string
+  distill_loop_id: string
+  distill_loop_url: string
+  mode: DistillPayload["mode"]
+  status: string
+  error: string
+  duplicate: boolean
+}
+
+interface BirdsEyeIntegrationOptions {
+  startDistill?: (sourceId: string, payload: DistillPayload) => Promise<DistillView>
+  getDistill?: (requestId: string) => Promise<DistillView | null>
 }
 
 function rawLoopId(value: string): string {
@@ -127,38 +138,146 @@ function boundedText(value: unknown, maxLength: number): string {
   return typeof value === "string" ? value.trim().slice(0, maxLength) : ""
 }
 
-function parseFeedback(value: unknown): FeedbackPayload | null {
+function parseDistill(value: unknown): DistillPayload | null {
   if (!isRecord(value)) return null
-  const feedbackId = boundedText(value.feedback_id, 160)
-  const outcome = boundedText(value.outcome, 40)
-  const verdict = boundedText(value.diagnosis_verdict, 40)
-  const reviewedAt = boundedText(value.reviewed_at, 80)
-  if (
-    !feedbackId ||
-    !FEEDBACK_ID_PATTERN.test(feedbackId) ||
-    !OUTCOMES.has(outcome) ||
-    !VERDICTS.has(verdict) ||
-    !reviewedAt ||
-    Number.isNaN(new Date(reviewedAt).getTime())
-  ) {
+  const requestId = boundedText(value.request_id, 160)
+  const mode = boundedText(value.mode, 40)
+  const correctInvestigationSteps = Array.isArray(value.correct_investigation_steps)
+    ? value.correct_investigation_steps
+        .map((step) => boundedText(step, 1_000))
+        .filter(Boolean)
+        .slice(0, 30)
+    : []
+  const correctConclusion = boundedText(value.correct_conclusion, 4_000)
+  if (!requestId || !REQUEST_ID_PATTERN.test(requestId) || !DISTILL_MODES.has(mode)) return null
+  if (mode === "corrective" && (correctInvestigationSteps.length === 0 || !correctConclusion)) {
     return null
   }
   return {
-    feedback_id: feedbackId,
-    outcome,
-    diagnosis_verdict: verdict,
-    diagnosis_component: boundedText(value.diagnosis_component, 500),
-    root_cause: boundedText(value.root_cause, 2_000),
-    comment: boundedText(value.comment, 4_000),
-    reviewer: boundedText(value.reviewer, 120),
-    reviewed_at: reviewedAt,
-    source_url: boundedText(value.source_url, 500),
+    requestId,
+    mode: mode as DistillPayload["mode"],
+    reviewUrl: boundedText(value.review_url, 500),
+    distillLens: boundedText(value.distill_lens, 2_000),
+    correctInvestigationSteps,
+    correctConclusion,
+    evidence: boundedText(value.evidence, 6_000),
+    scope: boundedText(value.scope, 2_000),
   }
 }
 
-export function buildBirdsEyeIntegration(): Hono<{ Variables: IntegrationVariables }> {
+function distillMetadata(meta: LoopMeta): Record<string, unknown> | null {
+  const value = meta.metadata?.birds_eye_distill
+  return isRecord(value) ? value : null
+}
+
+function distillView(meta: LoopMeta, duplicate: boolean): DistillView | null {
+  const data = distillMetadata(meta)
+  if (!data) return null
+  const requestId = boundedText(data.request_id, 160)
+  const sourceLoopId = boundedText(data.source_loop_id, 160)
+  const mode = boundedText(data.mode, 40)
+  if (!requestId || !sourceLoopId || !DISTILL_MODES.has(mode)) return null
+  return {
+    request_id: requestId,
+    source_loop_id: sourceLoopId,
+    distill_loop_id: meta.id,
+    distill_loop_url: `/loop/${meta.id}`,
+    mode: mode as DistillPayload["mode"],
+    status: boundedText(data.status, 40) || "running",
+    error: boundedText(data.error, 1_000),
+    duplicate,
+  }
+}
+
+async function findDistill(requestId: string): Promise<DistillView | null> {
+  const child = (await listLoops()).find(
+    (loop) => boundedText(distillMetadata(loop)?.request_id, 160) === requestId,
+  )
+  return child ? distillView(child, true) : null
+}
+
+function buildDistillKickoff(payload: DistillPayload): string {
+  const correction =
+    payload.mode === "corrective"
+      ? [
+          "本次是纠错蒸馏。原诊断已被研发终审判定为不正确或不完整，以下人工结论优先于源对话中的错误结论。",
+          `正确排查链路：\n${payload.correctInvestigationSteps.map((step, index) => `${index + 1}. ${step}`).join("\n")}`,
+          `正确结论：${payload.correctConclusion}`,
+          payload.evidence ? `判断依据：${payload.evidence}` : "",
+          payload.scope ? `适用范围：${payload.scope}` : "",
+          "对照原诊断找出偏离点，修正文档、Skill、规则或工具使用方式；不要把单次故障详情泛化成通用规则。",
+        ]
+      : [
+          "本次诊断已被研发终审确认正确。只沉淀可复用的排查顺序、证据标准、工具用法和适用边界；已有知识已覆盖时明确说明无需修改。",
+          payload.distillLens ? `沉淀重点：${payload.distillLens}` : "",
+        ]
+  return [
+    ...correction,
+    payload.reviewUrl ? `Birds Eye 终审记录：${payload.reviewUrl}` : "",
+    "通读 workdir/source/ 的源对话，按 distill loop 的 CLAUDE.md 产出并提交 review-ready 知识提案。禁止自动合并或直接推送知识主分支。",
+  ]
+    .filter(Boolean)
+    .join("\n\n")
+}
+
+async function startDistill(sourceId: string, payload: DistillPayload): Promise<DistillView> {
+  const existing = await findDistill(payload.requestId)
+  if (existing) return existing
+  const inFlight = pendingDistills.get(payload.requestId)
+  if (inFlight) return { ...(await inFlight), duplicate: true }
+
+  const started = (async () => {
+    const source = await getLoop(sourceId)
+    if (!source) throw new Error(`source loop ${sourceId} not found`)
+    const metadata = {
+      birds_eye_distill: {
+        request_id: payload.requestId,
+        source_loop_id: sourceId,
+        mode: payload.mode,
+        status: "running",
+      },
+    }
+    const child = await distillLoop(sourceId, source.createdBy, metadata)
+    getSession(child.id)
+      .sendUserText(buildDistillKickoff(payload), "bypassPermissions")
+      .then(async () => {
+        await patchLoopMeta(child.id, {
+          metadata: {
+            ...child.metadata,
+            birds_eye_distill: { ...metadata.birds_eye_distill, status: "completed" },
+          },
+        })
+      })
+      .catch(async (error: unknown) => {
+        const message = error instanceof Error ? error.message.slice(0, 1_000) : "distill failed"
+        await patchLoopMeta(child.id, {
+          metadata: {
+            ...child.metadata,
+            birds_eye_distill: {
+              ...metadata.birds_eye_distill,
+              status: "failed",
+              error: message,
+            },
+          },
+        })
+      })
+    return distillView(child, false)!
+  })()
+  pendingDistills.set(payload.requestId, started)
+  try {
+    return await started
+  } finally {
+    pendingDistills.delete(payload.requestId)
+  }
+}
+
+export function buildBirdsEyeIntegration(
+  options: BirdsEyeIntegrationOptions = {},
+): Hono<{ Variables: IntegrationVariables }> {
   const api = new Hono<{ Variables: IntegrationVariables }>()
   api.use("*", requireBirdsEyeService)
+  const start = options.startDistill ?? startDistill
+  const getDistill = options.getDistill ?? findDistill
 
   api.get("/loops", async (c) => {
     const limit = Math.min(Math.max(Number.parseInt(c.req.query("limit") ?? "100", 10) || 100, 1), 100)
@@ -169,7 +288,7 @@ export function buildBirdsEyeIntegration(): Hono<{ Variables: IntegrationVariabl
       return c.json({ error: "created_after must be an ISO timestamp" }, 400)
     }
 
-    let loops = await listLoops()
+    let loops = (await listLoops()).filter((loop) => loop.metadata?.loop_kind !== "distill")
     if (after) {
       const cursorIndex = loops.findIndex((loop) => loop.id === after)
       if (cursorIndex < 0) {
@@ -200,30 +319,26 @@ export function buildBirdsEyeIntegration(): Hono<{ Variables: IntegrationVariabl
     })
   })
 
-  api.put("/loops/:id/feedback", async (c) => {
+  api.post("/loops/:id/distill", async (c) => {
     const id = rawLoopId(c.req.param("id") ?? "")
     const meta = await getLoop(id)
     if (!meta) return c.json({ error: "not found" }, 404)
-    const feedback = parseFeedback(await c.req.json().catch(() => null))
-    if (!feedback) return c.json({ error: "invalid feedback payload" }, 400)
-
-    const feedbackDir = join(loopDir(id), "quality-feedback")
-    const target = join(feedbackDir, `${feedback.feedback_id}.json`)
-    const record = { schema_version: 1, loop_id: id, ...feedback }
-    await mkdir(feedbackDir, { recursive: true })
-
-    if (existsSync(target)) {
-      const existing = JSON.parse(await readFile(target, "utf8")) as unknown
-      if (JSON.stringify(existing) !== JSON.stringify(record)) {
-        return c.json({ error: "feedback_id already exists with different content" }, 409)
-      }
-      return c.json({ ok: true, duplicate: true })
+    const payload = parseDistill(await c.req.json().catch(() => null))
+    if (!payload) return c.json({ error: "invalid distill payload" }, 400)
+    try {
+      const result = await start(id, payload)
+      return c.json(result, result.duplicate ? 200 : 201)
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : "distill failed"
+      return c.json({ error: message }, /not found/i.test(message) ? 404 : 500)
     }
+  })
 
-    const temporary = `${target}.${process.pid}.${Date.now()}.tmp`
-    await writeFile(temporary, `${JSON.stringify(record, null, 2)}\n`, { flag: "wx" })
-    await rename(temporary, target)
-    return c.json({ ok: true, duplicate: false }, 201)
+  api.get("/distill/:requestId", async (c) => {
+    const requestId = c.req.param("requestId") ?? ""
+    if (!REQUEST_ID_PATTERN.test(requestId)) return c.json({ error: "invalid request id" }, 400)
+    const result = await getDistill(requestId)
+    return result ? c.json(result) : c.json({ error: "not found" }, 404)
   })
 
   return api

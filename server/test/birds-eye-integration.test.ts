@@ -1,6 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test"
-import { mkdir, readFile, rm, writeFile } from "node:fs/promises"
-import { join } from "node:path"
+import { mkdir, rm, writeFile } from "node:fs/promises"
 import { Hono } from "hono"
 
 process.env.LOOPAT_HOME = `/tmp/loopat-birds-eye-${process.pid}`
@@ -10,15 +9,48 @@ const HOME = process.env.LOOPAT_HOME
 const { buildBirdsEyeIntegration } = await import("../src/birds-eye-integration")
 const { loopDir, loopHistoryPath, loopMetaPath } = await import("../src/paths")
 
+const distillRequests: Array<{ sourceId: string; payload: any }> = []
 const app = new Hono()
-app.route("/api/integrations/birds-eye/answer-quality", buildBirdsEyeIntegration())
+app.route(
+  "/api/integrations/birds-eye/answer-quality",
+  buildBirdsEyeIntegration({
+    startDistill: async (sourceId, payload) => {
+      distillRequests.push({ sourceId, payload })
+      return {
+        request_id: payload.requestId,
+        source_loop_id: sourceId,
+        distill_loop_id: "distill-child",
+        distill_loop_url: "/loop/distill-child",
+        mode: payload.mode,
+        status: "running",
+        error: "",
+        duplicate: false,
+      }
+    },
+    getDistill: async (requestId) => ({
+      request_id: requestId,
+      source_loop_id: "loop-a",
+      distill_loop_id: "distill-child",
+      distill_loop_url: "/loop/distill-child",
+      mode: "corrective",
+      status: "completed",
+      error: "",
+      duplicate: true,
+    }),
+  }),
+)
 const auth = { Authorization: `Bearer ${process.env.LOOPAT_BIRDS_EYE_TOKEN}` }
 
-async function seedLoop(id: string, createdBy: string, createdAt: string): Promise<void> {
+async function seedLoop(
+  id: string,
+  createdBy: string,
+  createdAt: string,
+  metadata?: Record<string, unknown>,
+): Promise<void> {
   await mkdir(loopDir(id), { recursive: true })
   await writeFile(
     loopMetaPath(id),
-    JSON.stringify({ id, title: `Loop ${id}`, createdBy, createdAt }),
+    JSON.stringify({ id, title: `Loop ${id}`, createdBy, createdAt, metadata }),
   )
   await writeFile(
     loopHistoryPath(id),
@@ -45,6 +77,9 @@ beforeAll(async () => {
   await rm(HOME, { recursive: true, force: true })
   await seedLoop("loop-a", "alice", "2026-07-14T01:00:00.000Z")
   await seedLoop("loop-b", "bob", "2026-07-13T01:00:00.000Z")
+  await seedLoop("distill-loop", "alice", "2026-07-15T01:00:00.000Z", {
+    loop_kind: "distill",
+  })
 })
 
 afterAll(async () => {
@@ -100,44 +135,48 @@ describe("Birds Eye answer-quality integration", () => {
     expect(JSON.stringify(body.messages)).toContain("gateway timed out")
   })
 
-  test("stores feedback idempotently and rejects conflicting reuse", async () => {
+  test("starts corrective distill without storing a feedback record", async () => {
     const payload = {
-      feedback_id: "birds-eye:42:1",
-      outcome: "diagnosis_failure",
-      diagnosis_verdict: "missed",
-      diagnosis_component: "gateway",
-      root_cause: "instance unavailable",
-      comment: "confirmed by owner",
-      reviewer: "alice",
-      reviewed_at: "2026-07-14T02:00:00.000Z",
-      source_url: "https://modelboard.example/answer-quality",
+      request_id: "birds-eye:42:1",
+      mode: "corrective",
+      correct_investigation_steps: ["query gateway trace", "check instance version"],
+      correct_conclusion: "instance version mismatch",
+      evidence: "trace and deployment record",
+      review_url: "https://modelboard.example/answer-quality",
     }
-    const url = "/api/integrations/birds-eye/answer-quality/loops/loop-a/feedback"
+    const url = "/api/integrations/birds-eye/answer-quality/loops/loop-a/distill"
     const first = await app.request(url, {
-      method: "PUT",
+      method: "POST",
       headers: { ...auth, "content-type": "application/json" },
       body: JSON.stringify(payload),
     })
     expect(first.status).toBe(201)
-
-    const duplicate = await app.request(url, {
-      method: "PUT",
-      headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify(payload),
+    expect(await first.json()).toMatchObject({
+      request_id: "birds-eye:42:1",
+      distill_loop_id: "distill-child",
+      mode: "corrective",
     })
-    expect(duplicate.status).toBe(200)
-    expect((await duplicate.json()).duplicate).toBe(true)
+    expect(distillRequests).toEqual([
+      {
+        sourceId: "loop-a",
+        payload: expect.objectContaining({
+          requestId: "birds-eye:42:1",
+          correctConclusion: "instance version mismatch",
+        }),
+      },
+    ])
 
-    const conflict = await app.request(url, {
-      method: "PUT",
+    const invalid = await app.request(url, {
+      method: "POST",
       headers: { ...auth, "content-type": "application/json" },
-      body: JSON.stringify({ ...payload, root_cause: "different" }),
+      body: JSON.stringify({ ...payload, correct_investigation_steps: [] }),
     })
-    expect(conflict.status).toBe(409)
+    expect(invalid.status).toBe(400)
 
-    const stored = JSON.parse(
-      await readFile(join(loopDir("loop-a"), "quality-feedback", "birds-eye:42:1.json"), "utf8"),
+    const status = await app.request(
+      "/api/integrations/birds-eye/answer-quality/distill/birds-eye:42:1",
+      { headers: auth },
     )
-    expect(stored).toMatchObject({ schema_version: 1, loop_id: "loop-a", ...payload })
+    expect(await status.json()).toMatchObject({ status: "completed", duplicate: true })
   })
 })
