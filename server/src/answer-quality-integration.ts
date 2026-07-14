@@ -9,7 +9,7 @@ const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
 const DISTILL_MODES = new Set(["confirmed", "corrective"])
 const pendingDistills = new Map<string, Promise<DistillView>>()
 
-type IntegrationVariables = { birdsEyeService: true }
+type IntegrationVariables = { answerQualityService: true }
 
 interface DistillPayload {
   requestId: string
@@ -33,7 +33,7 @@ interface DistillView {
   duplicate: boolean
 }
 
-interface BirdsEyeIntegrationOptions {
+interface AnswerQualityIntegrationOptions {
   startDistill?: (sourceId: string, payload: DistillPayload) => Promise<DistillView>
   getDistill?: (requestId: string) => Promise<DistillView | null>
 }
@@ -52,18 +52,18 @@ function equalSecret(actual: string, expected: string): boolean {
   return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes)
 }
 
-const requireBirdsEyeService: MiddlewareHandler<{ Variables: IntegrationVariables }> = async (
+const requireAnswerQualityService: MiddlewareHandler<{ Variables: IntegrationVariables }> = async (
   c,
   next,
 ) => {
-  const expected = process.env.LOOPAT_BIRDS_EYE_TOKEN?.trim() ?? ""
+  const expected = process.env.LOOPAT_ANSWER_QUALITY_TOKEN?.trim() ?? ""
   if (!expected) {
-    return c.json({ error: "Birds Eye integration is not configured" }, 503)
+    return c.json({ error: "Answer-quality integration is not configured" }, 503)
   }
   if (!equalSecret(bearerToken(c.req.header("authorization")), expected)) {
     return c.json({ error: "unauthorized" }, 401)
   }
-  c.set("birdsEyeService", true)
+  c.set("answerQualityService", true)
   await next()
 }
 
@@ -166,7 +166,7 @@ function parseDistill(value: unknown): DistillPayload | null {
 }
 
 function distillMetadata(meta: LoopMeta): Record<string, unknown> | null {
-  const value = meta.metadata?.birds_eye_distill
+  const value = meta.metadata?.answer_quality_distill
   return isRecord(value) ? value : null
 }
 
@@ -213,7 +213,7 @@ function buildDistillKickoff(payload: DistillPayload): string {
         ]
   return [
     ...correction,
-    payload.reviewUrl ? `Birds Eye 终审记录：${payload.reviewUrl}` : "",
+    payload.reviewUrl ? `答疑质量终审记录：${payload.reviewUrl}` : "",
     "通读 workdir/source/ 的源对话，按 distill loop 的 CLAUDE.md 产出并提交 review-ready 知识提案。禁止自动合并或直接推送知识主分支。",
   ]
     .filter(Boolean)
@@ -230,7 +230,7 @@ async function startDistill(sourceId: string, payload: DistillPayload): Promise<
     const source = await getLoop(sourceId)
     if (!source) throw new Error(`source loop ${sourceId} not found`)
     const metadata = {
-      birds_eye_distill: {
+      answer_quality_distill: {
         request_id: payload.requestId,
         source_loop_id: sourceId,
         mode: payload.mode,
@@ -244,7 +244,7 @@ async function startDistill(sourceId: string, payload: DistillPayload): Promise<
         await patchLoopMeta(child.id, {
           metadata: {
             ...child.metadata,
-            birds_eye_distill: { ...metadata.birds_eye_distill, status: "completed" },
+            answer_quality_distill: { ...metadata.answer_quality_distill, status: "completed" },
           },
         })
       })
@@ -253,8 +253,8 @@ async function startDistill(sourceId: string, payload: DistillPayload): Promise<
         await patchLoopMeta(child.id, {
           metadata: {
             ...child.metadata,
-            birds_eye_distill: {
-              ...metadata.birds_eye_distill,
+            answer_quality_distill: {
+              ...metadata.answer_quality_distill,
               status: "failed",
               error: message,
             },
@@ -271,11 +271,11 @@ async function startDistill(sourceId: string, payload: DistillPayload): Promise<
   }
 }
 
-export function buildBirdsEyeIntegration(
-  options: BirdsEyeIntegrationOptions = {},
+export function buildAnswerQualityIntegration(
+  options: AnswerQualityIntegrationOptions = {},
 ): Hono<{ Variables: IntegrationVariables }> {
   const api = new Hono<{ Variables: IntegrationVariables }>()
-  api.use("*", requireBirdsEyeService)
+  api.use("*", requireAnswerQualityService)
   const start = options.startDistill ?? startDistill
   const getDistill = options.getDistill ?? findDistill
 

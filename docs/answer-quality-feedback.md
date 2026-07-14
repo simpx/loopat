@@ -1,17 +1,18 @@
-# Birds Eye answer-quality integration
+# Answer-quality feedback integration
 
-Loopat exposes an internal, service-authenticated contract for Birds Eye to
-pull team-wide diagnostic conversations and trigger reviewed distillation jobs.
-It is separate from user-scoped Loop API tokens.
+Loopat exposes an internal, service-authenticated contract for quality systems
+to pull team-wide diagnostic conversations and trigger reviewed distillation
+jobs. It is separate from user-scoped Loop API tokens and is not tied to one
+feedback product.
 
 Set the same high-entropy secret in both services:
 
 ```bash
 # Loopat
-LOOPAT_BIRDS_EYE_TOKEN=...
+LOOPAT_ANSWER_QUALITY_TOKEN=...
 ```
 
-Endpoints are mounted below `/api/integrations/birds-eye/answer-quality`:
+Endpoints are mounted below `/api/integrations/answer-quality`:
 
 - `GET /loops?limit=100&after=<cursor>&created_after=<ISO timestamp>` lists
   team loops in reverse creation order.
@@ -21,8 +22,8 @@ Endpoints are mounted below `/api/integrations/birds-eye/answer-quality`:
   distill child loop from a human-reviewed result.
 - `GET /distill/:requestId` returns the distill child loop and execution status.
 
-Birds Eye is the system of record for reviews, corrections and distill job
-tracking. Loopat does not store a feedback table or feedback files. It only
+The calling quality system is the system of record for reviews, corrections
+and distill job tracking. Loopat does not store feedback tables or files. It only
 keeps the ordinary distill child loop, its execution history and the gated
 knowledge proposal. Corrective distill requires a reviewed investigation path
 and conclusion. No distill job may merge or push the knowledge main branch

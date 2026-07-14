@@ -2,18 +2,18 @@ import { afterAll, beforeAll, describe, expect, test } from "bun:test"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { Hono } from "hono"
 
-process.env.LOOPAT_HOME = `/tmp/loopat-birds-eye-${process.pid}`
-process.env.LOOPAT_BIRDS_EYE_TOKEN = "test-birds-eye-service-token"
+process.env.LOOPAT_HOME = `/tmp/loopat-answer-quality-${process.pid}`
+process.env.LOOPAT_ANSWER_QUALITY_TOKEN = "test-answer-quality-service-token"
 
 const HOME = process.env.LOOPAT_HOME
-const { buildBirdsEyeIntegration } = await import("../src/birds-eye-integration")
+const { buildAnswerQualityIntegration } = await import("../src/answer-quality-integration")
 const { loopDir, loopHistoryPath, loopMetaPath } = await import("../src/paths")
 
 const distillRequests: Array<{ sourceId: string; payload: any }> = []
 const app = new Hono()
 app.route(
-  "/api/integrations/birds-eye/answer-quality",
-  buildBirdsEyeIntegration({
+  "/api/integrations/answer-quality",
+  buildAnswerQualityIntegration({
     startDistill: async (sourceId, payload) => {
       distillRequests.push({ sourceId, payload })
       return {
@@ -39,7 +39,7 @@ app.route(
     }),
   }),
 )
-const auth = { Authorization: `Bearer ${process.env.LOOPAT_BIRDS_EYE_TOKEN}` }
+const auth = { Authorization: `Bearer ${process.env.LOOPAT_ANSWER_QUALITY_TOKEN}` }
 
 async function seedLoop(
   id: string,
@@ -86,15 +86,15 @@ afterAll(async () => {
   await rm(HOME, { recursive: true, force: true })
 })
 
-describe("Birds Eye answer-quality integration", () => {
+describe("Answer-quality feedback integration", () => {
   test("requires the dedicated service token", async () => {
-    const response = await app.request("/api/integrations/birds-eye/answer-quality/loops")
+    const response = await app.request("/api/integrations/answer-quality/loops")
     expect(response.status).toBe(401)
   })
 
   test("lists team loops instead of one token owner's loops", async () => {
     const response = await app.request(
-      "/api/integrations/birds-eye/answer-quality/loops?limit=1",
+      "/api/integrations/answer-quality/loops?limit=1",
       { headers: auth },
     )
     expect(response.status).toBe(200)
@@ -104,20 +104,20 @@ describe("Birds Eye answer-quality integration", () => {
     expect(body).toMatchObject({ has_more: true, next_cursor: "loop-a" })
 
     const second = await app.request(
-      `/api/integrations/birds-eye/answer-quality/loops?after=${body.next_cursor}`,
+      `/api/integrations/answer-quality/loops?after=${body.next_cursor}`,
       { headers: auth },
     )
     expect(((await second.json()) as any).data[0]).toMatchObject({ id: "loop-b", created_by: "bob" })
 
     const expiredWindow = await app.request(
-      "/api/integrations/birds-eye/answer-quality/loops?after=loop-b&created_after=2026-07-14T00:00:00.000Z",
+      "/api/integrations/answer-quality/loops?after=loop-b&created_after=2026-07-14T00:00:00.000Z",
       { headers: auth },
     )
     expect(expiredWindow.status).toBe(200)
     expect((await expiredWindow.json()) as any).toMatchObject({ data: [], has_more: false })
 
     const missingCursor = await app.request(
-      "/api/integrations/birds-eye/answer-quality/loops?after=deleted-loop",
+      "/api/integrations/answer-quality/loops?after=deleted-loop",
       { headers: auth },
     )
     expect(await missingCursor.json()).toMatchObject({ cursor_reset: true, has_more: false })
@@ -125,7 +125,7 @@ describe("Birds Eye answer-quality integration", () => {
 
   test("returns persisted evidence history without private thinking", async () => {
     const response = await app.request(
-      "/api/integrations/birds-eye/answer-quality/loops/loop-a",
+      "/api/integrations/answer-quality/loops/loop-a",
       { headers: auth },
     )
     const body = (await response.json()) as any
@@ -137,14 +137,14 @@ describe("Birds Eye answer-quality integration", () => {
 
   test("starts corrective distill without storing a feedback record", async () => {
     const payload = {
-      request_id: "birds-eye:42:1",
+      request_id: "quality-review:42:1",
       mode: "corrective",
       correct_investigation_steps: ["query gateway trace", "check instance version"],
       correct_conclusion: "instance version mismatch",
       evidence: "trace and deployment record",
       review_url: "https://modelboard.example/answer-quality",
     }
-    const url = "/api/integrations/birds-eye/answer-quality/loops/loop-a/distill"
+    const url = "/api/integrations/answer-quality/loops/loop-a/distill"
     const first = await app.request(url, {
       method: "POST",
       headers: { ...auth, "content-type": "application/json" },
@@ -152,7 +152,7 @@ describe("Birds Eye answer-quality integration", () => {
     })
     expect(first.status).toBe(201)
     expect(await first.json()).toMatchObject({
-      request_id: "birds-eye:42:1",
+      request_id: "quality-review:42:1",
       distill_loop_id: "distill-child",
       mode: "corrective",
     })
@@ -160,7 +160,7 @@ describe("Birds Eye answer-quality integration", () => {
       {
         sourceId: "loop-a",
         payload: expect.objectContaining({
-          requestId: "birds-eye:42:1",
+          requestId: "quality-review:42:1",
           correctConclusion: "instance version mismatch",
         }),
       },
@@ -174,7 +174,7 @@ describe("Birds Eye answer-quality integration", () => {
     expect(invalid.status).toBe(400)
 
     const status = await app.request(
-      "/api/integrations/birds-eye/answer-quality/distill/birds-eye:42:1",
+      "/api/integrations/answer-quality/distill/quality-review:42:1",
       { headers: auth },
     )
     expect(await status.json()).toMatchObject({ status: "completed", duplicate: true })
