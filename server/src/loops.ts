@@ -2607,6 +2607,7 @@ export async function createLoop(opts: {
   title: string
   repo?: string
   createdBy: string
+  metadata?: Record<string, unknown>
   profiles?: string[]
   vault?: string
   runtimeEnv?: Record<string, string>
@@ -2629,6 +2630,9 @@ export async function createLoop(opts: {
     createdBy: opts.createdBy,
     driver: opts.createdBy,
     driverHistory: [{ driver: opts.createdBy, since: createdAt }],
+  }
+  if (opts.metadata && Object.keys(opts.metadata).length > 0) {
+    meta.metadata = opts.metadata
   }
   if (opts.profiles && opts.profiles.length > 0) {
     meta.config = { ...(meta.config ?? {}), profiles: opts.profiles }
@@ -2970,7 +2974,11 @@ export async function pushKnowledgeProposal(
  * touched. Any authenticated user may distill any loop — distill is a
  * read-only relationship.
  */
-export async function distillLoop(sourceId: string, byUser: string): Promise<LoopMeta> {
+export async function distillLoop(
+  sourceId: string,
+  byUser: string,
+  metadata?: Record<string, unknown>,
+): Promise<LoopMeta> {
   const source = await getLoop(sourceId)
   if (!source) throw new Error(`source loop ${sourceId} not found`)
 
@@ -2981,6 +2989,11 @@ export async function distillLoop(sourceId: string, byUser: string): Promise<Loo
   const child = await createLoop({
     title: `distill: ${shortId} ${source.title}`,
     createdBy: byUser,
+    metadata: {
+      loop_kind: "distill",
+      source_loop_id: sourceId,
+      ...metadata,
+    },
   })
 
   // Snapshot the source's conversation into the child's workdir.

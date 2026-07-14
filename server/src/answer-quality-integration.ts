@@ -1,0 +1,345 @@
+import { timingSafeEqual } from "node:crypto"
+import { Hono, type MiddlewareHandler } from "hono"
+
+import { distillLoop, getLoop, listLoops, patchLoopMeta, type LoopMeta } from "./loops"
+import { getSession, peekSession, readHistoryFromDisk } from "./session"
+
+const LOOP_PREFIX = "loop_"
+const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
+const DISTILL_MODES = new Set(["confirmed", "corrective"])
+const pendingDistills = new Map<string, Promise<DistillView>>()
+
+type IntegrationVariables = { answerQualityService: true }
+
+interface DistillPayload {
+  requestId: string
+  mode: "confirmed" | "corrective"
+  reviewUrl: string
+  distillLens: string
+  correctInvestigationSteps: string[]
+  correctConclusion: string
+  evidence: string
+  scope: string
+}
+
+interface DistillView {
+  request_id: string
+  source_loop_id: string
+  distill_loop_id: string
+  distill_loop_url: string
+  mode: DistillPayload["mode"]
+  status: string
+  error: string
+  duplicate: boolean
+}
+
+interface AnswerQualityIntegrationOptions {
+  startDistill?: (sourceId: string, payload: DistillPayload) => Promise<DistillView>
+  getDistill?: (requestId: string) => Promise<DistillView | null>
+}
+
+function rawLoopId(value: string): string {
+  return value.startsWith(LOOP_PREFIX) ? value.slice(LOOP_PREFIX.length) : value
+}
+
+function bearerToken(value: string | undefined): string {
+  return value?.startsWith("Bearer ") ? value.slice("Bearer ".length).trim() : ""
+}
+
+function equalSecret(actual: string, expected: string): boolean {
+  const actualBytes = Buffer.from(actual)
+  const expectedBytes = Buffer.from(expected)
+  return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes)
+}
+
+const requireAnswerQualityService: MiddlewareHandler<{ Variables: IntegrationVariables }> = async (
+  c,
+  next,
+) => {
+  const expected = process.env.LOOPAT_ANSWER_QUALITY_TOKEN?.trim() ?? ""
+  if (!expected) {
+    return c.json({ error: "Answer-quality integration is not configured" }, 503)
+  }
+  if (!equalSecret(bearerToken(c.req.header("authorization")), expected)) {
+    return c.json({ error: "unauthorized" }, 401)
+  }
+  c.set("answerQualityService", true)
+  await next()
+}
+
+function loopView(meta: Awaited<ReturnType<typeof getLoop>> & {}): Record<string, unknown> {
+  return {
+    id: meta.id,
+    api_id: `${LOOP_PREFIX}${meta.id}`,
+    title: meta.title,
+    created_at: meta.createdAt,
+    created_by: meta.createdBy,
+    archived: meta.archived === true,
+    profiles: meta.config?.profiles ?? [],
+    repo: meta.repo ?? null,
+  }
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+/** Remove system events and private thinking while retaining user text, final
+ * assistant text, tool calls and tool results needed for evidence review. */
+export function sanitizeHistoryForEvaluation(messages: unknown[]): unknown[] {
+  const sanitized: unknown[] = []
+  for (const entry of messages) {
+    if (!isRecord(entry) || !["user", "assistant", "result"].includes(String(entry.type))) continue
+    if (entry.type === "result") {
+      const result = boundedText(entry.result, 16_000)
+      if (result) sanitized.push({ type: "result", result })
+      continue
+    }
+    if (!isRecord(entry.message)) continue
+    const role = entry.message.role
+    if (role !== "user" && role !== "assistant") continue
+    const rawContent = entry.message.content
+    if (typeof rawContent === "string") {
+      sanitized.push({ type: entry.type, message: { role, content: rawContent.slice(0, 16_000) } })
+      continue
+    }
+    if (!Array.isArray(rawContent)) continue
+    const content: unknown[] = []
+    for (const block of rawContent) {
+      if (!isRecord(block)) continue
+      if (block.type === "text") {
+        const text = boundedText(block.text, 16_000)
+        if (text) content.push({ type: "text", text })
+      } else if (role === "assistant" && block.type === "tool_use") {
+        const id = boundedText(block.id, 200)
+        const name = boundedText(block.name, 160)
+        if (id) content.push({ type: "tool_use", id, name })
+      } else if (role === "user" && block.type === "tool_result") {
+        const toolUseId = boundedText(block.tool_use_id, 200)
+        if (toolUseId) {
+          content.push({
+            type: "tool_result",
+            tool_use_id: toolUseId,
+            content: block.content,
+          })
+        }
+      }
+    }
+    if (content.length === 0) continue
+    sanitized.push({
+      type: entry.type,
+      message: { role, content },
+    })
+  }
+  return sanitized
+}
+
+function boundedText(value: unknown, maxLength: number): string {
+  return typeof value === "string" ? value.trim().slice(0, maxLength) : ""
+}
+
+function parseDistill(value: unknown): DistillPayload | null {
+  if (!isRecord(value)) return null
+  const requestId = boundedText(value.request_id, 160)
+  const mode = boundedText(value.mode, 40)
+  const correctInvestigationSteps = Array.isArray(value.correct_investigation_steps)
+    ? value.correct_investigation_steps
+        .map((step) => boundedText(step, 1_000))
+        .filter(Boolean)
+        .slice(0, 30)
+    : []
+  const correctConclusion = boundedText(value.correct_conclusion, 4_000)
+  if (!requestId || !REQUEST_ID_PATTERN.test(requestId) || !DISTILL_MODES.has(mode)) return null
+  if (mode === "corrective" && (correctInvestigationSteps.length === 0 || !correctConclusion)) {
+    return null
+  }
+  return {
+    requestId,
+    mode: mode as DistillPayload["mode"],
+    reviewUrl: boundedText(value.review_url, 500),
+    distillLens: boundedText(value.distill_lens, 2_000),
+    correctInvestigationSteps,
+    correctConclusion,
+    evidence: boundedText(value.evidence, 6_000),
+    scope: boundedText(value.scope, 2_000),
+  }
+}
+
+function distillMetadata(meta: LoopMeta): Record<string, unknown> | null {
+  const value = meta.metadata?.answer_quality_distill
+  return isRecord(value) ? value : null
+}
+
+function distillView(meta: LoopMeta, duplicate: boolean): DistillView | null {
+  const data = distillMetadata(meta)
+  if (!data) return null
+  const requestId = boundedText(data.request_id, 160)
+  const sourceLoopId = boundedText(data.source_loop_id, 160)
+  const mode = boundedText(data.mode, 40)
+  if (!requestId || !sourceLoopId || !DISTILL_MODES.has(mode)) return null
+  return {
+    request_id: requestId,
+    source_loop_id: sourceLoopId,
+    distill_loop_id: meta.id,
+    distill_loop_url: `/loop/${meta.id}`,
+    mode: mode as DistillPayload["mode"],
+    status: boundedText(data.status, 40) || "running",
+    error: boundedText(data.error, 1_000),
+    duplicate,
+  }
+}
+
+async function findDistill(requestId: string): Promise<DistillView | null> {
+  const child = (await listLoops()).find(
+    (loop) => boundedText(distillMetadata(loop)?.request_id, 160) === requestId,
+  )
+  return child ? distillView(child, true) : null
+}
+
+function buildDistillKickoff(payload: DistillPayload): string {
+  const correction =
+    payload.mode === "corrective"
+      ? [
+          "本次是纠错蒸馏。原诊断已被研发终审判定为不正确或不完整，以下人工结论优先于源对话中的错误结论。",
+          `正确排查链路：\n${payload.correctInvestigationSteps.map((step, index) => `${index + 1}. ${step}`).join("\n")}`,
+          `正确结论：${payload.correctConclusion}`,
+          payload.evidence ? `判断依据：${payload.evidence}` : "",
+          payload.scope ? `适用范围：${payload.scope}` : "",
+          "对照原诊断找出偏离点，修正文档、Skill、规则或工具使用方式；不要把单次故障详情泛化成通用规则。",
+        ]
+      : [
+          "本次诊断已被研发终审确认正确。只沉淀可复用的排查顺序、证据标准、工具用法和适用边界；已有知识已覆盖时明确说明无需修改。",
+          payload.distillLens ? `沉淀重点：${payload.distillLens}` : "",
+        ]
+  return [
+    ...correction,
+    payload.reviewUrl ? `答疑质量终审记录：${payload.reviewUrl}` : "",
+    "通读 workdir/source/ 的源对话，按 distill loop 的 CLAUDE.md 产出并提交 review-ready 知识提案。禁止自动合并或直接推送知识主分支。",
+  ]
+    .filter(Boolean)
+    .join("\n\n")
+}
+
+async function startDistill(sourceId: string, payload: DistillPayload): Promise<DistillView> {
+  const existing = await findDistill(payload.requestId)
+  if (existing) return existing
+  const inFlight = pendingDistills.get(payload.requestId)
+  if (inFlight) return { ...(await inFlight), duplicate: true }
+
+  const started = (async () => {
+    const source = await getLoop(sourceId)
+    if (!source) throw new Error(`source loop ${sourceId} not found`)
+    const metadata = {
+      answer_quality_distill: {
+        request_id: payload.requestId,
+        source_loop_id: sourceId,
+        mode: payload.mode,
+        status: "running",
+      },
+    }
+    const child = await distillLoop(sourceId, source.createdBy, metadata)
+    getSession(child.id)
+      .sendUserText(buildDistillKickoff(payload), "bypassPermissions")
+      .then(async () => {
+        await patchLoopMeta(child.id, {
+          metadata: {
+            ...child.metadata,
+            answer_quality_distill: { ...metadata.answer_quality_distill, status: "completed" },
+          },
+        })
+      })
+      .catch(async (error: unknown) => {
+        const message = error instanceof Error ? error.message.slice(0, 1_000) : "distill failed"
+        await patchLoopMeta(child.id, {
+          metadata: {
+            ...child.metadata,
+            answer_quality_distill: {
+              ...metadata.answer_quality_distill,
+              status: "failed",
+              error: message,
+            },
+          },
+        })
+      })
+    return distillView(child, false)!
+  })()
+  pendingDistills.set(payload.requestId, started)
+  try {
+    return await started
+  } finally {
+    pendingDistills.delete(payload.requestId)
+  }
+}
+
+export function buildAnswerQualityIntegration(
+  options: AnswerQualityIntegrationOptions = {},
+): Hono<{ Variables: IntegrationVariables }> {
+  const api = new Hono<{ Variables: IntegrationVariables }>()
+  api.use("*", requireAnswerQualityService)
+  const start = options.startDistill ?? startDistill
+  const getDistill = options.getDistill ?? findDistill
+
+  api.get("/loops", async (c) => {
+    const limit = Math.min(Math.max(Number.parseInt(c.req.query("limit") ?? "100", 10) || 100, 1), 100)
+    const after = rawLoopId(c.req.query("after") ?? "")
+    const createdAfterRaw = c.req.query("created_after") ?? ""
+    const createdAfter = createdAfterRaw ? new Date(createdAfterRaw) : null
+    if (createdAfter && Number.isNaN(createdAfter.getTime())) {
+      return c.json({ error: "created_after must be an ISO timestamp" }, 400)
+    }
+
+    let loops = (await listLoops()).filter((loop) => loop.metadata?.loop_kind !== "distill")
+    if (after) {
+      const cursorIndex = loops.findIndex((loop) => loop.id === after)
+      if (cursorIndex < 0) {
+        return c.json({ data: [], next_cursor: null, has_more: false, cursor_reset: true })
+      }
+      loops = loops.slice(cursorIndex + 1)
+    }
+    if (createdAfter) loops = loops.filter((loop) => new Date(loop.createdAt) >= createdAfter)
+
+    const page = loops.slice(0, limit)
+    return c.json({
+      data: page.map(loopView),
+      next_cursor: page.length === limit && loops.length > limit ? page.at(-1)!.id : null,
+      has_more: loops.length > limit,
+    })
+  })
+
+  api.get("/loops/:id", async (c) => {
+    const id = rawLoopId(c.req.param("id") ?? "")
+    const meta = await getLoop(id)
+    if (!meta) return c.json({ error: "not found" }, 404)
+    const session = peekSession(id)
+    const history = session ? await session.getHistory() : await readHistoryFromDisk(id)
+    return c.json({
+      loop: loopView(meta),
+      busy: session?.isBusy() ?? false,
+      messages: sanitizeHistoryForEvaluation(history),
+    })
+  })
+
+  api.post("/loops/:id/distill", async (c) => {
+    const id = rawLoopId(c.req.param("id") ?? "")
+    const meta = await getLoop(id)
+    if (!meta) return c.json({ error: "not found" }, 404)
+    const payload = parseDistill(await c.req.json().catch(() => null))
+    if (!payload) return c.json({ error: "invalid distill payload" }, 400)
+    try {
+      const result = await start(id, payload)
+      return c.json(result, result.duplicate ? 200 : 201)
+    } catch (error: unknown) {
+      const message = error instanceof Error ? error.message : "distill failed"
+      return c.json({ error: message }, /not found/i.test(message) ? 404 : 500)
+    }
+  })
+
+  api.get("/distill/:requestId", async (c) => {
+    const requestId = c.req.param("requestId") ?? ""
+    if (!REQUEST_ID_PATTERN.test(requestId)) return c.json({ error: "invalid request id" }, 400)
+    const result = await getDistill(requestId)
+    return result ? c.json(result) : c.json({ error: "not found" }, 404)
+  })
+
+  return api
+}
