@@ -507,7 +507,12 @@ async function handleImportParts(rawLoopId: string, parts: ImportPart[]): Promis
   return results
 }
 
-export function buildA2ALoopCreateBody(parsed: ParsedMsg, cfg: A2AUserConfig, contextId: string): Record<string, unknown> {
+export function buildA2ALoopCreateBody(
+  parsed: ParsedMsg,
+  cfg: A2AUserConfig,
+  contextId: string,
+  tokenId?: string,
+): Record<string, unknown> {
   const baseTitle = parsed.loopTitle || parsed.text.slice(0, 60) || "a2a"
   // Prefix the invoker's nickname so the loop list attributes the A2A turn to
   // the human who triggered it (not the shared token owner). Also makes
@@ -524,13 +529,19 @@ export function buildA2ALoopCreateBody(parsed: ParsedMsg, cfg: A2AUserConfig, co
     env: parsed.env,
     metadata: {
       ...a2aMetadata(contextId, cfg),
+      ...(tokenId ? { a2a_token_id: tokenId } : {}),
       ...(parsed.source ? { a2a_source: parsed.source } : {}),
       a2a_request_metadata: truncateMetadata(parsed.rawMetadata ?? {}),
     },
   }
 }
 
-export async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig): Promise<{ loopId: string; contextId: string }> {
+export async function getOrCreateLoop(
+  parsed: ParsedMsg,
+  callerAuth: string,
+  cfg: A2AUserConfig,
+  tokenId?: string,
+): Promise<{ loopId: string; contextId: string }> {
   // ── 0) sessionId takes priority — explicit loop target ──────────────
   // loopat extension: `-s <loopId>` on the client maps to
   // `message.sessionId`. When present, we skip the contextId dance
@@ -610,7 +621,7 @@ export async function getOrCreateLoop(parsed: ParsedMsg, callerAuth: string, cfg
   const res = await fetch(`${SELF_BASE}/api/v1/loops`, {
     method: "POST",
     headers: { authorization: callerAuth, "content-type": "application/json" },
-    body: JSON.stringify(buildA2ALoopCreateBody(parsed, cfg, contextId)),
+    body: JSON.stringify(buildA2ALoopCreateBody(parsed, cfg, contextId, tokenId)),
   })
   if (!res.ok) {
     const body = await res.text().catch(() => "")
@@ -774,7 +785,7 @@ function taskEvent(reqId: unknown, taskId: string, contextId: string, state: "wo
 // caller gets a first token in <1s instead of waiting out the real turn's TTFT.
 const A2A_ACK_TEXT = "收到，正在排查中，请稍候…\n\n"
 
-async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
+async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig, tokenId: string) {
   console.log(`[a2a] message/stream metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"}`)
   const prepared = prepareA2ATurn(parsed, cfg)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
@@ -785,7 +796,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     let keepAlive: ReturnType<typeof setInterval> | undefined
     let lastActivity = Date.now()
     try {
-      const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
+      const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg, tokenId)
       // First stream event = Task: SDK clients establish the task context from this.
       await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, taskId, contextId, "working")) })
       lastActivity = Date.now()
@@ -937,7 +948,7 @@ async function runSendTurnIntoStore(
   rec.updatedAt = Date.now()
 }
 
-async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig) {
+async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig, tokenId: string) {
   console.log(`[a2a] message/send metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"}`)
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
   const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
@@ -945,7 +956,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
   const prepared = prepareA2ATurn(parsed, cfg)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   try {
-    const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg)
+    const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg, tokenId)
 
     // ── Handle import data parts (before dev_turn) ────────────────────
     let importResults: ImportResult[] = []
@@ -1094,8 +1105,8 @@ export function buildA2A() {
     if (!parsed.text && parsed.importParts.length === 0) {
       return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32602, message: "empty message" } }, 400)
     }
-    if (rpc.method === "message/stream") return handleStream(c, reqId, parsed, auth!, cfg)
-    if (rpc.method === "message/send") return handleSend(c, reqId, parsed, auth!, cfg)
+    if (rpc.method === "message/stream") return handleStream(c, reqId, parsed, auth!, cfg, tok.tokenId)
+    if (rpc.method === "message/send") return handleSend(c, reqId, parsed, auth!, cfg, tok.tokenId)
     return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32601, message: `method not found: ${rpc.method}` } }, 404)
   })
 

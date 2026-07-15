@@ -149,6 +149,16 @@ describe("parseMessage — structured tool input folding", () => {
     expect((body.metadata as any).a2a_request_metadata).toEqual({ source: "aone-ai" })
   })
 
+  test("persists the authenticated token id on newly created A2A loops", () => {
+    const parsed = parseMessage({
+      message: { parts: [{ kind: "text", text: "diagnose request" }] },
+    })
+
+    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_audience", "tok_internal")
+
+    expect((body.metadata as any).a2a_token_id).toBe("tok_internal")
+  })
+
   test("extracts nickname from metadata.user and surfaces it in title + metadata", () => {
     const parsed = parseMessage({
       message: {

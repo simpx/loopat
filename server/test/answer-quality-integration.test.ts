@@ -80,6 +80,7 @@ beforeAll(async () => {
   await rm(HOME, { recursive: true, force: true })
   await seedLoop("loop-a", "alice", "2026-07-14T01:00:00.000Z", {
     a2a_context_id: "ctx_a",
+    a2a_token_id: "tok_internal",
   })
   await seedLoop("loop-b", "bob", "2026-07-13T01:00:00.000Z", undefined, {
     type: "result", subtype: "error_during_execution", is_error: true,
@@ -106,7 +107,7 @@ describe("Answer-quality feedback integration", () => {
     const body = (await response.json()) as any
     expect(body.data).toHaveLength(1)
     expect(body.data[0]).toMatchObject({
-      id: "loop-a", created_by: "alice", source_type: "a2a", execution_status: "success",
+      id: "loop-a", created_by: "alice", source_type: "a2a", a2a_token_id: "tok_internal", execution_status: "success",
     })
     expect(body).toMatchObject({ has_more: true, next_cursor: "loop-a" })
 

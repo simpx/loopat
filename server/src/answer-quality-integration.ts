@@ -69,6 +69,7 @@ function loopView(meta: LoopMeta, history: unknown[]): Record<string, unknown> {
     profiles: meta.config?.profiles ?? [],
     repo: meta.repo ?? null,
     source_type: sourceType(meta),
+    a2a_token_id: boundedText(meta.metadata?.a2a_token_id, 64) || null,
     execution_status: executionStatus(history),
   }
 }

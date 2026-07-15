@@ -10,13 +10,14 @@ import { test, expect } from "bun:test"
 process.env.LOOPAT_HOME ??= `/tmp/loopat-a2a-tasksget-${process.pid}`
 
 const { buildA2A } = await import("../src/a2a")
-const { createApiToken } = await import("../src/api-tokens")
+const { createApiToken, resolveApiTokenFull } = await import("../src/api-tokens")
 
 const USER = "a2auser"
 const rpc = (method: string, params: unknown) => JSON.stringify({ jsonrpc: "2.0", id: "t1", method, params })
 
 test("tasks/get unknown id → 404 task not found (auth OK)", async () => {
-  const { token } = await createApiToken(USER, "a2a-test")
+  const { token, tokenId } = await createApiToken(USER, "a2a-test")
+  expect(await resolveApiTokenFull(`Bearer ${token}`)).toMatchObject({ tokenId, userId: USER })
   const app = buildA2A()
   const res = await app.request(`/a2a/${USER}`, {
     method: "POST",
