@@ -24,6 +24,61 @@ import {
 } from "./helpers"
 
 describe.skipIf(!podmanAvailable)("api-e2e: queue", () => {
+  test("second POST during consume-before-init is queued and runs as its own turn", async () => {
+    const loopId = await createLoop({ title: "queue-pre-init" })
+
+    mock.register({
+      marker: "[[q-pre-init-slow]]",
+      *respond(req) {
+        if (!lastIsToolResult(req)) {
+          yield blocks.bash("sleep 3")
+          yield blocks.endTool()
+        } else {
+          yield blocks.text("pre-init slow done")
+          yield blocks.endTurn()
+        }
+      },
+    })
+    mock.register({
+      marker: "[[q-pre-init-fast]]",
+      *respond() {
+        yield blocks.text("pre-init fast done")
+        yield blocks.endTurn()
+      },
+    })
+
+    const send1 = await sendMessage(loopId, "[[q-pre-init-slow]] please")
+    const gen1 = sseEvents(send1, { timeoutMs: 90_000 })
+    const events1: SSEEvent[] = []
+    const drain1 = (async () => {
+      for await (const event of gen1) {
+        events1.push(event)
+        if (["done", "error", "interrupted"].includes(event.event)) break
+      }
+    })()
+
+    for (let i = 0; i < 1000 && mock.hits("[[q-pre-init-slow]]") === 0; i++) {
+      await new Promise((resolve) => setTimeout(resolve, 20))
+    }
+    expect(mock.hits("[[q-pre-init-slow]]")).toBeGreaterThan(0)
+
+    const send2 = await sendMessage(loopId, "[[q-pre-init-fast]] queue me")
+    const events2: SSEEvent[] = []
+    for await (const event of sseEvents(send2, { timeoutMs: 90_000 })) {
+      events2.push(event)
+      if (["done", "error", "interrupted"].includes(event.event)) break
+    }
+    await drain1
+
+    if (!events2.some((event) => event.event === "done")) dumpEvents(events2)
+    expect(events2[0]?.event).toBe("queued")
+    expect(events2.some((event) => event.event === "started")).toBe(true)
+    expect(events2.some((event) => event.event === "done")).toBe(true)
+    expect(events2.some((event) => event.event === "assistant_delta" && JSON.stringify(event.data).includes("pre-init fast done"))).toBe(true)
+    expect(mock.hits("[[q-pre-init-fast]]")).toBe(1)
+    expect(events1.some((event) => event.event === "done")).toBe(true)
+  }, 120_000)
+
   test("second POST while busy → SSE starts with `queued`, then runs to done after the first finishes", async () => {
     const loopId = await createLoop({ title: "queue-busy" })
 

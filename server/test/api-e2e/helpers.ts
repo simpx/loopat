@@ -11,7 +11,7 @@
  * to get a fresh loopId → fresh container → fresh workdir.
  */
 import { mkdir, rm, writeFile } from "node:fs/promises"
-import { existsSync } from "node:fs"
+import { existsSync, realpathSync } from "node:fs"
 import { execFile } from "node:child_process"
 import { promisify } from "node:util"
 import { join } from "node:path"
@@ -40,7 +40,7 @@ const execFileP = promisify(execFile)
 //     our mock anthropic API), so unset it before src/ imports.
 
 delete process.env.LOOPAT_CLAUDE_BIN
-process.env.LOOPAT_HOME ??= `/tmp/loopat-api-e2e-${process.pid}`
+process.env.LOOPAT_HOME ??= `${realpathSync("/tmp")}/loopat-api-e2e-${process.pid}`
 process.env.PORT ??= "0"
 process.env.LOOPAT_SERVE_PORT ??= "0"
 // Idle stop fast-ish so a hung background process from a failing test gets

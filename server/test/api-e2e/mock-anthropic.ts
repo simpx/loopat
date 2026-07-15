@@ -193,11 +193,12 @@ function allUserText(messages: AnthropicMessage[]): string {
   return parts.join("\n")
 }
 
-/** `turn = floor(messages.length / 2)`. After CC sends back a tool_result,
- * the messages array has grown by 2 (assistant w/ tool_use + user w/ tool_result),
- * so the next request to us increments the turn by 1. */
+/** Count completed assistant rounds. Claude Code may prepend extra user
+ * messages (for example system reminders), so messages.length / 2 is not a
+ * stable round index. Every completed model request contributes exactly one
+ * assistant message to the next request's history. */
 function turnIndex(messages: AnthropicMessage[]): number {
-  return Math.floor(messages.length / 2)
+  return messages.filter((message) => message.role === "assistant").length
 }
 
 /**
