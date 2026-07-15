@@ -5,7 +5,9 @@ import { Hono } from "hono"
 process.env.LOOPAT_HOME = `/tmp/loopat-answer-quality-${process.pid}`
 
 const HOME = process.env.LOOPAT_HOME
-const { buildAnswerQualityIntegration } = await import("../src/answer-quality-integration")
+const { buildAnswerQualityIntegration, executionStatus } = await import(
+  "../src/answer-quality-integration"
+)
 const { loopDir, loopHistoryPath, loopMetaPath } = await import("../src/paths")
 
 const distillRequests: Array<{ sourceId: string; payload: any }> = []
@@ -43,6 +45,9 @@ async function seedLoop(
   createdBy: string,
   createdAt: string,
   metadata?: Record<string, unknown>,
+  result: Record<string, unknown> = {
+    type: "result", subtype: "success", is_error: false, result: "gateway timed out",
+  },
 ): Promise<void> {
   await mkdir(loopDir(id), { recursive: true })
   await writeFile(
@@ -64,6 +69,7 @@ async function seedLoop(
           ],
         },
       },
+      result,
     ]
       .map(JSON.stringify)
       .join("\n") + "\n",
@@ -72,8 +78,13 @@ async function seedLoop(
 
 beforeAll(async () => {
   await rm(HOME, { recursive: true, force: true })
-  await seedLoop("loop-a", "alice", "2026-07-14T01:00:00.000Z")
-  await seedLoop("loop-b", "bob", "2026-07-13T01:00:00.000Z")
+  await seedLoop("loop-a", "alice", "2026-07-14T01:00:00.000Z", {
+    a2a_context_id: "ctx_a",
+  })
+  await seedLoop("loop-b", "bob", "2026-07-13T01:00:00.000Z", undefined, {
+    type: "result", subtype: "error_during_execution", is_error: true,
+    result: "request rejected",
+  })
   await seedLoop("distill-loop", "alice", "2026-07-15T01:00:00.000Z", {
     loop_kind: "distill",
   })
@@ -94,13 +105,17 @@ describe("Answer-quality feedback integration", () => {
     expect(response.status).toBe(200)
     const body = (await response.json()) as any
     expect(body.data).toHaveLength(1)
-    expect(body.data[0]).toMatchObject({ id: "loop-a", created_by: "alice" })
+    expect(body.data[0]).toMatchObject({
+      id: "loop-a", created_by: "alice", source_type: "a2a", execution_status: "success",
+    })
     expect(body).toMatchObject({ has_more: true, next_cursor: "loop-a" })
 
     const second = await app.request(
       `/api/integrations/answer-quality/loops?after=${body.next_cursor}`,
     )
-    expect(((await second.json()) as any).data[0]).toMatchObject({ id: "loop-b", created_by: "bob" })
+    expect(((await second.json()) as any).data[0]).toMatchObject({
+      id: "loop-b", created_by: "bob", source_type: "other", execution_status: "failed",
+    })
 
     const expiredWindow = await app.request(
       "/api/integrations/answer-quality/loops?after=loop-b&created_after=2026-07-14T00:00:00.000Z",
@@ -117,10 +132,19 @@ describe("Answer-quality feedback integration", () => {
   test("returns persisted evidence history without private thinking", async () => {
     const response = await app.request("/api/integrations/answer-quality/loops/loop-a")
     const body = (await response.json()) as any
-    expect(body.messages).toHaveLength(2)
+    expect(body.loop).toMatchObject({ source_type: "a2a", execution_status: "success" })
+    expect(body.messages).toHaveLength(3)
     expect(JSON.stringify(body.messages)).not.toContain("private reasoning")
     expect(JSON.stringify(body.messages)).not.toContain("secret")
     expect(JSON.stringify(body.messages)).toContain("gateway timed out")
+  })
+
+  test("treats a final-turn error followed by a synthetic result as failed", () => {
+    expect(executionStatus([
+      { type: "user", message: { role: "user", content: "diagnose" } },
+      { type: "error", message: "provider request failed" },
+      { type: "result" },
+    ])).toBe("failed")
   })
 
   test("starts corrective distill without storing a feedback record", async () => {

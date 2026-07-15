@@ -39,7 +39,26 @@ function rawLoopId(value: string): string {
   return value.startsWith(LOOP_PREFIX) ? value.slice(LOOP_PREFIX.length) : value
 }
 
-function loopView(meta: Awaited<ReturnType<typeof getLoop>> & {}): Record<string, unknown> {
+function sourceType(meta: LoopMeta): "a2a" | "other" {
+  return boundedText(meta.metadata?.a2a_context_id, 256) ? "a2a" : "other"
+}
+
+export function executionStatus(messages: unknown[]): "success" | "failed" | "incomplete" {
+  const lastUser = messages.findLastIndex(
+    (entry) => isRecord(entry) && entry.type === "user",
+  )
+  const turn = messages.slice(Math.max(lastUser, 0))
+  if (turn.some((entry) => isRecord(entry) && entry.type === "error")) return "failed"
+  const result = turn.findLast((entry) => isRecord(entry) && entry.type === "result")
+  if (!isRecord(result)) return "incomplete"
+  if (result.is_error === true || boundedText(result.subtype, 80).startsWith("error")) {
+    return "failed"
+  }
+  if (result.is_error === false || result.subtype === "success") return "success"
+  return "incomplete"
+}
+
+function loopView(meta: LoopMeta, history: unknown[]): Record<string, unknown> {
   return {
     id: meta.id,
     api_id: `${LOOP_PREFIX}${meta.id}`,
@@ -49,7 +68,14 @@ function loopView(meta: Awaited<ReturnType<typeof getLoop>> & {}): Record<string
     archived: meta.archived === true,
     profiles: meta.config?.profiles ?? [],
     repo: meta.repo ?? null,
+    source_type: sourceType(meta),
+    execution_status: executionStatus(history),
   }
+}
+
+async function evaluationHistory(loopId: string): Promise<unknown[]> {
+  const session = peekSession(loopId)
+  return session ? await session.getHistory() : await readHistoryFromDisk(loopId)
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
@@ -270,8 +296,11 @@ export function buildAnswerQualityIntegration(
     if (createdAfter) loops = loops.filter((loop) => new Date(loop.createdAt) >= createdAfter)
 
     const page = loops.slice(0, limit)
+    const data = await Promise.all(page.map(async (loop) => (
+      loopView(loop, await evaluationHistory(loop.id))
+    )))
     return c.json({
-      data: page.map(loopView),
+      data,
       next_cursor: page.length === limit && loops.length > limit ? page.at(-1)!.id : null,
       has_more: loops.length > limit,
     })
@@ -282,9 +311,9 @@ export function buildAnswerQualityIntegration(
     const meta = await getLoop(id)
     if (!meta) return c.json({ error: "not found" }, 404)
     const session = peekSession(id)
-    const history = session ? await session.getHistory() : await readHistoryFromDisk(id)
+    const history = await evaluationHistory(id)
     return c.json({
-      loop: loopView(meta),
+      loop: loopView(meta, history),
       busy: session?.isBusy() ?? false,
       messages: sanitizeHistoryForEvaluation(history),
     })
