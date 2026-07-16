@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test"
 import { chmod, mkdir, mkdtemp, readdir, rm } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
-import { assertLoopatHomeWritable } from "../src/home-preflight"
+import { assertLoopatDbHomeWritable, assertLoopatHomeWritable } from "../src/home-preflight"
 
 const roots: string[] = []
 
@@ -63,5 +63,16 @@ describe("LOOPAT_HOME writable preflight", () => {
     expect(stderr).toMatch(/uid=\d+ gid=\d+ groups=\[[\d,]*\]/)
     expect(stderr).toContain("create and delete files")
     expect((await readdir(home)).filter((entry) => entry.startsWith(".loopat-write-probe-"))).toEqual([])
+  })
+})
+
+describe("LOOPAT_DB_HOME writable preflight", () => {
+  test("creates a missing database directory and removes its probe", async () => {
+    const root = await testRoot()
+    const dbHome = join(root, "db")
+
+    await assertLoopatDbHomeWritable(dbHome)
+
+    expect(await readdir(dbHome)).toEqual([])
   })
 })

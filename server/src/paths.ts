@@ -10,6 +10,12 @@ import { fileURLToPath } from "node:url"
  */
 export const LOOPAT_HOME = process.env.LOOPAT_HOME ?? join(homedir(), ".loopat")
 
+/**
+ * SQLite databases can live outside LOOPAT_HOME when the workspace is on a
+ * filesystem that does not support SQLite locking, such as NFS v3 with nolock.
+ */
+export const LOOPAT_DB_HOME = process.env.LOOPAT_DB_HOME ?? LOOPAT_HOME
+
 // loopat code install dir (contains node_modules/, helper binaries the sandbox needs)
 // Computed from this file's path: server/src/paths.ts → loop/
 const __DIRNAME = dirname(fileURLToPath(import.meta.url))
@@ -89,9 +95,9 @@ export const loopTracePath = (id: string) => join(loopDir(id), "trace.jsonl")
 export const loopUsagePath = (id: string) => join(loopDir(id), "usage.jsonl")
 export const loopChatHistoryPath = (id: string) => join(loopDir(id), "chat_history.jsonl")
 
-export const chatDbPath = () => join(LOOPAT_HOME, "chat.db")
-export const usageDbPath = () => join(LOOPAT_HOME, "usage.db")
-export const toolEventsDbPath = () => join(LOOPAT_HOME, "tool-events.db")
+export const chatDbPath = () => join(LOOPAT_DB_HOME, "chat.db")
+export const usageDbPath = () => join(LOOPAT_DB_HOME, "usage.db")
+export const toolEventsDbPath = () => join(LOOPAT_DB_HOME, "tool-events.db")
 
 export const personalMemoryDir = (user: string) => join(personalDir(user), "memory")
 export const workspaceMemoryDir = () => join(workspaceNotesDir(), "memory")
