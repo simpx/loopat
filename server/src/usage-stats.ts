@@ -64,6 +64,8 @@ export type UsageStats = {
     bucket: string
     evkey: string
     tool?: string | null
+    /** true when this row is rolled up by bucket+evkey for overview rows. */
+    rollup?: boolean
     count: number
     successCount: number
     successRate: number  // 0..1, or NaN if count=0

@@ -162,3 +162,90 @@ describe("tool-events: successRate excludes ok=NULL rows", () => {
     expect(bash!.successRate).toBe(0.5)    // 1 success / 2 decided — not 1/3
   })
 })
+
+describe("tool-events: toolPerf includes bucket+evkey rollups", () => {
+  beforeAll(() => {
+    flushToolEvents()
+    const d = new Database(toolEventsDbPath())
+    d.exec("DELETE FROM tool_events")
+    d.close()
+  })
+
+  test("MCP server overview uses a combined perf row instead of the last tool row", async () => {
+    const base = Date.now()
+    recordEvent({
+      ts: base,
+      loopId: "loop_rollup",
+      user: "tester",
+      turnId: "turn_rollup",
+      seq: 0,
+      type: "tool_use",
+      tool: "mcp__spectrum-ops-mcp-server__sls_query",
+      bucket: "mcp",
+      evkey: "spectrum-ops-mcp-server",
+      toolUseId: "toolu_rollup_1",
+      durationMs: 100,
+      ok: 1,
+    })
+    recordEvent({
+      ts: base + 1,
+      loopId: "loop_rollup",
+      user: "tester",
+      turnId: "turn_rollup",
+      seq: 1,
+      type: "tool_use",
+      tool: "mcp__spectrum-ops-mcp-server__sls_query",
+      bucket: "mcp",
+      evkey: "spectrum-ops-mcp-server",
+      toolUseId: "toolu_rollup_2",
+      durationMs: 400,
+      ok: 0,
+    })
+    recordEvent({
+      ts: base + 2,
+      loopId: "loop_rollup",
+      user: "tester",
+      turnId: "turn_rollup",
+      seq: 2,
+      type: "tool_use",
+      tool: "mcp__spectrum-ops-mcp-server__authenticate",
+      bucket: "mcp",
+      evkey: "spectrum-ops-mcp-server",
+      toolUseId: "toolu_rollup_3",
+      durationMs: 0,
+      ok: 0,
+    })
+    recordEvent({
+      ts: base + 3,
+      loopId: "loop_rollup",
+      user: "tester",
+      turnId: "turn_rollup",
+      seq: 3,
+      type: "tool_use",
+      tool: "mcp__spectrum-ops-mcp-server__list_resources",
+      bucket: "mcp",
+      evkey: "spectrum-ops-mcp-server",
+      toolUseId: "toolu_rollup_4",
+      durationMs: 20,
+      // ok omitted: in-flight/backfilled row should not enter perf rate.
+    })
+
+    const stats = await aggregateUsageFromDb({})
+    expect(stats.toolCalls).toBe(4)
+    expect(stats.mcpByServer["spectrum-ops-mcp-server"]).toBe(4)
+
+    const rollup = stats.toolPerf.find((p) => p.bucket === "mcp" && p.evkey === "spectrum-ops-mcp-server" && p.rollup)
+    expect(rollup).toBeDefined()
+    expect(rollup!.tool).toBeNull()
+    expect(rollup!.count).toBe(3)
+    expect(rollup!.successCount).toBe(1)
+    expect(rollup!.successRate).toBeCloseTo(1 / 3)
+    expect(rollup!.p50).toBe(100)
+    expect(rollup!.p95).toBe(400)
+
+    const slsQuery = stats.toolPerf.find((p) => p.tool === "mcp__spectrum-ops-mcp-server__sls_query" && !p.rollup)
+    expect(slsQuery).toBeDefined()
+    expect(slsQuery!.count).toBe(2)
+    expect(slsQuery!.successCount).toBe(1)
+  })
+})
