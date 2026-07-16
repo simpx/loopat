@@ -65,6 +65,7 @@ import { createApiToken, listApiTokens, revokeApiToken, updateApiToken } from ".
 import { listSchedules, createSchedule, updateSchedule, deleteSchedule, runScheduleNow, startScheduler, type Schedule } from "./scheduler"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
 import { printBootstrapBanner, printReadyLine } from "./bootstrap"
+import { assertLoopatHomeWritable } from "./home-preflight"
 import { resolveProvider, loadExtensionProviders } from "./providers"
 import { ensureSandboxClaudeBinary } from "./claude-binary"
 import { serveHostExec, hostExecSocketPath } from "./host-exec"
@@ -4117,6 +4118,7 @@ const port = Number(process.env.PORT ?? 10001)
 const hostname = process.env.HOST ?? "127.0.0.1"
 
 // Fast, serve-critical init (must precede everything else).
+await assertLoopatHomeWritable()
 await ensureWorkspaceDirs()
 const cfg = await loadConfig()
 // Initialise chat DB. bootstrap user = first admin (if one exists) — only used
