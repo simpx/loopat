@@ -4,6 +4,7 @@
  * Controlled by OTEL_TRACES_EXPORTER env:
  *   - "console" → ConsoleSpanExporter (stdout)
  *   - "otlp"    → OTLP/HTTP exporter (Jaeger, Grafana Tempo, etc.)
+ *   - "file"    → JSONL file exporter ($OTEL_LOG_FILE_DIR/otel_traces.jsonl)
  *   - unset/"none" → noop tracer, zero overhead
  *
  * Import at the top of the entry point (before app code) so the
@@ -19,6 +20,7 @@ import { OTLPTraceExporter } from "@opentelemetry/exporter-trace-otlp-http"
 import { trace, SpanStatusCode, SpanKind, type Span, type Tracer, type Attributes } from "@opentelemetry/api"
 import { Resource } from "@opentelemetry/resources"
 import type { MiddlewareHandler } from "hono"
+import { FileSpanExporter } from "./file-span-exporter"
 
 const exporterName = (process.env.OTEL_TRACES_EXPORTER ?? "none").toLowerCase()
 
@@ -31,6 +33,13 @@ if (exporterName !== "none") {
   if (exporterName === "console") {
     // SimpleSpanProcessor for console: flush immediately so output appears inline.
     provider.addSpanProcessor(new SimpleSpanProcessor(new ConsoleSpanExporter()))
+  } else if (exporterName === "file") {
+    const logDirectory = process.env.OTEL_LOG_FILE_DIR?.trim()
+    if (!logDirectory) {
+      throw new Error("OTEL_LOG_FILE_DIR must be set when OTEL_TRACES_EXPORTER=file")
+    }
+    // Serialize local writes and append each completed span as one JSON line.
+    provider.addSpanProcessor(new SimpleSpanProcessor(new FileSpanExporter(logDirectory)))
   } else if (exporterName === "otlp") {
     // BatchSpanProcessor for network exporters: buffers spans, flushes in batches.
     provider.addSpanProcessor(

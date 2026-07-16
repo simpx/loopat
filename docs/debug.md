@@ -12,6 +12,16 @@ OTEL_TRACES_EXPORTER=console bun run dev:server
 
 每个 span 结束时会往 stdout 打一条 JSON，包含 `name`、`duration`（微秒）、`status` 等。创建一个 loop 就能看到输出。
 
+### 写入 JSONL 文件
+
+```bash
+OTEL_TRACES_EXPORTER=file \
+OTEL_LOG_FILE_DIR=/var/log/loopat \
+bun run dev:server
+```
+
+每个 span 会作为一行 JSON 追加到 `$OTEL_LOG_FILE_DIR/otel_traces.jsonl`。目录不存在时会自动创建，服务重启不会截断已有文件。启用 `file` 模式时必须设置 `OTEL_LOG_FILE_DIR`。
+
 ### 接 Jaeger
 
 ```bash
@@ -86,6 +96,7 @@ span 属性 `sandbox.image.source` / `loop.image.source` / `container.action` �
 ### 实现细节
 
 - `console` 模式用 `SimpleSpanProcessor`（同步 flush），方便调试
+- `file` 模式用 `SimpleSpanProcessor`，并串行追加 JSONL，进程退出时等待 pending write
 - `otlp` 模式用 `BatchSpanProcessor`（异步批量发送），适合生产
 - 进程退出时 `shutdownTracing()` 确保 pending span 被 flush
 - `withSpan()` helper 自动 `recordException` + `setStatus(ERROR)` + `span.end()`
