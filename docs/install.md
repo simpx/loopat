@@ -104,9 +104,22 @@ to the shared repos (separate `personal/` git initialized locally).
 | var | default | use |
 |---|---|---|
 | `LOOPAT_HOME` | `~/.loopat` | workspace directory. Single workspace per loopat instance — to run a second workspace, start another loopat with a different `LOOPAT_HOME`. URL/display name = basename minus leading dots (`~/.loopat` → `loopat`). |
+| `LOOPAT_DB_HOME` | `$LOOPAT_HOME` | directory for SQLite files (`chat.db`, `usage.db`, and `tool-events.db`). Set this to a unique local-disk directory when `LOOPAT_HOME` is on NFS or another filesystem without SQLite-compatible locking. |
 | `LOOPAT_USER` | `$USER` | active driver name; also where `personal/` lives |
 | `HOST` | `127.0.0.1` | server bind address. Set to `0.0.0.0` to accept connections from LAN / ngrok. Also passed to Vite dev server. |
 | `PORT` | `10001` | server port |
+
+When moving an existing workspace to NFS, stop loopat before copying its
+databases to local disk, then start it with both paths configured:
+
+```bash
+mkdir -p /var/lib/loopat/my-workspace-db
+cp "$LOOPAT_HOME"/*.db* /var/lib/loopat/my-workspace-db/
+export LOOPAT_DB_HOME=/var/lib/loopat/my-workspace-db
+```
+
+Use a different `LOOPAT_DB_HOME` for each loopat instance. Keep the copied
+`.db`, `.db-wal`, and `.db-shm` files together; SQLite manages them as one unit.
 
 ## Verifying it works
 

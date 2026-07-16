@@ -1,7 +1,7 @@
 /**
  * Chat module: SQLite-backed channels + 1:1 DMs.
  *
- * Storage of record is chat.db (bun:sqlite) at LOOPAT_HOME/chat.db.
+ * Storage of record is chat.db (bun:sqlite) at LOOPAT_DB_HOME/chat.db.
  * AI never reads the DB; when a loop is spawned from a chat conv, the
  * relevant messages are dumped to a per-loop jsonl snapshot at
  * loops/<id>/context/chat/<convId>.jsonl (last 1024 messages).
@@ -61,8 +61,7 @@ let _db: Database | null = null
 function db(): Database {
   if (_db) return _db
   const path = chatDbPath()
-  // mkdir parent in case LOOPAT_HOME doesn't exist yet (bootstrap order).
-  // ensureWorkspaceDirs runs before chat is used, but be defensive.
+  // The startup preflight creates and verifies the database directory.
   const d = new Database(path, { create: true })
   d.exec(`
     PRAGMA journal_mode = WAL;
