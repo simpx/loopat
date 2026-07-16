@@ -2047,6 +2047,7 @@ export type DingTalkBinding = {
   loopatToken: string | null          // masked (la_***xxxx)
   loopatProfiles: string | null        // JSON array string, e.g. '["default"]'
   loopatVault: string | null
+  loopatRepo?: string | null           // comma-separated repo names; absent on older gateways
   enabled: boolean
   creatorId: string
   creatorName: string | null
@@ -2063,6 +2064,7 @@ export type DingTalkBindingInput = {
   /** array; serialized to a JSON array string by the backend proxy */
   loopatProfiles?: string[]
   loopatVault?: string
+  loopatRepo?: string
 }
 
 export type DingTalkBindingPatch = Partial<{
@@ -2072,6 +2074,7 @@ export type DingTalkBindingPatch = Partial<{
   dingtalkClientSecret: string
   loopatProfiles: string[]
   loopatVault: string
+  loopatRepo: string
 }>
 
 export type DingTalkBindingCreateResult = {

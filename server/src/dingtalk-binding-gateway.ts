@@ -276,6 +276,7 @@ export async function createDingTalkBindingAsUser(
     description?: string
     loopatProfiles?: string
     loopatVault?: string
+    loopatRepo?: string
   },
 ): Promise<{ status: number; json: unknown; tokenId?: string; tokenOrphaned?: boolean }> {
   const userId = getRequestUserId(c)
@@ -306,6 +307,7 @@ export async function createDingTalkBindingAsUser(
   if (fields.description) body.description = fields.description
   if (fields.loopatProfiles) body.loopatProfiles = fields.loopatProfiles
   if (fields.loopatVault) body.loopatVault = fields.loopatVault
+  if (fields.loopatRepo) body.loopatRepo = fields.loopatRepo
 
   const result = await bindingGatewayCall(c, { method: "POST", bizpath: "/bindings", body })
   // Business success requires full 2xx AND no { success: false } in body.
@@ -379,6 +381,7 @@ export function pickBindingFields(
   dingtalkClientSecret?: string
   loopatProfiles?: string
   loopatVault?: string
+  loopatRepo?: string
 } {
   const out: Record<string, string> = {}
   const str = (v: unknown): string | undefined =>
@@ -392,6 +395,7 @@ export function pickBindingFields(
   pick("dingtalkClientId", "dingtalkClientId")
   pick("dingtalkClientSecret", "dingtalkClientSecret")
   pick("loopatVault", "loopatVault")
+  pick("loopatRepo", "loopatRepo")
 
   const profilesStr = normalizeLoopatProfiles(body.loopatProfiles)
   if (profilesStr !== undefined) out.loopatProfiles = profilesStr

@@ -15,8 +15,9 @@ import { mkdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 
 process.env.LOOPAT_HOME ??= `/tmp/loopat-binding-gw-${process.pid}`
-process.env.PORT = "0"
-process.env.LOOPAT_SERVE_PORT = "0"
+process.env.PORT = String(20_000 + (process.pid % 20_000))
+process.env.LOOPAT_SERVE_PORT = String(40_000 + (process.pid % 20_000))
+process.env.LOOPAT_SKIP_SANDBOX_IMAGE = "1"
 // Ensure binding gateway is "configured" by providing AK/SK
 process.env.LOOPAT_AGENT_GATEWAY_AK = "test_ak_000"
 process.env.LOOPAT_AGENT_GATEWAY_SK = "test_sk_000"
@@ -35,7 +36,7 @@ await writeFile(join(HOME, "config.json"), JSON.stringify({
 
 const { app } = await import("../src/index")
 const { createUser, createSession, COOKIE_NAME } = await import("../src/auth")
-const { _resetDingTalkBindingGatewayState } = await import("../src/dingtalk-binding-gateway")
+const { _resetDingTalkBindingGatewayState, pickBindingFields } = await import("../src/dingtalk-binding-gateway")
 const { dismissOnboarding } = await import("../src/loops")
 
 const USER = "binding-test-user"
@@ -73,6 +74,47 @@ function mockFetch(status: number, body: unknown) {
   }) as any
   return () => { globalThis.fetch = original }
 }
+
+describe("binding field allowlist", () => {
+  test("preserves a comma-separated multi-repo selection", () => {
+    expect(pickBindingFields({ loopatRepo: "frontend,backend" })).toEqual({
+      loopatRepo: "frontend,backend",
+    })
+  })
+
+  test("preserves an empty repo value so update can clear the selection", () => {
+    expect(pickBindingFields({ loopatRepo: "" })).toEqual({ loopatRepo: "" })
+  })
+})
+
+describe("binding repo forwarding", () => {
+  test("forwards the multi-repo selection when creating a binding", async () => {
+    const original = globalThis.fetch
+    globalThis.fetch = (async (_input: RequestInfo | URL, init?: RequestInit) => {
+      const body = JSON.parse(String(init?.body))
+      expect(body.loopatRepo).toBe("frontend,backend")
+      return new Response(JSON.stringify({ success: true, content: { id: 43, name: "repo-bot" } }), {
+        status: 200,
+        headers: { "content-type": "application/json" },
+      })
+    }) as typeof fetch
+    try {
+      const r = await app.request("/api/dingtalk-bindings", {
+        method: "POST",
+        headers: { "content-type": "application/json", ...cookieHeader() },
+        body: JSON.stringify({
+          name: "repo-bot",
+          dingtalkClientId: "client123",
+          dingtalkClientSecret: "secret456",
+          loopatRepo: "frontend,backend",
+        }),
+      })
+      expect(r.status).toBe(200)
+    } finally {
+      globalThis.fetch = original
+    }
+  })
+})
 
 // ─── P0: Create returns 200 + success:false → tokenOrphaned=true ────────────
 
