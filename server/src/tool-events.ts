@@ -319,21 +319,27 @@ async function aggregateUsageFromDbImpl(opts: { since?: number | null; until?: n
   const perfRows = d.prepare(
     `SELECT bucket, evkey, tool, ok, duration_ms FROM tool_events WHERE ${W} AND ok IS NOT NULL`,
   ).all(params) as any[]
-  const perfGroups: Record<string, { bucket: string; evkey: string; tool?: string; count: number; successCount: number; durations: number[] }> = {}
-  for (const r of perfRows) {
-    const key = `${r.bucket}|${r.evkey}|${r.tool ?? ""}`
-    if (!perfGroups[key]) perfGroups[key] = { bucket: r.bucket, evkey: r.evkey, tool: r.tool ?? undefined, count: 0, successCount: 0, durations: [] }
+  const perfGroups: Record<string, { bucket: string; evkey: string; tool?: string | null; rollup?: boolean; count: number; successCount: number; durations: number[] }> = {}
+  const addPerfRow = (r: any, rollup: boolean) => {
+    const key = rollup ? `rollup|${r.bucket}|${r.evkey}` : `tool|${r.bucket}|${r.evkey}|${r.tool ?? ""}`
+    if (!perfGroups[key]) perfGroups[key] = { bucket: r.bucket, evkey: r.evkey, tool: rollup ? null : (r.tool ?? null), rollup, count: 0, successCount: 0, durations: [] }
     const g = perfGroups[key]
     g.count++
     if (r.ok === 1) g.successCount++
     if (typeof r.duration_ms === "number") g.durations.push(r.duration_ms)
+  }
+  for (const r of perfRows) {
+    // Keep per-tool rows for drilldown/backward compatibility, and add a
+    // bucket+evkey rollup row for overview lists such as MCP-by-server.
+    addPerfRow(r, false)
+    addPerfRow(r, true)
   }
   const toolPerf = Object.values(perfGroups).map((g) => {
     const sorted = g.durations.sort((a, b) => a - b)
     const p50 = sorted.length ? sorted[Math.floor(sorted.length * 0.5)] : null
     const p95 = sorted.length ? sorted[Math.floor(sorted.length * 0.95)] : null
     return {
-      bucket: g.bucket, evkey: g.evkey, tool: g.tool ?? null,
+      bucket: g.bucket, evkey: g.evkey, tool: g.tool ?? null, rollup: g.rollup === true,
       count: g.count, successCount: g.successCount,
       successRate: g.count ? g.successCount / g.count : NaN,
       p50, p95,

@@ -94,7 +94,7 @@ export function rateBarColor(rate: number | undefined): string {
   return "bg-red-500"
 }
 
-export type PerfLookup = Record<string, { successRate: number; p50: number | null; p95: number | null; successCount: number }>
+export type PerfLookup = Record<string, { count: number; successRate: number; p50: number | null; p95: number | null; successCount: number }>
 
 /** Inline histogram (no modal wrapper). Accepts custom bins. */
 export function PerfHistogram({ name, durations, count, successCount, bins: customBins }: {

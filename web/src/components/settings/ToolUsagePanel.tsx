@@ -43,7 +43,7 @@ function CountRows({ data, empty, bucket, perfLookup, onPerfClick }: {
             </div>
             <span className="text-[12px] tabular-nums text-gray-900 w-8 text-right shrink-0">{count}</span>
             {perf ? (
-              <div className="flex items-center gap-2 shrink-0 w-36 justify-end" title={`success ${perf.successCount}/${count}, P50 ${fmtMs(perf.p50)}, P95 ${fmtMs(perf.p95)}`}>
+              <div className="flex items-center gap-2 shrink-0 w-36 justify-end" title={`success ${perf.successCount}/${perf.count} with results, total calls ${count}, P50 ${fmtMs(perf.p50)}, P95 ${fmtMs(perf.p95)}`}>
                 <span className="text-[10px] tabular-nums text-gray-500 w-14 text-right">success {Number.isFinite(rate) ? (rate! * 100).toFixed(0) : "—"}%</span>
                 <div className="flex flex-col gap-0.5 w-16">
                   <span className="text-[10px] tabular-nums text-gray-700 text-right">P50 {fmtMs(perf.p50)}</span>
@@ -107,8 +107,12 @@ export function ToolUsagePanel() {
 
   const perfLookup = useMemo<PerfLookup>(() => {
     const m: PerfLookup = {}
-    for (const p of stats?.toolPerf ?? []) {
-      m[p.evkey] = { successRate: p.successRate, p50: p.p50, p95: p.p95, successCount: p.successCount }
+    const rows = stats?.toolPerf ?? []
+    const rollups = rows.filter((p) => p.rollup)
+    for (const p of rollups.length ? rollups : rows) {
+      const next = { count: p.count, successRate: p.successRate, p50: p.p50, p95: p.p95, successCount: p.successCount }
+      const prev = m[p.evkey]
+      if (!prev || next.count > prev.count) m[p.evkey] = next
     }
     return m
   }, [stats])

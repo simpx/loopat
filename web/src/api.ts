@@ -1229,6 +1229,7 @@ export type UsageStats = {
     bucket: string
     evkey: string
     tool?: string | null
+    rollup?: boolean
     count: number
     successCount: number
     successRate: number
