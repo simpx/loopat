@@ -689,6 +689,19 @@ async function runPodman(
   })
 }
 
+async function imageExists(image: string): Promise<boolean> {
+  const result = await runPodman(["image", "exists", image], { allowFail: true })
+  if (result.code === 0) return true
+  if (result.code === 1) return false
+
+  const detail = result.stderr.trim() || result.stdout.trim() || "no error output"
+  let message = `podman image exists failed for ${image} (exit ${result.code}): ${detail}`
+  if (/invalid internal status/i.test(detail)) {
+    message += "\nPodman local storage may be inconsistent. After stopping affected containers, run `podman system migrate`, or restart the host. Loopat will not run recovery automatically."
+  }
+  throw new Error(message)
+}
+
 export type PodmanProbeResult = {
   ok: boolean
   version?: string
@@ -754,8 +767,7 @@ export async function ensureSandboxImage(opts?: { onProgress?: (msg: string) => 
     const hash = await baseContainerfileHash()
     const hashTag = `loopat-sandbox-${hash}:latest`
 
-    const present = await runPodman(["image", "exists", hashTag], { allowFail: true })
-    if (present.code === 0) {
+    if (await imageExists(hashTag)) {
       // Re-tag so the unversioned SANDBOX_IMAGE name always points at the
       // latest built version.
       await runPodman(["tag", hashTag, SANDBOX_IMAGE], { allowFail: true })
@@ -884,8 +896,7 @@ export async function ensureLoopImage(loopId: string, opts?: { onProgress?: (msg
 
   const built = withSpan("ensureLoopImage", async (span) => {
     span.setAttribute("loop.id", loopId.slice(0, 8))
-    const present = await runPodman(["image", "exists", tag], { allowFail: true })
-    if (present.code === 0) {
+    if (await imageExists(tag)) {
       span.setAttribute("loop.image.source", "cached")
       _loopWarnings.delete(loopId)
       return tag
