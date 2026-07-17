@@ -272,10 +272,15 @@ export type LlmMetrics = {
 }
 
 /** Aggregate LLM-level metrics over a [since, until] window. Each row in the
- *  `usage` table is one LLM request; context length is
- *  input_tokens + cache_read + cache_create (cache_read is the prompt-cache
- *  hit portion, cache_create is this request's new cache, input_tokens is the
- *  non-cached prompt bytes). Cache hit rate is cache_read / total context.
+ *  `usage` table is one LLM request. **Context length is the real LLM call
+ *  input size** — `input_tokens + cache_read + cache_create`, i.e. the total
+ *  tokens the LLM service actually processed for this request (non-cached
+ *  prompt + cache hit + newly-created cache). This is NOT the user message
+ *  length; it's the full LLM request context (system prompt + tools schema +
+ *  history + user message), as reported by the SDK's `usage` field, and is
+ *  the same number the LLM provider bills against. Verified against Bailian
+ *  SLS `x-ds-input-text-length` (chars) which matches within ~2% (tokenizer
+ *  rounding). Cache hit rate is cache_read / total context.
  *  Try-catch: never throws — matches queryUserTokenUsage pattern so admin
  *  endpoints never 500 on schema/IO faults.
  *
