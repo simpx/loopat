@@ -272,15 +272,23 @@ export type LlmMetrics = {
 }
 
 /** Aggregate LLM-level metrics over a [since, until] window. Each row in the
- *  `usage` table is one LLM request. **Context length is the real LLM call
- *  input size** — `input_tokens + cache_read + cache_create`, i.e. the total
- *  tokens the LLM service actually processed for this request (non-cached
- *  prompt + cache hit + newly-created cache). This is NOT the user message
- *  length; it's the full LLM request context (system prompt + tools schema +
- *  history + user message), as reported by the SDK's `usage` field, and is
- *  the same number the LLM provider bills against. Verified against Bailian
- *  SLS `x-ds-input-text-length` (chars) which matches within ~2% (tokenizer
- *  rounding). Cache hit rate is cache_read / total context.
+ *  `usage` table is one LLM API call (assistant message, deduped by
+ *  message.id). **Context length = `input_tokens`** — the total input size
+ *  the LLM service processed for this call (system prompt + tools schema +
+ *  history + user message + cache portion). Anthropic's `message.usage.input_tokens`
+ *  from the message_start event is the full request size, NOT the non-cached
+ *  input — so do NOT add `cache_read + cache_create`, they're subsets of
+ *  input_tokens and adding them double-counts.
+ *
+ *  Prior bug: read `result.usage` (turn-level cumulative) which sums all
+ *  API calls in a turn (~15/turn) → p95 ballooned to 4M+. Switching to
+ *  per-API-call assistant.message.usage.input_tokens gives real single-call
+ *  context (verified < 1M on pre-loopat, matches Bailian SLS).
+ *
+ *  Cache hit rate: cache_read / input_tokens (cache portion over total input).
+ *  If the provider doesn't return cache_read (e.g. deepseek-v4-flash locally),
+ *  cacheHitRate is 0.
+ *
  *  Try-catch: never throws — matches queryUserTokenUsage pattern so admin
  *  endpoints never 500 on schema/IO faults.
  *
@@ -304,23 +312,21 @@ export function queryLlmMetrics(opts: { since?: number | null; until?: number | 
     if (opts.userNeq) { where.push("user != $userNeq"); params.$userNeq = opts.userNeq }
     const W = where.length ? `WHERE ${where.join(" AND ")}` : ""
 
-    // COUNT + SUM in one query — cheap.
+    // ctx = input_tokens (total input including cache portion). Do NOT add
+    // cache_read + cache_create — they're subsets of input_tokens.
     const agg = d.prepare(`
-      SELECT COUNT(*)                                     AS cnt,
-             COALESCE(SUM(input_tokens + cache_read + cache_create), 0) AS total_ctx,
-             COALESCE(SUM(cache_read), 0)                AS cache_read_sum
+      SELECT COUNT(*)                          AS cnt,
+             COALESCE(SUM(input_tokens), 0)    AS total_ctx,
+             COALESCE(SUM(cache_read), 0)      AS cache_read_sum
       FROM usage ${W}
     `).get(params) as { cnt: number; total_ctx: number; cache_read_sum: number } | undefined
     const cnt = Number(agg?.cnt ?? 0)
     const totalCtx = Number(agg?.total_ctx ?? 0)
     const cacheReadSum = Number(agg?.cache_read_sum ?? 0)
 
-    // SQLite has no native percentile — pull ctx-per-row into JS and sort.
-    // Data volume is modest: one row per LLM request, admin windows cover
-    // days–months but still O(k). P50/P95 use the same ctx definition as the
-    // SUM above so avg and percentiles are consistent.
+    // SQLite has no native percentile — pull input_tokens per row into JS.
     const ctxRows = d.prepare(
-      `SELECT (input_tokens + cache_read + cache_create) AS ctx FROM usage ${W}`,
+      `SELECT input_tokens AS ctx FROM usage ${W}`,
     ).all(params) as Array<{ ctx: number }>
     const ctxs = ctxRows
       .map((r) => Number(r.ctx))

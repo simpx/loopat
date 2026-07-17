@@ -389,6 +389,10 @@ class LoopSession {
   private traceUser = ""
   private traceProfiles: string[] = []
   private usageSession = 0
+  /** Dedup set for persistUsage — SDK emits one assistant message per content
+   *  block (thinking + text + tool_use) all sharing the same message.id and
+   *  usage from message_start. We persist only the first one per message.id. */
+  private persistedUsageMsgIds: Set<string> = new Set()
   private currentDriver: string | null = null
   private gateway: LoopGateway | null = null
   private gatewayUpstream: string | null = null
@@ -1221,7 +1225,7 @@ class LoopSession {
           this.history.push(msg)
           this.persist(msg)
         }
-        if (msg.type === "result" && (msg as any).usage) {
+        if (msg.type === "assistant" && (msg as any).message?.usage && (msg as any).message?.id) {
           this.persistUsage(msg as any)
         }
         // Refresh LRU timestamp ONLY on turn-end (result), not every chunk.
@@ -1307,41 +1311,58 @@ class LoopSession {
     })
   }
 
-  /** Persist one LLM request's usage to usage.jsonl (L1) + usage.db (L2).
+  /** Persist one LLM API call's usage to usage.jsonl (L1) + usage.db (L2).
    *
-   *  ⚠️ Use `msg.usage` (single-turn, snake_case: input_tokens /
-   *  cache_read_input_tokens / cache_creation_input_tokens / output_tokens),
-   *  NOT `msg.modelUsage` (camelCase, cumulative across the whole session).
-   *  modelUsage accumulates per-model totals across turns, so writing it on
-   *  every result msg double-counts: turn 2's row re-adds turn 1's cache_read,
-   *  turn 3's row re-adds turns 1+2, … — p95 context length balloons past the
-   *  model's context window (observed 4.17M on pre-loopat with a 1M model).
-   *  `msg.usage` is this turn's own usage, fresh per result msg.
+   *  Source: `assistant` message's `message.usage` (BetaUsage, snake_case).
+   *  NOT `result` message's `usage` — that's the turn-level total (a turn
+   *  typically makes 10-15 internal API calls; result.usage sums them all,
+   *  so ctx balloons to several M, exceeding the model's context window).
+   *  assistant.message.usage is per-API-call: one row per real LLM request.
    *
-   *  model name: result msg has no top-level `model` field, so take it from
-   *  `modelUsage`'s single key (one model per turn in the common case). If
-   *  modelUsage is empty/missing, fall back to "unknown". */
-  private persistUsage(msg: { usage?: any; modelUsage?: Record<string, any> }) {
-    const ts = new Date().toISOString()
-    const user = this.currentDriver ?? "unknown"
-    const u = msg.usage
-    if (!u) return
+   *  Dedup by `message.id`: SDK emits one assistant message per content block
+   *  (thinking, text, tool_use) but they share the same message.id and usage
+   *  (from the Anthropic message_start event). Without dedup the same API
+   *  call would be written 2-3 times, over-counting input tokens.
+   *
+   *  ctx = input_tokens (total input including cache portion — message_start's
+   *  input_tokens is the full request size, NOT the non-cached input). Do NOT
+   *  add cache_read + cache_create: they're subsets of input_tokens, adding
+   *  them double-counts. cache_read/cache_create are still written as fields
+   *  for cacheHitRate = cache_read / input_tokens.
+   *
+   *  Model name: from `message.model` (BetaMessage has a top-level model).
+   *
+   *  Historical note: this is the second fix. The first (commit 7b615f0)
+   *  switched from `modelUsage` (session-cumulative) to `result.usage`
+   *  (turn-cumulative) — removed cross-turn accumulation but kept in-turn
+   *  accumulation. This fix goes one level deeper: per-API-call. */
+  private persistUsage(msg: { message?: { usage?: any; id?: string; model?: string } }) {
+    const m = msg.message
+    if (!m?.usage || !m.id) return
+    // Dedup by message.id — SDK emits one assistant msg per content block,
+    // all sharing the same message.id and usage from message_start.
+    if (this.persistedUsageMsgIds.has(m.id)) return
+    this.persistedUsageMsgIds.add(m.id)
+    // Cap the set to avoid unbounded growth on long-running loops (10k turns
+    // × 15 API calls = 150k ids; trim oldest when over the cap).
+    if (this.persistedUsageMsgIds.size > 10000) {
+      const first = this.persistedUsageMsgIds.values().next().value
+      if (first) this.persistedUsageMsgIds.delete(first)
+    }
+    const u = m.usage
     const input = u.input_tokens ?? 0
     const output = u.output_tokens ?? 0
     if (input === 0 && output === 0) return
-    // Single-model per turn is the common case (main + subagents of the same
-    // model). Multi-model turns (e.g. haiku subagent under opus main) would
-    // merge into one row attributed to the first modelUsage key — acceptable
-    // approximation for the admin-level aggregate, and avoids the cumulative
-    // double-count from reading modelUsage's values.
-    const model = Object.keys(msg.modelUsage ?? {})[0] ?? "unknown"
     const entry: UsageEntry = {
-      ts,
+      ts: new Date().toISOString(),
       loopId: this.id,
-      user,
-      model,
+      user: this.currentDriver ?? "unknown",
+      model: m.model ?? "unknown",
       input,
       output,
+      // BetaUsage cache fields are optional; absent when the model/provider
+      // doesn't return them (e.g. deepseek-v4-flash locally). Written for
+      // cacheHitRate; NOT added to ctx (input_tokens already includes them).
       cacheRead: u.cache_read_input_tokens ?? 0,
       cacheCreate: u.cache_creation_input_tokens ?? 0,
       session: this.usageSession,
