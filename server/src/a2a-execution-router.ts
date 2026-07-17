@@ -319,6 +319,10 @@ function classify(text: string, requestIds: string[], skillId: string | undefine
   return { intent: "general", confidence: 0 }
 }
 
+function requiresModelAnchor(intent: A2AExecutionIntent): boolean {
+  return intent === "throttling_analysis"
+}
+
 function missingFor(intent: A2AExecutionIntent, models: string[], requestIds: string[], timeRange?: string): string[] {
   switch (intent) {
     case "model_availability":
@@ -516,6 +520,10 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
   const timeRange = extractTimeRange(text)
   const audience = inferAudience(context)
   let { intent, confidence } = classify(text, requestIds, skillId)
+  if (requiresModelAnchor(intent) && models.length === 0) {
+    intent = "general"
+    confidence = 0
+  }
   const missingParams = missingFor(intent, models, requestIds, timeRange)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
