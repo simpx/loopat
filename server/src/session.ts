@@ -1221,7 +1221,7 @@ class LoopSession {
           this.history.push(msg)
           this.persist(msg)
         }
-        if (msg.type === "result" && (msg as any).modelUsage) {
+        if (msg.type === "result" && (msg as any).usage) {
           this.persistUsage(msg as any)
         }
         // Refresh LRU timestamp ONLY on turn-end (result), not every chunk.
@@ -1307,32 +1307,50 @@ class LoopSession {
     })
   }
 
-  private persistUsage(msg: { modelUsage: Record<string, any> }) {
+  /** Persist one LLM request's usage to usage.jsonl (L1) + usage.db (L2).
+   *
+   *  ⚠️ Use `msg.usage` (single-turn, snake_case: input_tokens /
+   *  cache_read_input_tokens / cache_creation_input_tokens / output_tokens),
+   *  NOT `msg.modelUsage` (camelCase, cumulative across the whole session).
+   *  modelUsage accumulates per-model totals across turns, so writing it on
+   *  every result msg double-counts: turn 2's row re-adds turn 1's cache_read,
+   *  turn 3's row re-adds turns 1+2, … — p95 context length balloons past the
+   *  model's context window (observed 4.17M on pre-loopat with a 1M model).
+   *  `msg.usage` is this turn's own usage, fresh per result msg.
+   *
+   *  model name: result msg has no top-level `model` field, so take it from
+   *  `modelUsage`'s single key (one model per turn in the common case). If
+   *  modelUsage is empty/missing, fall back to "unknown". */
+  private persistUsage(msg: { usage?: any; modelUsage?: Record<string, any> }) {
     const ts = new Date().toISOString()
     const user = this.currentDriver ?? "unknown"
-    const entries: UsageEntry[] = []
-    for (const [model, u] of Object.entries(msg.modelUsage)) {
-      const input = u?.inputTokens ?? 0
-      const output = u?.outputTokens ?? 0
-      if (input === 0 && output === 0) continue
-      entries.push({
-        ts,
-        loopId: this.id,
-        user,
-        model,
-        input,
-        output,
-        cacheRead: u?.cacheReadInputTokens ?? 0,
-        cacheCreate: u?.cacheCreationInputTokens ?? 0,
-        session: this.usageSession,
-        turnId: this.lastTraceTurnId || undefined,
-      })
+    const u = msg.usage
+    if (!u) return
+    const input = u.input_tokens ?? 0
+    const output = u.output_tokens ?? 0
+    if (input === 0 && output === 0) return
+    // Single-model per turn is the common case (main + subagents of the same
+    // model). Multi-model turns (e.g. haiku subagent under opus main) would
+    // merge into one row attributed to the first modelUsage key — acceptable
+    // approximation for the admin-level aggregate, and avoids the cumulative
+    // double-count from reading modelUsage's values.
+    const model = Object.keys(msg.modelUsage ?? {})[0] ?? "unknown"
+    const entry: UsageEntry = {
+      ts,
+      loopId: this.id,
+      user,
+      model,
+      input,
+      output,
+      cacheRead: u.cache_read_input_tokens ?? 0,
+      cacheCreate: u.cache_creation_input_tokens ?? 0,
+      session: this.usageSession,
+      turnId: this.lastTraceTurnId || undefined,
     }
-    if (entries.length === 0) return
-    appendLoopUsage(this.id, entries).catch((e) => {
+    appendLoopUsage(this.id, [entry]).catch((e) => {
       console.error("[loopat] usage.jsonl write failed", e)
     })
-    try { insertUsageDb(entries) } catch (e) {
+    try { insertUsageDb([entry]) } catch (e) {
       console.error("[loopat] usage.db insert failed", e)
     }
   }
