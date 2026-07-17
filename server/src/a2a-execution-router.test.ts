@@ -190,6 +190,20 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("internal SRE answer")
   })
 
+  test("uses the internal quota skill as the throttling routing contract", () => {
+    const route = routeA2ATurn("分析 glm-5.2 这个账号的限制情况", {
+      skillId: "quota_throttling_diagnose",
+      cardName: "Bailian-SRE",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("throttling_analysis")
+    expect(route.audience).toBe("internal")
+    expect(route.profile).toBe("sre-diagnostics")
+    expect(route.mode).toBe("fast_path")
+    expect(route.executionPolicy?.label).toBe("a2a-route:sre-diagnostics:throttling_analysis")
+  })
+
   test("customer card wins over an accidentally internal skill id", () => {
     const route = routeA2ATurn("对比 us-east-1 和 cn-beijing 的 glm-5.2 首包耗时", {
       skillId: "sls_log_query",

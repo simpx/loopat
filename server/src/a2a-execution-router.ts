@@ -137,9 +137,11 @@ const INTERNAL_SRE_SKILLS = new Set([
   "ops_knowledge",
   "transfer_task_diagnose",
   "incident_triage",
+  "quota_throttling_diagnose",
   "spectrum_oncall_triage",
   "spectrum_trace_analysis",
   "troubleshoot_finetune_pre",
+  "uniops",
 ])
 
 const SKILL_INTENTS: Record<string, A2AExecutionIntent | "classify"> = {
@@ -149,6 +151,7 @@ const SKILL_INTENTS: Record<string, A2AExecutionIntent | "classify"> = {
   service_status_check: "model_availability",
   sls_log_query: "classify",
   incident_triage: "classify",
+  quota_throttling_diagnose: "throttling_analysis",
   model_behavior_help: "classify",
   access_config_help: "general",
   platform_concept_qa: "general",
@@ -158,6 +161,7 @@ const SKILL_INTENTS: Record<string, A2AExecutionIntent | "classify"> = {
   transfer_task_diagnose: "general",
   spectrum_oncall_triage: "general",
   troubleshoot_finetune_pre: "general",
+  uniops: "general",
 }
 
 function unique(values: string[]): string[] {
