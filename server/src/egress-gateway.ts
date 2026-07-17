@@ -81,7 +81,15 @@ export function startLoopGateway(loopId: string, upstream: string, trace = false
       }
       // Tee: clone for the trace (async, non-blocking), stream original to loop
       // so SSE passes through unbuffered. Drop content-encoding (we un-gzip'd).
-      if (trace) res.clone().text().then((b) => record(loopId, { turn, hasKey: !!key, keyPrefix: key.slice(0, 4), method: req.method, target, status: res.status, durMs: Date.now() - t0, reqBody: trunc(reqBody), respBody: trunc(b) })).catch(() => {})
+      // Always capture upstream x-request-id (Bailian's per-request ID lives in
+      // the response header, not the body) so we can cross-reference SLS even
+      // when trace is off — it's one header read, no body buffering.
+      const requestId = res.headers.get("x-request-id") || res.headers.get("request-id") || null
+      if (trace) {
+        res.clone().text().then((b) => record(loopId, { turn, hasKey: !!key, keyPrefix: key.slice(0, 4), method: req.method, target, status: res.status, durMs: Date.now() - t0, requestId, reqBody: trunc(reqBody), respBody: trunc(b) })).catch(() => {})
+      } else {
+        record(loopId, { turn, hasKey: !!key, keyPrefix: key.slice(0, 4), method: req.method, target, status: res.status, durMs: Date.now() - t0, requestId }).catch(() => {})
+      }
       const out = new Headers(res.headers); out.delete("content-encoding"); out.delete("content-length")
       return new Response(res.body, { status: res.status, headers: out })
     },

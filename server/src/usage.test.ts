@@ -19,7 +19,7 @@ import { Database } from "bun:sqlite"
 process.env.LOOPAT_HOME ??= `/tmp/loopat-usage-${process.pid}`
 await mkdir(process.env.LOOPAT_HOME, { recursive: true })
 
-const { insertUsageDb, queryWorkspaceTokenUsage } = await import("./usage")
+const { insertUsageDb, queryWorkspaceTokenUsage, queryLlmMetrics, rebuildUsageDb } = await import("./usage")
 const { usageDbPath } = await import("./paths")
 
 afterAll(() => {})
@@ -81,5 +81,68 @@ describe("usage.ts: db() backfills turn_id on legacy DBs", () => {
     const idx = verify.prepare("SELECT name FROM sqlite_master WHERE type='index' AND name='idx_usage_turn'").get() as { name: string } | null
     expect(idx?.name).toBe("idx_usage_turn")
     verify.close()
+  })
+})
+
+describe("usage.ts: queryLlmMetrics aggregates LLM-level stats", () => {
+  beforeAll(async () => {
+    // Isolate from the legacy-DB rows inserted above. rebuildUsageDb uses the
+    // module's own db() connection so the DELETE is visible to subsequent
+    // queries (same WAL connection — no cross-connection snapshot skew).
+    await rebuildUsageDb([])
+  })
+
+  test("aggregates request count, avg/P50/P95 context, cache hit rate", () => {
+    const now = Date.now()
+    const iso = (msAgo: number) => new Date(now - msAgo).toISOString()
+    // 4 rows in window. ctx = input + cache_read + cache_create.
+    // Row ctx: [1000, 2000, 3000, 4000]. cache_read: [0, 1000, 0, 2000].
+    insertUsageDb([
+      { ts: iso(60_000),  loopId: "l1", user: "u1", model: "m", input: 1000, output: 0, cacheRead: 0,    cacheCreate: 0, session: 1, turnId: "t1" },
+      { ts: iso(120_000), loopId: "l1", user: "u1", model: "m", input: 1000, output: 0, cacheRead: 1000, cacheCreate: 0, session: 1, turnId: "t2" },
+      { ts: iso(180_000), loopId: "l1", user: "u1", model: "m", input: 3000, output: 0, cacheRead: 0,    cacheCreate: 0, session: 1, turnId: "t3" },
+      { ts: iso(240_000), loopId: "l1", user: "u1", model: "m", input: 2000, output: 0, cacheRead: 2000, cacheCreate: 0, session: 1, turnId: "t4" },
+    ])
+
+    const r = queryLlmMetrics({ since: now - 300_000, until: now })
+    expect(r.requestCount).toBe(4)
+    // avg = (1000+2000+3000+4000) / 4 = 2500
+    expect(r.avgContextLength).toBe(2500)
+    // sorted ctx = [1000, 2000, 3000, 4000]; P50 idx floor(4*0.5)=2 → 3000
+    expect(r.p50ContextLength).toBe(3000)
+    // P95 idx floor(4*0.95)=3 → 4000
+    expect(r.p95ContextLength).toBe(4000)
+    // cache_read sum = 0+1000+0+2000 = 3000; total ctx = 10000 → 0.3
+    expect(r.cacheHitRate).toBeCloseTo(0.3, 5)
+  })
+
+  test("respects since/until window bounds (1d-2d returns nothing for fresh rows)", () => {
+    const now = Date.now()
+    const iso = (msAgo: number) => new Date(now - msAgo).toISOString()
+    insertUsageDb([
+      { ts: iso(30_000),   loopId: "l2", user: "u2", model: "m", input: 500, output: 0, cacheRead: 0, cacheCreate: 0, session: 1, turnId: "fresh1" },
+      { ts: iso(150_000),  loopId: "l2", user: "u2", model: "m", input: 500, output: 0, cacheRead: 0, cacheCreate: 0, session: 1, turnId: "fresh2" },
+    ])
+
+    // Past 1 day to 2 days = msAgo 86400000..172800000 — none match → 0
+    const past1to2 = queryLlmMetrics({ since: now - 2 * 86400000, until: now - 86400000 })
+    expect(past1to2.requestCount).toBe(0)
+    expect(past1to2.avgContextLength).toBe(0)
+    expect(past1to2.p50ContextLength).toBeNull()
+    expect(past1to2.cacheHitRate).toBe(0)
+
+    // Past 1 hour = msAgo 0..3600000 — all 6 prior rows match
+    const past1h = queryLlmMetrics({ since: now - 3600000, until: now })
+    expect(past1h.requestCount).toBe(6)
+  })
+
+  test("returns zeros (never throws) when window is empty", async () => {
+    await rebuildUsageDb([])
+    const r = queryLlmMetrics()
+    expect(r.requestCount).toBe(0)
+    expect(r.avgContextLength).toBe(0)
+    expect(r.p50ContextLength).toBeNull()
+    expect(r.p95ContextLength).toBeNull()
+    expect(r.cacheHitRate).toBe(0)
   })
 })

@@ -1134,10 +1134,17 @@ class LoopSession {
         if (msg.type === "assistant" && this.traceTurnId) {
           const content = (msg as any).message?.content
           if (Array.isArray(content)) {
-            // NaN-safe: Date.parse returns NaN for invalid strings; recordEvent
-            // stores ts in SQLite INTEGER — NaN would corrupt aggregates.
-            const _msgTs = (msg as any)._ts ? Date.parse((msg as any)._ts) : NaN
+            // SDK stream-json msg carries `timestamp` (ISO), NOT `_ts`. The
+            // `_ts` field on messages.jsonl lines is SDK-internal (added when
+            // it writes the transcript); it isn't on the stream-json msg.
+            // Using _ts here means safeTs=undefined → recordEvent falls back
+            // to Date.now() at consume time. On batched emit (tool_use +
+            // tool_result delivered in the same stream chunk) Date.now() is
+            // already at tool_result time, so duration_ms = 0 for every tool.
+            // Fix: read `timestamp` (per sdk.d.ts), fall back to Date.now().
+            const _msgTs = (msg as any).timestamp ? Date.parse((msg as any).timestamp) : NaN
             const safeTs = Number.isFinite(_msgTs) ? _msgTs : undefined
+            if (DEBUG) console.error(`[sdk:${tag}] assistant msg timestamp="${(msg as any).timestamp}" _ts="${(msg as any)._ts}" parsed=${_msgTs} safeTs=${safeTs} now=${Date.now()}`)
             for (const b of content) {
               if (b && b.type === "tool_use" && typeof b.name === "string") {
                 const { bucket, evkey } = classifyToolUse(b.name, b.input)
@@ -1151,8 +1158,9 @@ class LoopSession {
         if (msg.type === "user" && this.traceTurnId) {
           const content = (msg as any).message?.content
           if (Array.isArray(content)) {
-            const _msgTs = (msg as any)._ts ? Date.parse((msg as any)._ts) : NaN
+            const _msgTs = (msg as any).timestamp ? Date.parse((msg as any).timestamp) : NaN
             const safeTs = Number.isFinite(_msgTs) ? _msgTs : undefined
+            if (DEBUG) console.error(`[sdk:${tag}] user msg timestamp="${(msg as any).timestamp}" parsed=${_msgTs} safeTs=${safeTs} now=${Date.now()}`)
             for (const b of content) {
               if (b && b.type === "tool_result" && typeof b.tool_use_id === "string") {
                 const rc = typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? "")

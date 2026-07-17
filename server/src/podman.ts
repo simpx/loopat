@@ -278,8 +278,14 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
   // _npx/<hash>/node_modules/@anthropic-ai/claude-agent-sdk-<plat>/. The
   // sandbox exec's it by its host path, so bind that path in (ro) when it isn't
   // already covered by the install-dir mount — otherwise the AI is code 127.
+  // LOOPAT_CLAUDE_BIN overrides both spawn (session.ts getClaudeBinary) AND
+  // this bind — when the override points at a binary outside the install
+  // dir (e.g. running dev from a worktree whose node_modules is a symlink to
+  // another checkout), bind the override's dir so the path the SDK spawns
+  // matches a path the container can actually see.
   try {
-    const claudeDir = dirname(resolveSandboxClaudeBinary())
+    const claudeBinary = process.env.LOOPAT_CLAUDE_BIN || resolveSandboxClaudeBinary()
+    const claudeDir = dirname(claudeBinary)
     if (existsSync(claudeDir) && !claudeDir.startsWith(LOOPAT_INSTALL_DIR)) {
       mounts.push({ src: claudeDir, dst: claudeDir, ro: true })
     }

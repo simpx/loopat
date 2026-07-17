@@ -5,17 +5,36 @@
  */
 import { useEffect, useMemo, useState, type ReactNode } from "react"
 import { useTranslation } from "react-i18next"
-import { getUsageStats, getToolPerfDistribution, type UsageStats } from "@/api"
+import { getUsageStats, getToolPerfDistribution, getMe, listAdminUsers, type UsageStats } from "@/api"
 import { PerfDistModal, fmtMs, rateBarColor, type PerfLookup } from "./perf-histogram"
 
-type TimeRange = "today" | "7d" | "30d" | "all"
-const TIME_RANGES: TimeRange[] = ["today", "7d", "30d", "all"]
-function rangeSince(tr: TimeRange): number | undefined {
+type TimeRange = "1h" | "today" | "1d-2d" | "7d" | "30d" | "all" | "custom"
+type UserFilter = "all" | "me" | string  // "all" | "me" | <userId>
+const TIME_RANGES: TimeRange[] = ["1h", "today", "1d-2d", "7d", "30d", "all"]
+function rangeBounds(tr: TimeRange): { since?: number; until?: number } {
   const now = Date.now()
-  if (tr === "today") return now - 86400000
-  if (tr === "7d") return now - 7 * 86400000
-  if (tr === "30d") return now - 30 * 86400000
-  return undefined
+  if (tr === "1h") return { since: now - 3600000, until: now }
+  if (tr === "today") return { since: now - 86400000, until: now }
+  if (tr === "1d-2d") return { since: now - 2 * 86400000, until: now - 86400000 }
+  if (tr === "7d") return { since: now - 7 * 86400000, until: now }
+  if (tr === "30d") return { since: now - 30 * 86400000, until: now }
+  return {}
+}
+
+/** ms-epoch → datetime-local input value "YYYY-MM-DDTHH:MM" in browser local
+ *  time. NaN/undefined → "" so the input renders empty. */
+function msToDatetimeLocal(ms?: number): string {
+  if (!ms || !Number.isFinite(ms)) return ""
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** datetime-local input value → ms-epoch. Empty/invalid → undefined. */
+function datetimeLocalToMs(s: string): number | undefined {
+  if (!s) return undefined
+  const ms = new Date(s).getTime()
+  return Number.isFinite(ms) ? ms : undefined
 }
 
 type SubTab = "mcp" | "skill" | "cli"
@@ -85,19 +104,49 @@ export function ToolUsagePanel() {
   const T = (k: string, opts?: Record<string, unknown>) => i18nT(`auto.components.settings.ToolUsagePanel.${k}`, opts)
   const [stats, setStats] = useState<UsageStats | null>(null)
   const [loading, setLoading] = useState(true)
-  const [timeRange, setTimeRange] = useState<TimeRange>("30d")
+  const [preset, setPreset] = useState<TimeRange>("7d")
+  const [fromMs, setFromMs] = useState<number | undefined>(() => rangeBounds("7d").since)
+  const [toMs, setToMs] = useState<number | undefined>(() => rangeBounds("7d").until)
+  const [userFilter, setUserFilter] = useState<UserFilter>("all")
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
+  const [allUsers, setAllUsers] = useState<Array<{ id: string }>>([])
   const [subTab, setSubTab] = useState<SubTab>("mcp")
   const [perfDist, setPerfDist] = useState<{ name: string; durations: number[]; count: number; successCount: number } | null>(null)
   const [perfLoading, setPerfLoading] = useState(false)
 
+  const applyPreset = (p: TimeRange) => {
+    setPreset(p)
+    const { since, until } = rangeBounds(p)
+    setFromMs(since)
+    setToMs(until)
+  }
+
+  useEffect(() => {
+    getMe().then(u => setCurrentUserId(u?.id ?? null))
+    listAdminUsers().then(users => setAllUsers(users))
+  }, [])
+
+  const otherUsers = useMemo(() => {
+    return allUsers
+      .map(u => u.id)
+      .filter(id => id && id !== currentUserId)
+      .sort((a, b) => a.localeCompare(b))
+  }, [allUsers, currentUserId])
+
+  const userParams = useMemo(() => {
+    if (userFilter === "me" && currentUserId) return { user: currentUserId }
+    if (userFilter !== "all" && userFilter !== "me") return { user: userFilter }
+    return {}
+  }, [userFilter, currentUserId])
+
   useEffect(() => {
     let alive = true
     setLoading(true)
-    getUsageStats({ since: rangeSince(timeRange) })
+    getUsageStats({ since: fromMs, until: toMs, ...userParams })
       .then((r) => { if (alive) setStats(r) })
       .finally(() => { if (alive) setLoading(false) })
     return () => { alive = false }
-  }, [timeRange])
+  }, [fromMs, toMs, userParams])
 
   const skillsByModule = useMemo(() => {
     const m: Record<string, { name: string; count: number }[]> = {}
@@ -121,7 +170,7 @@ export function ToolUsagePanel() {
     const bucket = subTab
     setPerfLoading(true)
     try {
-      const data = await getToolPerfDistribution({ bucket, evkey: name, since: rangeSince(timeRange) })
+      const data = await getToolPerfDistribution({ bucket, evkey: name, since: fromMs, until: toMs, ...userParams })
       if (data) setPerfDist({ name, durations: data.durations, count: data.count, successCount: data.successCount })
     } catch {
       // network error — silently ignore
@@ -138,20 +187,60 @@ export function ToolUsagePanel() {
 
   return (
     <div className="space-y-5">
-      {/* Time range filter */}
-      <div className="flex items-center gap-0.5">
-        {TIME_RANGES.map((tr) => (
-          <button
-            key={tr}
-            type="button"
-            onClick={() => setTimeRange(tr)}
-            className={`px-3 h-7 text-[12px] rounded ${timeRange === tr ? "bg-gray-900 text-white" : "text-gray-600 hover:bg-gray-100"}`}
-          >
-            {i18nT(`timeRange.${tr}`)}
-          </button>
-        ))}
+      {/* Time range filter — preset chips + custom datetime-local range */}
+      <div className="flex flex-wrap items-center gap-2 bg-gray-50/60 rounded-lg px-2.5 py-2">
+        <div className="flex items-center gap-1">
+          {TIME_RANGES.map((tr) => (
+            <button
+              key={tr}
+              type="button"
+              onClick={() => applyPreset(tr)}
+              className={`px-3 h-7 text-[12px] rounded-full border ${preset === tr ? "bg-gray-900 text-white border-gray-900 shadow-sm" : "bg-white text-gray-600 border-gray-200 hover:border-gray-300 hover:text-gray-900"}`}
+            >
+              {i18nT(`timeRange.${tr}`)}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <input
+            type="datetime-local"
+            value={msToDatetimeLocal(fromMs)}
+            onChange={e => { setPreset("custom"); setFromMs(datetimeLocalToMs(e.target.value)) }}
+            className="px-2 py-1 text-[11px] border border-gray-200 rounded-md text-gray-700 bg-white focus:outline-none focus:ring-1 focus:ring-gray-300 focus:border-gray-400"
+            aria-label="custom range start"
+          />
+          <span className="text-gray-400 text-[11px]">→</span>
+          <input
+            type="datetime-local"
+            value={msToDatetimeLocal(toMs)}
+            onChange={e => { setPreset("custom"); setToMs(datetimeLocalToMs(e.target.value)) }}
+            className="px-2 py-1 text-[11px] border border-gray-200 rounded-md text-gray-700 bg-white focus:outline-none focus:ring-1 focus:ring-gray-300 focus:border-gray-400"
+            aria-label="custom range end"
+          />
+        </div>
+        <select
+          value={userFilter}
+          onChange={e => setUserFilter(e.target.value as UserFilter)}
+          className="px-2 py-1 text-[11px] border border-gray-200 rounded-md text-gray-700 bg-white focus:outline-none focus:ring-1 focus:ring-gray-300 focus:border-gray-400"
+          aria-label="user filter"
+        >
+          <option value="all">{i18nT("auto.components.settings.AdminUsagePanel.user_filter_all")}</option>
+          <option value="me">{i18nT("auto.components.settings.AdminUsagePanel.user_filter_me")}</option>
+          {otherUsers.length > 0 && (
+            <optgroup label={i18nT("auto.components.settings.AdminUsagePanel.user_filter_others_label")}>
+              {otherUsers.map(id => (
+                <option key={id} value={id}>{id}</option>
+              ))}
+            </optgroup>
+          )}
+        </select>
         {stats && (
-          <span className="ml-3 text-[11px] text-gray-400">{T("scanned", { loops: stats.loopsScanned, calls: stats.toolCalls })}</span>
+          <>
+            <span className="ml-3 text-[11px] text-gray-400">{T("scanned", { loops: stats.loopsScanned, calls: stats.toolCalls })}</span>
+            {stats.avgDurationMs != null && (
+              <span className="ml-3 text-[11px] text-gray-400">{T("avg_duration", { ms: fmtMs(stats.avgDurationMs) })}</span>
+            )}
+          </>
         )}
         {perfLoading && <span className="ml-2 text-[11px] text-gray-400">loading distribution…</span>}
       </div>
