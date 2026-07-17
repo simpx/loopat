@@ -258,3 +258,90 @@ export async function rebuildUsageDb(loops: Array<{ id: string }>): Promise<numb
   }
   return total
 }
+
+// ── LLM-level metrics (request count, context length, cache hit rate) ──
+
+export type LlmMetrics = {
+  requestCount: number
+  avgContextLength: number
+  p50ContextLength: number | null
+  p95ContextLength: number | null
+  /** 0..1. cache_read / (input_tokens + cache_read + cache_create). 0 when
+   *  no rows. NaN-safe: returns 0 if total context is 0. */
+  cacheHitRate: number
+}
+
+/** Aggregate LLM-level metrics over a [since, until] window. Each row in the
+ *  `usage` table is one LLM request; context length is
+ *  input_tokens + cache_read + cache_create (cache_read is the prompt-cache
+ *  hit portion, cache_create is this request's new cache, input_tokens is the
+ *  non-cached prompt bytes). Cache hit rate is cache_read / total context.
+ *  Try-catch: never throws — matches queryUserTokenUsage pattern so admin
+ *  endpoints never 500 on schema/IO faults.
+ *
+ *  ts affinity note: usage.ts stores ts as TEXT (ISO 8601). SQLite applies
+ *  NUMERIC affinity when comparing TEXT column vs INTEGER bind — ISO strings
+ *  would be cast to a NUMERIC prefix (`2026-07-…` → 2026) and the comparison
+ *  would silently match nothing. Bind since/until as ISO strings so the
+ *  comparison is TEXT-vs-TEXT (lexicographic == chronological for ISO 8601).
+ *
+ *  user filter: opts.user matches `user` exactly (the "me" / "specific user"
+ *  case); opts.userNeq excludes one user (the "others" case — everyone except
+ *  the current admin). Both optional, both string. */
+export function queryLlmMetrics(opts: { since?: number | null; until?: number | null; user?: string | null; userNeq?: string | null } = {}): LlmMetrics {
+  try {
+    const d = db()
+    const where: string[] = []
+    const params: Record<string, string | number> = {}
+    if (opts.since) { where.push("ts >= $since"); params.$since = new Date(opts.since).toISOString() }
+    if (opts.until) { where.push("ts <= $until"); params.$until = new Date(opts.until).toISOString() }
+    if (opts.user) { where.push("user = $user"); params.$user = opts.user }
+    if (opts.userNeq) { where.push("user != $userNeq"); params.$userNeq = opts.userNeq }
+    const W = where.length ? `WHERE ${where.join(" AND ")}` : ""
+
+    // COUNT + SUM in one query — cheap.
+    const agg = d.prepare(`
+      SELECT COUNT(*)                                     AS cnt,
+             COALESCE(SUM(input_tokens + cache_read + cache_create), 0) AS total_ctx,
+             COALESCE(SUM(cache_read), 0)                AS cache_read_sum
+      FROM usage ${W}
+    `).get(params) as { cnt: number; total_ctx: number; cache_read_sum: number } | undefined
+    const cnt = Number(agg?.cnt ?? 0)
+    const totalCtx = Number(agg?.total_ctx ?? 0)
+    const cacheReadSum = Number(agg?.cache_read_sum ?? 0)
+
+    // SQLite has no native percentile — pull ctx-per-row into JS and sort.
+    // Data volume is modest: one row per LLM request, admin windows cover
+    // days–months but still O(k). P50/P95 use the same ctx definition as the
+    // SUM above so avg and percentiles are consistent.
+    const ctxRows = d.prepare(
+      `SELECT (input_tokens + cache_read + cache_create) AS ctx FROM usage ${W}`,
+    ).all(params) as Array<{ ctx: number }>
+    const ctxs = ctxRows
+      .map((r) => Number(r.ctx))
+      .filter((n) => Number.isFinite(n) && n >= 0)
+      .sort((a, b) => a - b)
+    const p50 = ctxs.length ? ctxs[Math.floor(ctxs.length * 0.5)] : null
+    const p95 = ctxs.length ? ctxs[Math.floor(ctxs.length * 0.95)] : null
+
+    return {
+      requestCount: cnt,
+      avgContextLength: cnt > 0 ? totalCtx / cnt : 0,
+      p50ContextLength: p50,
+      p95ContextLength: p95,
+      cacheHitRate: totalCtx > 0 ? cacheReadSum / totalCtx : 0,
+    }
+  } catch (e: any) {
+    // Degrade to empty instead of 500'ing the admin endpoint. Matches the
+    // queryUserTokenUsage / aggregateUsageFromDb try-catch pattern. Triggers
+    // on schema-migration regressions or DB I/O faults.
+    console.warn(`[usage] queryLlmMetrics failed (returning empty): ${e?.message ?? e}`)
+    return {
+      requestCount: 0,
+      avgContextLength: 0,
+      p50ContextLength: null,
+      p95ContextLength: null,
+      cacheHitRate: 0,
+    }
+  }
+}

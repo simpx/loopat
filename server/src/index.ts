@@ -621,12 +621,14 @@ const parseTsQ = (v: string | undefined): number | null => {
 app.get("/api/admin/usage-stats", requireAdmin, async (c) => {
   const since = parseTsQ(c.req.query("since"))
   const until = parseTsQ(c.req.query("until"))
+  const user = c.req.query("user") || null
+  const userNeq = c.req.query("userNeq") || null
   if (c.req.query("scan") === "1") {
     const { collectUsageStats } = await import("./usage-stats")
     return c.json(await collectUsageStats({ since, until, subagents: c.req.query("subagents") === "1" }))
   }
   const { aggregateUsageFromDb } = await import("./tool-events")
-  return c.json(await aggregateUsageFromDb({ since, until }))
+  return c.json(await aggregateUsageFromDb({ since, until, user, userNeq }))
 })
 
 // Seed the tool-events DB from historical messages.jsonl (loops created before
@@ -646,7 +648,9 @@ app.get("/api/admin/tool-perf-distribution", requireAdmin, async (c) => {
   const tool = c.req.query("tool") || null
   const since = c.req.query("since") ? Number(c.req.query("since")) : null
   const until = c.req.query("until") ? Number(c.req.query("until")) : null
-  return c.json(getToolPerfDistribution({ bucket, evkey, tool, since, until }))
+  const user = c.req.query("user") || null
+  const userNeq = c.req.query("userNeq") || null
+  return c.json(getToolPerfDistribution({ bucket, evkey, tool, since, until, user, userNeq }))
 })
 
 // Turn-level latency: TTFT + TTLT durations for frontend histogram.
@@ -655,7 +659,21 @@ app.get("/api/admin/turn-latency", requireAdmin, async (c) => {
   const { getTurnLatency } = await import("./tool-events")
   const since = c.req.query("since") ? Number(c.req.query("since")) : null
   const until = c.req.query("until") ? Number(c.req.query("until")) : null
-  return c.json(getTurnLatency({ since, until }))
+  const user = c.req.query("user") || null
+  const userNeq = c.req.query("userNeq") || null
+  return c.json(getTurnLatency({ since, until, user, userNeq }))
+})
+
+// LLM-level metrics: request count, avg context length, P50/P95 context,
+// cache hit rate. Backed by the per-LLM-request `usage` table. Try-catch in
+// queryLlmMetrics — never throws (admin endpoint must not 500 on DB faults).
+app.get("/api/admin/llm-metrics", requireAdmin, async (c) => {
+  const { queryLlmMetrics } = await import("./usage")
+  const since = c.req.query("since") ? Number(c.req.query("since")) : null
+  const until = c.req.query("until") ? Number(c.req.query("until")) : null
+  const user = c.req.query("user") || null
+  const userNeq = c.req.query("userNeq") || null
+  return c.json(queryLlmMetrics({ since, until, user, userNeq }))
 })
 
 // Agent trace: ordered event chain (turn_start → tool_use… → turn_end) for one

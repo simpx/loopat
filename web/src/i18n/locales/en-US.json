@@ -971,7 +971,15 @@
           "tag_breakdown": "Tag Breakdown",
           "top_loops": "Top Loops",
           "no_member_usage_data_for_this_time_range": "No member usage data for this time range",
-          "turn_latency": "Turn Latency"
+          "turn_latency": "Turn Latency",
+          "llm_metrics": "LLM Metrics",
+          "llm_request_count": "LLM Requests",
+          "llm_avg_context": "Avg Context Length",
+          "llm_context_p50_p95": "Context P50 / P95",
+          "llm_cache_hit_rate": "Cache Hit Rate",
+          "user_filter_all": "All users",
+          "user_filter_me": "Me",
+          "user_filter_others_label": "Others"
         },
         "ClaudeConfigPanel": {
           "loading_tiers": "loading tiers…",
@@ -1285,7 +1293,8 @@
           "skill_empty": "No skill calls in window",
           "module_total": "{{module}} · total {{total}}",
           "unused_title": "Unused skills (defined, 0 calls in window)",
-          "unused_empty": "None (or no skills defined)"
+          "unused_empty": "None (or no skills defined)",
+          "avg_duration": "avg duration {{ms}}"
         }
       },
       "ui": {
@@ -1810,7 +1819,9 @@
     "none": "(none — empty workdir)"
   },
   "timeRange": {
+    "1h": "1 hour",
     "today": "Today",
+    "1d-2d": "1–2 days ago",
     "7d": "7 days",
     "30d": "30 days",
     "all": "All time"

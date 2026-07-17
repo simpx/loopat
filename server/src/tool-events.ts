@@ -233,7 +233,7 @@ export function flushToolEvents(): void {
 }
 
 // ── Aggregation (usage stats from DB) ──────────────────────────────────────
-export async function aggregateUsageFromDb(opts: { since?: number | null; until?: number | null } = {}): Promise<UsageStats> {
+export async function aggregateUsageFromDb(opts: { since?: number | null; until?: number | null; user?: string | null; userNeq?: string | null } = {}): Promise<UsageStats> {
   try {
     return await aggregateUsageFromDbImpl(opts)
   } catch (e: any) {
@@ -253,19 +253,22 @@ export async function aggregateUsageFromDb(opts: { since?: number | null; until?
       tools: {}, cli: {}, mcp: {}, mcpByServer: {},
       skills: [], byModule: {}, byUser: {}, byProfile: {},
       unusedSkills: [], toolPerf: [],
+      avgDurationMs: null,
     }
   }
 }
 
-async function aggregateUsageFromDbImpl(opts: { since?: number | null; until?: number | null } = {}): Promise<UsageStats> {
+async function aggregateUsageFromDbImpl(opts: { since?: number | null; until?: number | null; user?: string | null; userNeq?: string | null } = {}): Promise<UsageStats> {
   flush() // make the freshest events queryable
   const d = db()
   const since = opts.since ?? null
   const until = opts.until ?? null
   const where: string[] = ["type = 'tool_use'"]
-  const params: Record<string, number> = {}
+  const params: Record<string, number | string> = {}
   if (since) { where.push("ts >= $since"); params.$since = since }
   if (until) { where.push("ts <= $until"); params.$until = until }
+  if (opts.user) { where.push("user = $user"); params.$user = opts.user }
+  if (opts.userNeq) { where.push("user != $userNeq"); params.$userNeq = opts.userNeq }
   const W = where.join(" AND ")
 
   const rows = d.prepare(`SELECT bucket, evkey, tool, COUNT(*) c FROM tool_events WHERE ${W} GROUP BY bucket, evkey, tool`).all(params) as any[]
@@ -346,6 +349,16 @@ async function aggregateUsageFromDbImpl(opts: { since?: number | null; until?: n
     }
   }).sort((a, b) => b.count - a.count)
 
+  // Workspace-level average tool duration. Reuses perfRows (already filtered
+  // to ok IS NOT NULL + duration_ms present) so it shares the same denominator
+  // as toolPerf P50/P95. null when no rows — UI shows "—".
+  const allDurations = perfRows
+    .map((r) => Number(r.duration_ms))
+    .filter((n) => Number.isFinite(n) && n >= 0)
+  const avgDurationMs = allDurations.length > 0
+    ? allDurations.reduce((s, n) => s + n, 0) / allDurations.length
+    : null
+
   return {
     generatedAt: new Date().toISOString(),
     window: { since: since ? new Date(since).toISOString() : null, until: until ? new Date(until).toISOString() : null },
@@ -354,6 +367,7 @@ async function aggregateUsageFromDbImpl(opts: { since?: number | null; until?: n
     toolCalls: Number(totals?.calls ?? 0),
     tools, cli, mcp, mcpByServer, skills, byModule, byUser, byProfile, unusedSkills,
     toolPerf,
+    avgDurationMs,
   }
 }
 
@@ -366,6 +380,8 @@ export function getToolPerfDistribution(opts: {
   tool?: string | null
   since?: number | null
   until?: number | null
+  user?: string | null
+  userNeq?: string | null
 }): { durations: number[]; count: number; successCount: number } {
   flush()
   const d = db()
@@ -376,6 +392,8 @@ export function getToolPerfDistribution(opts: {
   if (opts.tool) { where.push("tool = $tool"); params.$tool = opts.tool }
   if (opts.since) { where.push("ts >= $since"); params.$since = opts.since }
   if (opts.until) { where.push("ts <= $until"); params.$until = opts.until }
+  if (opts.user) { where.push("user = $user"); params.$user = opts.user }
+  if (opts.userNeq) { where.push("user != $userNeq"); params.$userNeq = opts.userNeq }
   const W = where.join(" AND ")
   const rows = d.prepare(`SELECT duration_ms, ok FROM tool_events WHERE ${W}`).all(params) as any[]
   const durations = rows.map((r) => Number(r.duration_ms)).filter((n) => Number.isFinite(n))
@@ -388,14 +406,16 @@ export function getToolPerfDistribution(opts: {
  *  of all rows). Returns raw duration arrays for frontend histogram.
  *  Try-catch: never throws — failure returns empty arrays (observability
  *  must not break the service). */
-export function getTurnLatency(opts: { since?: number | null; until?: number | null } = {}): { ttft: number[]; ttlt: number[]; count: number } {
+export function getTurnLatency(opts: { since?: number | null; until?: number | null; user?: string | null; userNeq?: string | null } = {}): { ttft: number[]; ttlt: number[]; count: number } {
   try {
     flush()
     const d = db()
     const where: string[] = ["t1.type = 'turn_start'"]
-    const params: Record<string, number> = {}
+    const params: Record<string, number | string> = {}
     if (opts.since) { where.push("t1.ts >= $since"); params.$since = opts.since }
     if (opts.until) { where.push("t1.ts <= $until"); params.$until = opts.until }
+    if (opts.user) { where.push("t1.user = $user"); params.$user = opts.user }
+    if (opts.userNeq) { where.push("t1.user != $userNeq"); params.$userNeq = opts.userNeq }
     const W = where.join(" AND ")
     const rows = d.prepare(`
       SELECT DISTINCT

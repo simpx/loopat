@@ -72,6 +72,11 @@ export type UsageStats = {
     p50: number | null   // median duration_ms
     p95: number | null   // 95th percentile duration_ms
   }>
+  /** Workspace-level average tool duration (ms) across all tool_use rows
+   *  with non-null duration_ms and ok IS NOT NULL (matches the toolPerf
+   *  denominator — in-flight/backfilled rows excluded). null when no
+   *  duration data exists (collectUsageStats jsonl path, or empty window). */
+  avgDurationMs: number | null
 }
 
 const inc = (m: Record<string, number>, k: string, n = 1) => {
@@ -236,6 +241,7 @@ export async function collectUsageStats(opts: {
     byProfile: {},
     unusedSkills: [],
     toolPerf: [],
+    avgDurationMs: null,
   }
   const skillCounts: Record<string, { module: string; count: number }> = {}
 

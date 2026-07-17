@@ -971,7 +971,15 @@
           "tag_breakdown": "标签拆分",
           "top_loops": "高用量 Loop",
           "no_member_usage_data_for_this_time_range": "此时间范围内无成员用量数据",
-          "turn_latency": "Turn 延迟分布"
+          "turn_latency": "Turn 延迟分布",
+          "llm_metrics": "LLM 监控指标",
+          "llm_request_count": "LLM 请求数",
+          "llm_avg_context": "平均上下文长度",
+          "llm_context_p50_p95": "上下文 P50 / P95",
+          "llm_cache_hit_rate": "缓存命中率",
+          "user_filter_all": "全部用户",
+          "user_filter_me": "本人",
+          "user_filter_others_label": "其他用户"
         },
         "ClaudeConfigPanel": {
           "loading_tiers": "正在加载分层…",
@@ -1285,7 +1293,8 @@
           "skill_empty": "窗口内无技能调用",
           "module_total": "{{module}} · 合计 {{total}}",
           "unused_title": "未使用的技能（已定义、窗口内 0 调用）",
-          "unused_empty": "无（或未定义任何技能）"
+          "unused_empty": "无（或未定义任何技能）",
+          "avg_duration": "平均耗时 {{ms}}"
         }
       },
       "ui": {
@@ -1810,7 +1819,9 @@
     "none": "（无 - 空 workdir）"
   },
   "timeRange": {
+    "1h": "1 小时",
     "today": "今天",
+    "1d-2d": "过去 1~2 天",
     "7d": "7 天",
     "30d": "30 天",
     "all": "全部时间"

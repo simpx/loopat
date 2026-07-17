@@ -1236,12 +1236,19 @@ export type UsageStats = {
     p50: number | null
     p95: number | null
   }>
+  /** Workspace-level average tool duration (ms) across all tool_use rows with
+   *  non-null duration_ms. null when no duration data (collectUsageStats jsonl
+   *  path, or empty window). */
+  avgDurationMs: number | null
 }
 
-export async function getUsageStats(params?: { since?: number; subagents?: boolean }): Promise<UsageStats | null> {
+export async function getUsageStats(params?: { since?: number; until?: number; subagents?: boolean; user?: string; userNeq?: string }): Promise<UsageStats | null> {
   const qs = new URLSearchParams()
   if (params?.since) qs.set("since", String(params.since))
+  if (params?.until) qs.set("until", String(params.until))
   if (params?.subagents) qs.set("subagents", "1")
+  if (params?.user) qs.set("user", params.user)
+  if (params?.userNeq) qs.set("userNeq", params.userNeq)
   const r = await apiFetch(`/api/admin/usage-stats${qs.toString() ? `?${qs}` : ""}`)
   if (!r.ok) return null
   return (await r.json()) as UsageStats
@@ -1258,12 +1265,18 @@ export async function getToolPerfDistribution(params: {
   evkey?: string
   tool?: string
   since?: number
+  until?: number
+  user?: string
+  userNeq?: string
 }): Promise<ToolPerfDistribution | null> {
   const qs = new URLSearchParams()
   if (params.bucket) qs.set("bucket", params.bucket)
   if (params.evkey) qs.set("evkey", params.evkey)
   if (params.tool) qs.set("tool", params.tool)
   if (params.since) qs.set("since", String(params.since))
+  if (params.until) qs.set("until", String(params.until))
+  if (params.user) qs.set("user", params.user)
+  if (params.userNeq) qs.set("userNeq", params.userNeq)
   const r = await apiFetch(`/api/admin/tool-perf-distribution?${qs}`)
   if (!r.ok) return null
   return (await r.json()) as ToolPerfDistribution
@@ -1275,12 +1288,39 @@ export type TurnLatency = {
   count: number
 }
 
-export async function getTurnLatency(params?: { since?: number }): Promise<TurnLatency | null> {
+export async function getTurnLatency(params?: { since?: number; until?: number; user?: string; userNeq?: string }): Promise<TurnLatency | null> {
   const qs = new URLSearchParams()
   if (params?.since) qs.set("since", String(params.since))
+  if (params?.until) qs.set("until", String(params.until))
+  if (params?.user) qs.set("user", params.user)
+  if (params?.userNeq) qs.set("userNeq", params.userNeq)
   const r = await apiFetch(`/api/admin/turn-latency?${qs}`)
   if (!r.ok) return null
   return (await r.json()) as TurnLatency
+}
+
+export type LlmMetrics = {
+  requestCount: number
+  avgContextLength: number
+  p50ContextLength: number | null
+  p95ContextLength: number | null
+  /** 0..1. cache_read / (input_tokens + cache_read + cache_create). 0 when
+   *  no rows or total context is 0. */
+  cacheHitRate: number
+}
+
+/** LLM-level metrics for the admin usage panel: request count, avg / P50 /
+ *  P95 context length, cache hit rate. Backed by the per-LLM-request `usage`
+ *  table. Admin-only. */
+export async function getLlmMetrics(params?: { since?: number; until?: number; user?: string; userNeq?: string }): Promise<LlmMetrics | null> {
+  const qs = new URLSearchParams()
+  if (params?.since) qs.set("since", String(params.since))
+  if (params?.until) qs.set("until", String(params.until))
+  if (params?.user) qs.set("user", params.user)
+  if (params?.userNeq) qs.set("userNeq", params.userNeq)
+  const r = await apiFetch(`/api/admin/llm-metrics${qs.toString() ? `?${qs}` : ""}`)
+  if (!r.ok) return null
+  return (await r.json()) as LlmMetrics
 }
 
 export type TraceEvent = {

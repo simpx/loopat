@@ -1,34 +1,59 @@
 import { useState, useEffect, useMemo, Fragment } from "react"
 import { ChevronDown, ChevronRight, ArrowUpDown, ArrowUp, ArrowDown } from "lucide-react"
-import { getMemberTokenUsage, getTurnLatency, type MemberTokenUsage, type TurnLatency } from "@/api"
+import { getMemberTokenUsage, getTurnLatency, getLlmMetrics, getMe, listAdminUsers, type MemberTokenUsage, type TurnLatency, type LlmMetrics } from "@/api"
 import { useTranslation } from "react-i18next"
 import { PerfHistogram, DEFAULT_BINS, TTLT_BINS } from "./perf-histogram"
 
-type TimeRange = "today" | "7d" | "30d" | "all"
+type TimeRange = "1h" | "today" | "1d-2d" | "7d" | "30d" | "all" | "custom"
+type UserFilter = "all" | "me" | string  // "all" | "me" | <userId>
 type SortField = "total" | "input" | "output" | "loops"
 type SortDir = "asc" | "desc"
 
 const TAG_COLORS = ["#6366f1", "#10b981", "#8b5cf6", "#3b82f6", "#14b8a6", "#ec4899", "#f59e0b", "#ef4444"]
 
 const TIME_RANGES: { id: TimeRange; labelKey: string }[] = [
+  { id: "1h", labelKey: "timeRange.1h" },
   { id: "today", labelKey: "timeRange.today" },
+  { id: "1d-2d", labelKey: "timeRange.1d-2d" },
   { id: "7d", labelKey: "timeRange.7d" },
   { id: "30d", labelKey: "timeRange.30d" },
   { id: "all", labelKey: "timeRange.all" },
 ]
 
 function formatTokens(n: number): string {
-  if (n < 1000) return String(n)
+  if (!Number.isFinite(n)) return "—"
+  if (n < 1000) return Number.isInteger(n) ? String(n) : n.toFixed(1)
   if (n < 1_000_000) return `${(n / 1000).toFixed(1)}k`
   return `${(n / 1_000_000).toFixed(2)}M`
 }
 
-function rangeSince(tr: TimeRange): number | undefined {
+/** Convert a preset id into {since, until} ms-epoch bounds. `until` is set for
+ *  fixed windows (1h, 24h, 7d, 30d) and 1d-2d (past 24h~48h). `all` returns
+ *  empty bounds. */
+function rangeBounds(tr: TimeRange): { since?: number; until?: number } {
   const now = Date.now()
-  if (tr === "today") return now - 86400000
-  if (tr === "7d") return now - 7 * 86400000
-  if (tr === "30d") return now - 30 * 86400000
-  return undefined
+  if (tr === "1h") return { since: now - 3600000, until: now }
+  if (tr === "today") return { since: now - 86400000, until: now }
+  if (tr === "1d-2d") return { since: now - 2 * 86400000, until: now - 86400000 }
+  if (tr === "7d") return { since: now - 7 * 86400000, until: now }
+  if (tr === "30d") return { since: now - 30 * 86400000, until: now }
+  return {}
+}
+
+/** ms-epoch → datetime-local input value "YYYY-MM-DDTHH:MM" in browser local
+ *  time. NaN/undefined → "" so the input renders empty. */
+function msToDatetimeLocal(ms?: number): string {
+  if (!ms || !Number.isFinite(ms)) return ""
+  const d = new Date(ms)
+  const pad = (n: number) => String(n).padStart(2, "0")
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** datetime-local input value → ms-epoch. Empty/invalid → undefined. */
+function datetimeLocalToMs(s: string): number | undefined {
+  if (!s) return undefined
+  const ms = new Date(s).getTime()
+  return Number.isFinite(ms) ? ms : undefined
 }
 
 // ── Squarified Treemap layout ──
@@ -152,33 +177,67 @@ export function AdminUsagePanel() {
   const { t: i18nT } = useTranslation()
   const [memberUsage, setMemberUsage] = useState<MemberTokenUsage[]>([])
   const [loading, setLoading] = useState(true)
-  const [timeRange, setTimeRange] = useState<TimeRange>("30d")
+  const initial = useMemo(() => rangeBounds("7d"), [])
+  const [preset, setPreset] = useState<TimeRange>("7d")
+  const [fromMs, setFromMs] = useState<number | undefined>(initial.since)
+  const [toMs, setToMs] = useState<number | undefined>(initial.until)
+  const [userFilter, setUserFilter] = useState<UserFilter>("all")
+  const [currentUserId, setCurrentUserId] = useState<string | null>(null)
+  const [allUsers, setAllUsers] = useState<Array<{ id: string }>>([])
   const [sortField, setSortField] = useState<SortField>("total")
   const [sortDir, setSortDir] = useState<SortDir>("desc")
   const [expanded, setExpanded] = useState<Set<string>>(new Set())
   const [latency, setLatency] = useState<TurnLatency | null>(null)
+  const [llmMetrics, setLlmMetrics] = useState<LlmMetrics | null>(null)
 
   useEffect(() => {
     getMemberTokenUsage().then(r => setMemberUsage(r.members)).finally(() => setLoading(false))
   }, [])
 
   useEffect(() => {
-    getTurnLatency({ since: rangeSince(timeRange) })
+    getMe().then(u => setCurrentUserId(u?.id ?? null))
+    listAdminUsers().then(users => setAllUsers(users))
+  }, [])
+
+  // Other users = allUsers minus currentUserId. Sorted alphabetically.
+  const otherUsers = useMemo(() => {
+    return allUsers
+      .map(u => u.id)
+      .filter(id => id && id !== currentUserId)
+      .sort((a, b) => a.localeCompare(b))
+  }, [allUsers, currentUserId])
+
+  const userParams = useMemo(() => {
+    if (userFilter === "me" && currentUserId) return { user: currentUserId }
+    if (userFilter !== "all" && userFilter !== "me") return { user: userFilter }
+    return {}
+  }, [userFilter, currentUserId])
+
+  useEffect(() => {
+    getTurnLatency({ since: fromMs, until: toMs, ...userParams })
       .then(r => setLatency(r))
       .catch(() => setLatency(null))
-  }, [timeRange])
+    getLlmMetrics({ since: fromMs, until: toMs, ...userParams })
+      .then(r => setLlmMetrics(r))
+      .catch(() => setLlmMetrics(null))
+  }, [fromMs, toMs, userParams])
+
+  const applyPreset = (p: TimeRange) => {
+    setPreset(p)
+    const { since, until } = rangeBounds(p)
+    setFromMs(since)
+    setToMs(until)
+  }
 
   const filtered = useMemo(() => {
-    const now = Date.now()
-    const cutoff = timeRange === "today" ? now - 86400000
-      : timeRange === "7d" ? now - 7 * 86400000
-      : timeRange === "30d" ? now - 30 * 86400000
-      : 0
-
-    if (cutoff === 0) return memberUsage
+    if (!fromMs) return memberUsage
 
     return memberUsage.map(m => {
-      const loops = m.loops.filter(l => l.lastModified >= cutoff)
+      const loops = m.loops.filter(l => {
+        if (l.lastModified < fromMs) return false
+        if (toMs && l.lastModified > toMs) return false
+        return true
+      })
       if (loops.length === 0) return null
       const inputTokens = loops.reduce((s, l) => s + l.tokens.input, 0)
       const outputTokens = loops.reduce((s, l) => s + l.tokens.output, 0)
@@ -187,7 +246,7 @@ export function AdminUsagePanel() {
       for (const l of loops) for (const t of l.tags) tags[t] = (tags[t] ?? 0) + 1
       return { ...m, loops, loopCount: loops.length, inputTokens, outputTokens, totalTokens, tags }
     }).filter(Boolean) as MemberTokenUsage[]
-  }, [memberUsage, timeRange])
+  }, [memberUsage, fromMs, toMs])
 
   const sorted = useMemo(() => {
     const arr = [...filtered]
@@ -249,22 +308,57 @@ export function AdminUsagePanel() {
 
   return (
     <div className="space-y-5">
-      {/* Time range filter */}
-      <div className="flex items-center gap-0.5">
-        {TIME_RANGES.map(tr => (
-          <button
-            key={tr.id}
-            type="button"
-            onClick={() => setTimeRange(tr.id)}
-            className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors ${
-              timeRange === tr.id
-                ? "bg-white border border-gray-200 text-gray-900 shadow-sm"
-                : "text-gray-500 hover:text-gray-700"
-            }`}
-          >
-            {i18nT(tr.labelKey)}
-          </button>
-        ))}
+      {/* Time range filter — preset chips + custom datetime-local range */}
+      <div className="flex flex-wrap items-center gap-2 bg-gray-50/60 rounded-lg px-2.5 py-2">
+        <div className="flex items-center gap-1">
+          {TIME_RANGES.map(tr => (
+            <button
+              key={tr.id}
+              type="button"
+              onClick={() => applyPreset(tr.id)}
+              className={`px-2.5 py-1 rounded-full text-[11px] font-medium transition-colors border ${
+                preset === tr.id
+                  ? "bg-gray-900 text-white border-gray-900 shadow-sm"
+                  : "bg-white text-gray-600 border-gray-200 hover:border-gray-300 hover:text-gray-900"
+              }`}
+            >
+              {i18nT(tr.labelKey)}
+            </button>
+          ))}
+        </div>
+        <div className="flex items-center gap-1.5">
+          <input
+            type="datetime-local"
+            value={msToDatetimeLocal(fromMs)}
+            onChange={e => { setPreset("custom"); setFromMs(datetimeLocalToMs(e.target.value)) }}
+            className="px-2 py-1 text-[11px] border border-gray-200 rounded-md text-gray-700 bg-white focus:outline-none focus:ring-1 focus:ring-gray-300 focus:border-gray-400"
+            aria-label="custom range start"
+          />
+          <span className="text-gray-400 text-[11px]">→</span>
+          <input
+            type="datetime-local"
+            value={msToDatetimeLocal(toMs)}
+            onChange={e => { setPreset("custom"); setToMs(datetimeLocalToMs(e.target.value)) }}
+            className="px-2 py-1 text-[11px] border border-gray-200 rounded-md text-gray-700 bg-white focus:outline-none focus:ring-1 focus:ring-gray-300 focus:border-gray-400"
+            aria-label="custom range end"
+          />
+        </div>
+        <select
+          value={userFilter}
+          onChange={e => setUserFilter(e.target.value as UserFilter)}
+          className="px-2 py-1 text-[11px] border border-gray-200 rounded-md text-gray-700 bg-white focus:outline-none focus:ring-1 focus:ring-gray-300 focus:border-gray-400"
+          aria-label="user filter"
+        >
+          <option value="all">{i18nT("auto.components.settings.AdminUsagePanel.user_filter_all")}</option>
+          <option value="me">{i18nT("auto.components.settings.AdminUsagePanel.user_filter_me")}</option>
+          {otherUsers.length > 0 && (
+            <optgroup label={i18nT("auto.components.settings.AdminUsagePanel.user_filter_others_label")}>
+              {otherUsers.map(id => (
+                <option key={id} value={id}>{id}</option>
+              ))}
+            </optgroup>
+          )}
+        </select>
       </div>
 
       {/* Summary cards */}
@@ -306,6 +400,37 @@ export function AdminUsagePanel() {
               successCount={0}
               bins={TTLT_BINS}
             />
+          </div>
+        </div>
+      </div>
+
+      {/* LLM metrics: request count, avg / P50 / P95 context, cache hit rate */}
+      <div className="bg-white border border-gray-200 rounded-lg p-4">
+        <div className="text-[11px] font-semibold text-gray-500 uppercase tracking-wider mb-4">
+          {i18nT("auto.components.settings.AdminUsagePanel.llm_metrics")}
+        </div>
+        <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+          <div className="border border-gray-100 rounded-lg px-4 py-3">
+            <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">{i18nT("auto.components.settings.AdminUsagePanel.llm_request_count")}</div>
+            <div className="text-xl font-semibold text-gray-900 tabular-nums">{llmMetrics?.requestCount ?? "—"}</div>
+          </div>
+          <div className="border border-gray-100 rounded-lg px-4 py-3">
+            <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">{i18nT("auto.components.settings.AdminUsagePanel.llm_avg_context")}</div>
+            <div className="text-xl font-semibold text-gray-900 tabular-nums">{llmMetrics ? formatTokens(llmMetrics.avgContextLength) : "—"}</div>
+          </div>
+          <div className="border border-gray-100 rounded-lg px-4 py-3">
+            <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">{i18nT("auto.components.settings.AdminUsagePanel.llm_context_p50_p95")}</div>
+            <div className="text-xl font-semibold text-gray-900 tabular-nums">
+              {llmMetrics && llmMetrics.p50ContextLength != null && llmMetrics.p95ContextLength != null
+                ? `${formatTokens(llmMetrics.p50ContextLength)} / ${formatTokens(llmMetrics.p95ContextLength)}`
+                : "—"}
+            </div>
+          </div>
+          <div className="border border-gray-100 rounded-lg px-4 py-3">
+            <div className="text-[10px] text-gray-400 uppercase tracking-wider mb-1">{i18nT("auto.components.settings.AdminUsagePanel.llm_cache_hit_rate")}</div>
+            <div className="text-xl font-semibold text-gray-900 tabular-nums">
+              {llmMetrics ? `${(llmMetrics.cacheHitRate * 100).toFixed(1)}%` : "—"}
+            </div>
           </div>
         </div>
       </div>
