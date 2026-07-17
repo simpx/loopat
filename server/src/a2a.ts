@@ -217,6 +217,17 @@ function stringValue(value: unknown): string | undefined {
   return undefined
 }
 
+function structuredParamValue(value: unknown): string | undefined {
+  if (typeof value === "string") return value.trim() ? value.trim() : undefined
+  if (typeof value === "number" || typeof value === "boolean") return String(value)
+  if (Array.isArray(value)) {
+    const items = value.map(structuredParamValue).filter((v): v is string => !!v)
+    return items.length ? items.join(", ") : undefined
+  }
+  if (value && typeof value === "object") return stringValue(value)
+  return undefined
+}
+
 export function parseMessage(params: any): ParsedMsg {
   const message = params?.message ?? {}
   const meta = (message.metadata && typeof message.metadata === "object") ? message.metadata : {}
@@ -244,14 +255,16 @@ export function parseMessage(params: any): ParsedMsg {
         })
       } else if (typeof d.userInput === "string" && d.userInput.trim()) {
         // Tool-style skill input (see config A2ASkill.inputJsonSchema): the
-        // natural-language request lives in `userInput`; any other scalar
-        // properties are typed params. Fold userInput into the turn text and
-        // append the remaining scalar params as labeled lines so the agent
-        // receives the full structured input.
+        // natural-language request lives in `userInput`; other simple typed
+        // params are folded in as labeled lines so the agent receives the full
+        // structured input. Arrays cover requestIds/request_id lists from
+        // upstream orchestrators; objects are accepted only when they expose
+        // an `id` field to avoid dumping arbitrary nested payloads.
         text += d.userInput
         const controlKeys = new Set(["userInput", "skillId", "skill_id", "skill", "cardName", "card_name", "agentCardName", "agent_card_name"])
         const extras = Object.entries(d)
-          .filter(([k, v]) => !controlKeys.has(k) && (typeof v === "string" || typeof v === "number" || typeof v === "boolean"))
+          .map(([k, v]) => [k, structuredParamValue(v)] as const)
+          .filter(([k, v]) => !controlKeys.has(k) && !!v)
           .map(([k, v]) => `- ${k}: ${v}`)
         if (extras.length) text += `\n\n[structured input]\n${extras.join("\n")}`
       } else {

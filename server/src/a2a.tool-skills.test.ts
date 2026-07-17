@@ -82,6 +82,38 @@ describe("parseMessage — structured tool input folding", () => {
     expect(p.text).not.toContain("- userInput:")
   })
 
+  test("folds requestIds array params so routed diagnostics keep request ids", () => {
+    const ids = [
+      "16f75eed-be39-9fd3-8ff1-b297398f2d26",
+      "ca723ba6-ed7e-945b-9069-fcea0174fb32",
+      "9f18c7c7-0b9b-9be1-b409-6e280b456e91",
+    ]
+    const p = parseMessage({
+      message: {
+        metadata: { source: "aone-ai" },
+        parts: [{
+          kind: "data",
+          data: {
+            userInput: "看下这三个请求，为什么内容都是异常的",
+            skillId: "request_error_triage",
+            cardName: "Bailian SRE Customer Support",
+            requestIds: ids,
+          },
+        }],
+      },
+    })
+    expect(p.text).toContain(`- requestIds: ${ids.join(", ")}`)
+
+    const prepared = prepareA2ATurn(p, {
+      a2aRouterEnabled: true,
+      a2aRouterRolloutPercent: 100,
+    })
+    expect(prepared.route?.intent).toBe("request_diagnosis")
+    expect(prepared.route?.mode).toBe("fast_path")
+    expect(prepared.route?.params.requestIds).toEqual(ids)
+    expect(prepared.route?.missingParams).toEqual([])
+  })
+
   test("captures skillId without leaking it into structured params", () => {
     const p = parseMessage(wrap({ userInput: "xx 模型现在是不是有问题", skillId: "service_status_check", model: "qwen3.7-plus" }))
     expect(p.skillId).toBe("service_status_check")
