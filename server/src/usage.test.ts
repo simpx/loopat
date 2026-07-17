@@ -95,24 +95,27 @@ describe("usage.ts: queryLlmMetrics aggregates LLM-level stats", () => {
   test("aggregates request count, avg/P50/P95 context, cache hit rate", () => {
     const now = Date.now()
     const iso = (msAgo: number) => new Date(now - msAgo).toISOString()
-    // 4 rows in window. ctx = input + cache_read + cache_create.
-    // Row ctx: [1000, 2000, 3000, 4000]. cache_read: [0, 1000, 0, 2000].
+    // 4 rows in window. ctx = input_tokens (NOT input + cache_read + cache_create
+    // — input_tokens from assistant.message.usage already includes the cache
+    // portion, adding cache_read double-counts). cache_read is written for
+    // cacheHitRate = cache_read / input_tokens.
+    // Row input_tokens: [1000, 2000, 3000, 4000]. cache_read: [0, 1000, 0, 2000].
     insertUsageDb([
       { ts: iso(60_000),  loopId: "l1", user: "u1", model: "m", input: 1000, output: 0, cacheRead: 0,    cacheCreate: 0, session: 1, turnId: "t1" },
-      { ts: iso(120_000), loopId: "l1", user: "u1", model: "m", input: 1000, output: 0, cacheRead: 1000, cacheCreate: 0, session: 1, turnId: "t2" },
+      { ts: iso(120_000), loopId: "l1", user: "u1", model: "m", input: 2000, output: 0, cacheRead: 1000, cacheCreate: 0, session: 1, turnId: "t2" },
       { ts: iso(180_000), loopId: "l1", user: "u1", model: "m", input: 3000, output: 0, cacheRead: 0,    cacheCreate: 0, session: 1, turnId: "t3" },
-      { ts: iso(240_000), loopId: "l1", user: "u1", model: "m", input: 2000, output: 0, cacheRead: 2000, cacheCreate: 0, session: 1, turnId: "t4" },
+      { ts: iso(240_000), loopId: "l1", user: "u1", model: "m", input: 4000, output: 0, cacheRead: 2000, cacheCreate: 0, session: 1, turnId: "t4" },
     ])
 
     const r = queryLlmMetrics({ since: now - 300_000, until: now })
     expect(r.requestCount).toBe(4)
     // avg = (1000+2000+3000+4000) / 4 = 2500
     expect(r.avgContextLength).toBe(2500)
-    // sorted ctx = [1000, 2000, 3000, 4000]; P50 idx floor(4*0.5)=2 → 3000
+    // sorted input = [1000, 2000, 3000, 4000]; P50 idx floor(4*0.5)=2 → 3000
     expect(r.p50ContextLength).toBe(3000)
     // P95 idx floor(4*0.95)=3 → 4000
     expect(r.p95ContextLength).toBe(4000)
-    // cache_read sum = 0+1000+0+2000 = 3000; total ctx = 10000 → 0.3
+    // cache_read sum = 0+1000+0+2000 = 3000; total input = 10000 → 0.3
     expect(r.cacheHitRate).toBeCloseTo(0.3, 5)
   })
 
