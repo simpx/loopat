@@ -40,6 +40,7 @@ import {
   LOOPAT_HOME,
   LOOPAT_INSTALL_DIR,
   WORKSPACE,
+  workspaceDir,
   loopContextKnowledge,
   loopContextNotes,
   loopContextPersonal,
@@ -57,13 +58,21 @@ import {
   personalReposDir,
   loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ModelEntry } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, loadA2AConfig, saveA2AConfig, type ProviderConfig, type ProviderRuntime, type ModelEntry } from "./config"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
 import { createApiToken, listApiTokens, revokeApiToken } from "./api-tokens"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
 import { printBootstrapBanner, printReadyLine } from "./bootstrap"
-import { resolveProvider } from "./providers"
+import { resolveGitHostSettings } from "./providers"
 import { ensureSandboxClaudeBinary } from "./claude-binary"
+import {
+  buildCodexEnv,
+  buildCodexExecArgs,
+  codexBinary,
+  codexEventError,
+  codexModelArg,
+  parseCodexEvent,
+} from "./codex-cli"
 import { serveHostExec, hostExecSocketPath } from "./host-exec"
 import {
   createUser,
@@ -267,11 +276,11 @@ app.get("/api/serve/check-port", requireAuth, async (c) => {
 // (they carry per-user apiKeys via secrets/). Source field indicates origin.
 app.get("/api/providers", requireAuth, async (c) => {
   const wCfg = await loadConfig()
-  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean }> = {}
+  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; runtime: ProviderRuntime; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean }> = {}
   if (wCfg.providers) {
     for (const [name, p] of Object.entries(wCfg.providers)) {
       const hasKey = typeof p.apiKey === "string" && p.apiKey.length > 0
-      providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "workspace", enabled: hasKey ? p.enabled : false, hasKey }
+      providers[name] = { models: p.models, baseUrl: p.baseUrl, runtime: p.runtime, source: "workspace", enabled: (hasKey || p.runtime === "codex") ? p.enabled : false, hasKey }
     }
   }
   // Overlay personal providers (they take precedence)
@@ -283,14 +292,69 @@ app.get("/api/providers", requireAuth, async (c) => {
       const hasKey = typeof p.apiKey === "string" && p.apiKey.length > 0
       // Only overlay if the user actually configured this provider (has a key).
       // Template/preset providers without a key should not shadow workspace config.
-      if (hasKey) {
-        providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "personal", enabled: p.enabled !== false, hasKey }
+      if (hasKey || p.runtime === "codex") {
+        providers[name] = { models: p.models, baseUrl: p.baseUrl, runtime: p.runtime, source: "personal", enabled: p.enabled !== false, hasKey }
       }
     }
     active = pCfg.default || active
   } catch {}
   return c.json({ providers, default: active })
 })
+
+async function testCodexConnection(baseUrl: string, apiKey: string, model: string): Promise<{ ok: boolean; error?: string }> {
+  const args = buildCodexExecArgs({
+    workdir: workspaceDir(),
+    modelArg: codexModelArg(model),
+    sandbox: "read-only",
+    ephemeral: true,
+  })
+
+  return await new Promise((resolve) => {
+    const child = spawn(codexBinary(), args, {
+      env: buildCodexEnv({ apiKey, baseUrl }),
+      stdio: ["pipe", "pipe", "pipe"],
+    })
+    let stdout = ""
+    let stderr = ""
+    let settled = false
+    let timer: ReturnType<typeof setTimeout> | null = null
+    const finish = (result: { ok: boolean; error?: string }) => {
+      if (settled) return
+      settled = true
+      if (timer) clearTimeout(timer)
+      resolve(result)
+    }
+    child.stdin.end("Respond with exactly: ok")
+    timer = setTimeout(() => {
+      try { child.kill("SIGTERM") } catch {}
+      finish({ ok: false, error: "codex test timed out" })
+    }, 60_000)
+    child.stdout.on("data", (b) => { stdout += b.toString("utf8") })
+    child.stderr.on("data", (b) => { stderr += b.toString("utf8") })
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      finish({
+        ok: false,
+        error: error.code === "ENOENT" ? "codex CLI not found on PATH" : error.message,
+      })
+    })
+    child.on("exit", (code) => {
+      let eventError = ""
+      for (const line of stdout.split("\n")) {
+        const event = parseCodexEvent(line)
+        if (!event) continue
+        eventError = codexEventError(event) ?? eventError
+      }
+      if (code !== 0 || eventError) {
+        finish({
+          ok: false,
+          error: (eventError || stderr.trim() || `codex exited with code ${code}`).slice(0, 400),
+        })
+        return
+      }
+      finish({ ok: true })
+    })
+  })
+}
 
 // Test a provider + model connection by making a minimal Messages API call.
 // Accepts either a plain apiKey, or a provider name + source to resolve the
@@ -302,21 +366,31 @@ app.post("/api/providers/test", requireAuth, async (c) => {
   if (typeof model !== "string" || !model) return c.json({ ok: false, error: "model required" }, 400)
 
   let apiKey = typeof rawApiKey === "string" ? rawApiKey.trim() : ""
+  let runtime: ProviderRuntime = body.runtime === "codex" ? "codex" : "claude"
   // Resolve key server-side when a stored (encrypted) key is being tested
   if (!apiKey && typeof provider === "string" && provider) {
     if (source === "personal") {
       const userId = c.get("userId") as string
       try {
         const pCfg = await loadPersonalConfig(userId)
-        apiKey = pCfg.providers[provider]?.apiKey ?? ""
+        const p = pCfg.providers[provider]
+        apiKey = p?.apiKey ?? ""
+        runtime = p?.runtime ?? runtime
       } catch {}
     } else if (source === "workspace") {
       try {
         const wCfg = await loadConfig()
-        apiKey = (wCfg.providers?.[provider] as any)?.apiKey ?? ""
+        const p = wCfg.providers?.[provider]
+        apiKey = (p as any)?.apiKey ?? ""
+        runtime = p?.runtime ?? runtime
       } catch {}
     }
   }
+
+  if (runtime === "codex") {
+    return c.json(await testCodexConnection(baseUrl, apiKey, model))
+  }
+
   if (!apiKey) return c.json({ ok: false, error: "no API key — enter one or store it first" }, 400)
 
   try {
@@ -626,11 +700,12 @@ app.get("/api/settings/personal", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const cfg = await loadPersonalConfig(userId)
   const tokenUsage = queryUserTokenUsage(userId)
-  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; hasKey: boolean; enabled: boolean }> = {}
+  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; runtime: ProviderRuntime; hasKey: boolean; enabled: boolean }> = {}
   for (const [name, p] of Object.entries(cfg.providers)) {
     providers[name] = {
       models: p.models,
       baseUrl: p.baseUrl,
+      runtime: p.runtime,
       hasKey: !!p.apiKey,
       enabled: p.enabled,
     }
@@ -1007,10 +1082,10 @@ app.post("/api/plugins/refresh", requireAuth, async (c) => {
 
 app.get("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
   const cfg = await loadConfig()
-  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; hasKey: boolean; enabled: boolean }> = {}
+  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; runtime: ProviderRuntime; hasKey: boolean; enabled: boolean }> = {}
   if (cfg.providers) {
     for (const [name, p] of Object.entries(cfg.providers)) {
-      providers[name] = { models: p.models, baseUrl: p.baseUrl, hasKey: !!(p as any).apiKey, enabled: p.enabled }
+      providers[name] = { models: p.models, baseUrl: p.baseUrl, runtime: p.runtime, hasKey: !!(p as any).apiKey, enabled: p.enabled }
     }
   }
   const tokenUsage = queryWorkspaceTokenUsage()
@@ -1082,9 +1157,11 @@ app.get("/api/personal/status", requireAuth, async (c) => {
   // Per-vault SSH public keys — what the user registers on the TEAM git host
   // for knowledge/notes/repos. Distinct from the deploy key (publicKey above).
   const vaultKeys = await listVaultPublicKeys(userId)
-  // The active provider comes from the extensions dir (no config.json needed),
-  // and supplies its own baseUrl / defaultRepo / tokenHelp defaults.
-  const provider = await resolveProvider()
+  const gitHost = await resolveGitHostSettings()
+  const directRepo = gitHost.provider?.directRepo?.({
+    baseUrl: gitHost.baseUrl,
+    repoName: gitHost.defaultRepo,
+  }) ?? null
   return c.json({
     userId,
     personalRepo: user.personalRepo ?? null,
@@ -1092,10 +1169,11 @@ app.get("/api/personal/status", requireAuth, async (c) => {
     vaultKeys,
     imported,
     gitHost: {
-      provider: provider?.id ?? "github",
-      baseUrl: provider?.baseUrl ?? null,
-      defaultRepo: provider?.defaultRepo ?? "loopat-personal",
-      tokenHelp: provider?.tokenHelp ?? null,
+      provider: gitHost.providerId,
+      baseUrl: gitHost.baseUrl ?? null,
+      defaultRepo: gitHost.defaultRepo,
+      tokenHelp: gitHost.provider?.tokenHelp ?? null,
+      directRepo,
     },
   })
 })
@@ -1204,25 +1282,37 @@ app.post("/api/personal/import", requireAuth, async (c) => {
   return c.json({ ok: true, autoInitialized: !!r.autoInitialized, cryptKey: r.cryptKey ?? null })
 })
 
-// POST /api/personal/github — onboard personal via a GitHub PAT (host-side
-// only): create the repo, register the deploy key, clone + git-crypt. The PAT
-// never enters a sandbox; runtime git uses the deploy key / vault. See
-// docs/identity.md (integration contract).
+// POST /api/personal/github — backward-compatible provider onboarding route.
+// Token-based providers create/locate the repo through their API. An
+// administrator-pinned direct repo instead uses the loopat host's SSH identity
+// and never accepts its target repository from the client.
 app.post("/api/personal/github", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const user = await findUser(userId)
   if (!user) return c.json({ error: "user missing" }, 500)
   const body = await c.req.json().catch(() => ({}))
   const token = typeof body.token === "string" ? body.token.trim() : ""
-  if (!token) return c.json({ error: "github token required" }, 400)
-  // Provider + its baseUrl/defaultRepo come from the extensions dir, not
-  // config.json. A request body may still override any of them.
-  const p = await resolveProvider(typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : undefined)
-  const repoName = (typeof body.repoName === "string" && body.repoName.trim()) || p?.defaultRepo || "loopat-personal"
-  const baseUrl = (typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined) ?? p?.baseUrl
+  // Direct repositories are resolved only from administrator-owned settings.
+  // Client overrides must never select a repository reached with the host's
+  // SSH identity.
+  const configuredGitHost = await resolveGitHostSettings()
+  const directRepo = configuredGitHost.provider?.directRepo?.({
+    baseUrl: configuredGitHost.baseUrl,
+    repoName: configuredGitHost.defaultRepo,
+  }) ?? null
+  const gitHost = directRepo
+    ? configuredGitHost
+    : await resolveGitHostSettings({
+        provider: typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : undefined,
+        baseUrl: typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined,
+        defaultRepo: typeof body.repoName === "string" && body.repoName.trim() ? body.repoName.trim() : undefined,
+      })
+  if (!token && !directRepo) return c.json({ error: "git host token required" }, 400)
+  const repoName = gitHost.defaultRepo
+  const baseUrl = gitHost.baseUrl
   const cryptKey = typeof body.cryptKey === "string" && body.cryptKey.trim() ? body.cryptKey.trim() : undefined
-  const provider = p?.id ?? "github"
-  const r = await setupPersonalViaProvider({ userId, provider, token, baseUrl, repoName, cryptKey })
+  const provider = gitHost.providerId
+  const r = await setupPersonalViaProvider({ userId, provider, token, baseUrl, repoName, cryptKey, directRepo: directRepo ?? undefined })
   if (!r.ok) {
     if (r.needsCryptKey) return c.json({ error: r.error, needsCryptKey: true }, 409)
     return c.json({ error: r.error }, 400)
@@ -1237,10 +1327,12 @@ app.post("/api/personal/repos", requireAuth, async (c) => {
   const body = await c.req.json().catch(() => ({}))
   const token = typeof body.token === "string" ? body.token.trim() : ""
   if (!token) return c.json({ ok: false, repos: [], error: "token required" })
-  // Provider + baseUrl from the extensions dir (no config.json), request may override.
-  const p = await resolveProvider(typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : undefined)
-  const provider = p?.id ?? "github"
-  const baseUrl = (typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined) ?? p?.baseUrl
+  const gitHost = await resolveGitHostSettings({
+    provider: typeof body.provider === "string" && body.provider.trim() ? body.provider.trim() : undefined,
+    baseUrl: typeof body.baseUrl === "string" && body.baseUrl.trim() ? body.baseUrl.trim() : undefined,
+  })
+  const provider = gitHost.providerId
+  const baseUrl = gitHost.baseUrl
   try {
     // Validate the token first so a bad token surfaces as an error in the token
     // step, instead of an empty (misleading "no repos") picker.

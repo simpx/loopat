@@ -143,7 +143,13 @@ export type PersonalStatus = {
    *  the team git host. */
   vaultKeys?: { vault: string; publicKey: string }[]
   imported: boolean
-  gitHost?: { provider: string; baseUrl: string | null; defaultRepo?: string; tokenHelp?: string | null }
+  gitHost?: {
+    provider: string
+    baseUrl: string | null
+    defaultRepo?: string
+    tokenHelp?: string | null
+    directRepo?: { url: string; path: string; owner: string } | null
+  }
 }
 
 // List the user's repos for the onboarding picker ("personal"-named first).
@@ -151,11 +157,15 @@ export type PersonalStatus = {
 // `error` instead of treating it as an empty list.
 export async function listPersonalRepos(
   token: string,
+  opts: { provider?: string; baseUrl?: string | null } = {},
 ): Promise<{ ok: boolean; repos: { name: string; path: string }[]; login?: string; error?: string }> {
+  const payload: Record<string, string> = { token }
+  if (opts.provider) payload.provider = opts.provider
+  if (opts.baseUrl) payload.baseUrl = opts.baseUrl
   const r = await apiFetch("/api/personal/repos", {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({ token }),
+    body: JSON.stringify(payload),
   })
   const j = await r.json().catch(() => ({}) as any)
   if (!r.ok) return { ok: false, repos: [], error: j?.error ?? "request failed" }
@@ -394,7 +404,7 @@ export async function setupPersonalGithub(
   token: string,
   repoName?: string,
   cryptKey?: string,
-  baseUrl?: string,
+  opts: { provider?: string; baseUrl?: string | null } = {},
 ): Promise<{
   ok: boolean
   error?: string
@@ -407,7 +417,8 @@ export async function setupPersonalGithub(
   const payload: Record<string, string> = { token }
   if (repoName) payload.repoName = repoName
   if (cryptKey) payload.cryptKey = cryptKey
-  if (baseUrl) payload.baseUrl = baseUrl
+  if (opts.provider) payload.provider = opts.provider
+  if (opts.baseUrl) payload.baseUrl = opts.baseUrl
   const r = await apiFetch("/api/personal/github", {
     method: "POST",
     headers: { "content-type": "application/json" },
@@ -1091,7 +1102,8 @@ export async function listTopics(): Promise<TopicAggregate[]> {
 }
 
 export type ModelEntry = { id: string; maxContextTokens?: number }
-export type ProviderInfo = { model?: string; models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean }
+export type ProviderRuntime = "claude" | "codex"
+export type ProviderInfo = { model?: string; models: ModelEntry[]; baseUrl: string; runtime?: ProviderRuntime; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean }
 export type ProvidersResponse = { providers: Record<string, ProviderInfo>; default: string }
 export async function getProviders(): Promise<ProvidersResponse> {
   const r = await apiFetch("/api/providers")
@@ -1105,8 +1117,10 @@ export async function testProviderConnection(
   model: string,
   provider?: string,
   source?: "personal" | "workspace",
+  runtime?: ProviderRuntime,
 ): Promise<{ ok: boolean; error?: string }> {
   const body: Record<string, string> = { baseUrl, model }
+  if (runtime) body.runtime = runtime
   if (apiKey) {
     body.apiKey = apiKey
   } else if (provider && source) {
@@ -1270,6 +1284,7 @@ export type SettingsProvider = {
   model?: string
   models: ModelEntry[]
   baseUrl: string
+  runtime?: ProviderRuntime
   hasKey?: boolean
   enabled: boolean
   apiKey?: string
@@ -1284,7 +1299,7 @@ export type PersonalSettings = {
 }
 
 export type WorkspaceSettings = {
-  providers: Record<string, { models: ModelEntry[]; baseUrl: string; hasKey: boolean; enabled: boolean }>
+  providers: Record<string, { models: ModelEntry[]; baseUrl: string; runtime?: ProviderRuntime; hasKey: boolean; enabled: boolean }>
   default: string
   tokenUsage: TokenUsage
 }
@@ -1311,6 +1326,7 @@ export async function updatePersonalSettings(patch: {
 export type ProviderDisk = {
   models?: ModelEntry[]
   baseUrl: string
+  runtime?: ProviderRuntime
   /** Plain string; may contain `${VAR}` references resolved against vault envs/ at load. */
   apiKey?: string
   enabled?: boolean
@@ -1369,7 +1385,7 @@ export async function getWorkspaceSettings(): Promise<WorkspaceSettings> {
 }
 
 export async function updateWorkspaceSettings(patch: {
-  providers?: Record<string, { models?: ModelEntry[]; baseUrl: string; apiKey?: string; enabled?: boolean }>
+  providers?: Record<string, { models?: ModelEntry[]; baseUrl: string; runtime?: ProviderRuntime; apiKey?: string; enabled?: boolean }>
   default?: string
 }): Promise<boolean> {
   const r = await apiFetch("/api/settings/workspace", {
@@ -1407,16 +1423,17 @@ export async function getLoopTokenUsage(): Promise<LoopTokenUsage[]> {
 
 // ── admin presets ──
 
-export type ProviderPresetModel = string | { id: string; tier?: "opus" | "sonnet" | "haiku" }
+export type ProviderPresetModel = string | { id: string; tier?: "opus" | "sonnet" | "haiku"; maxContextTokens?: number }
 
 export type ProviderPreset = {
   name: string
   baseUrl: string
+  runtime?: ProviderRuntime
   models: ProviderPresetModel[]
 }
 
 /** Normalize a preset model entry to { id, tier? }. */
-export function normalizePresetModel(m: ProviderPresetModel): { id: string; tier?: "opus" | "sonnet" | "haiku" } {
+export function normalizePresetModel(m: ProviderPresetModel): { id: string; tier?: "opus" | "sonnet" | "haiku"; maxContextTokens?: number } {
   if (typeof m === "string") return { id: m }
   return m
 }
