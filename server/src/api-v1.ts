@@ -203,6 +203,8 @@ function metaToApi(meta: LoopMeta, opts: { withRuntime?: boolean; withRuntimeEnv
     vault: meta.config?.vault ?? "default",
     repo: meta.repo ?? null,
     versions: meta.versions ?? null,
+    public: !!meta.public,
+    public_at: meta.publicAt ?? null,
   }
   if (opts.withRuntimeEnvKeys) {
     base.runtime_env_keys = Object.keys(meta.config?.runtime_env ?? {})
@@ -965,8 +967,12 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       patch.titleAuto = false
     }
     if (body.metadata && typeof body.metadata === "object") patch.metadata = body.metadata
+    if (typeof body.public === "boolean") {
+      patch.public = body.public
+      patch.publicAt = body.public ? new Date().toISOString() : undefined
+    }
     if (Object.keys(patch).length === 0) {
-      return apiError(c, 400, "invalid_request_error", "empty_patch", "nothing to update (supported: title, metadata)")
+      return apiError(c, 400, "invalid_request_error", "empty_patch", "nothing to update (supported: title, metadata, public)")
     }
     const patched = await patchLoopMeta(id, patch as any)
     return c.json(metaToApi(patched!))
