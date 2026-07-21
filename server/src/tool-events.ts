@@ -439,6 +439,126 @@ export function getTurnLatency(opts: { since?: number | null; until?: number | n
   }
 }
 
+export type DailyTurnLatencyPoint = {
+  date: string
+  turnCount: number
+  ttftCount: number
+  ttftAvgMs: number | null
+  ttftP50Ms: number | null
+  ttftP95Ms: number | null
+  ttltCount: number
+  ttltAvgMs: number | null
+  ttltP50Ms: number | null
+  ttltP95Ms: number | null
+}
+
+export type DailyTurnLatency = {
+  generatedAt: string
+  timezone: "Asia/Shanghai"
+  startDate: string
+  endDate: string
+  data: DailyTurnLatencyPoint[]
+}
+
+const DAY_MS = 24 * 60 * 60 * 1000
+const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
+const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
+
+function dateEpoch(value: string): number {
+  if (!DATE_PATTERN.test(value)) return Number.NaN
+  const [year, month, day] = value.split("-").map(Number)
+  const epoch = Date.UTC(year, month - 1, day)
+  const parsed = new Date(epoch)
+  return parsed.getUTCFullYear() === year
+    && parsed.getUTCMonth() === month - 1
+    && parsed.getUTCDate() === day
+    ? epoch
+    : Number.NaN
+}
+
+function latencySummary(values: number[]): { count: number; avg: number | null; p50: number | null; p95: number | null } {
+  if (values.length === 0) return { count: 0, avg: null, p50: null, p95: null }
+  const sorted = values.sort((a, b) => a - b)
+  return {
+    count: sorted.length,
+    avg: Math.round(sorted.reduce((sum, value) => sum + value, 0) / sorted.length),
+    p50: sorted[Math.floor(sorted.length * 0.5)],
+    p95: sorted[Math.floor(sorted.length * 0.95)],
+  }
+}
+
+/** Aggregate completed Loopat turn latency by Asia/Shanghai natural day.
+ * Missing first_token / turn_end events are excluded from that metric's
+ * denominator instead of being reported as zero latency. */
+export function getDailyTurnLatency(startDate: string, endDate: string): DailyTurnLatency {
+  const startEpoch = dateEpoch(startDate)
+  const endEpoch = dateEpoch(endDate)
+  const dayCount = Math.floor((endEpoch - startEpoch) / DAY_MS) + 1
+  if (!Number.isFinite(startEpoch) || !Number.isFinite(endEpoch) || dayCount < 1 || dayCount > 31) {
+    throw new RangeError("start_date and end_date must define 1 to 31 valid days")
+  }
+
+  flush()
+  const d = db()
+  const since = startEpoch - SHANGHAI_OFFSET_MS
+  const until = endEpoch + DAY_MS - SHANGHAI_OFFSET_MS
+  const rows = d.prepare(`
+    SELECT t1.ts AS start_ts,
+      MIN(ft.ts) - t1.ts AS ttft,
+      MIN(te.ts) - t1.ts AS ttlt
+    FROM tool_events t1
+    LEFT JOIN tool_events ft
+      ON ft.turn_id = t1.turn_id AND ft.loop_id = t1.loop_id
+      AND ft.type = 'first_token' AND ft.ts >= t1.ts
+    LEFT JOIN tool_events te
+      ON te.turn_id = t1.turn_id AND te.loop_id = t1.loop_id
+      AND te.type = 'turn_end' AND te.ts >= t1.ts
+    WHERE t1.type = 'turn_start' AND t1.ts >= $since AND t1.ts < $until
+    GROUP BY t1.id, t1.ts
+  `).all({ $since: since, $until: until }) as Array<{
+    start_ts: number
+    ttft: number | null
+    ttlt: number | null
+  }>
+
+  const grouped = new Map<string, { turns: number; ttft: number[]; ttlt: number[] }>()
+  for (const row of rows) {
+    const date = new Date(row.start_ts + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10)
+    const group = grouped.get(date) ?? { turns: 0, ttft: [], ttlt: [] }
+    group.turns += 1
+    if (typeof row.ttft === "number" && row.ttft >= 0) group.ttft.push(row.ttft)
+    if (typeof row.ttlt === "number" && row.ttlt >= 0) group.ttlt.push(row.ttlt)
+    grouped.set(date, group)
+  }
+
+  const data: DailyTurnLatencyPoint[] = []
+  for (let index = 0; index < dayCount; index++) {
+    const date = new Date(startEpoch + index * DAY_MS).toISOString().slice(0, 10)
+    const group = grouped.get(date) ?? { turns: 0, ttft: [], ttlt: [] }
+    const ttft = latencySummary(group.ttft)
+    const ttlt = latencySummary(group.ttlt)
+    data.push({
+      date,
+      turnCount: group.turns,
+      ttftCount: ttft.count,
+      ttftAvgMs: ttft.avg,
+      ttftP50Ms: ttft.p50,
+      ttftP95Ms: ttft.p95,
+      ttltCount: ttlt.count,
+      ttltAvgMs: ttlt.avg,
+      ttltP50Ms: ttlt.p50,
+      ttltP95Ms: ttlt.p95,
+    })
+  }
+  return {
+    generatedAt: new Date().toISOString(),
+    timezone: "Asia/Shanghai",
+    startDate,
+    endDate,
+    data,
+  }
+}
+
 // ── Agent trace ────────────────────────────────────────────────────────────
 export interface TraceEvent {
   ts: number

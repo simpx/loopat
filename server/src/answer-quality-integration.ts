@@ -2,6 +2,7 @@ import { Hono } from "hono"
 
 import { distillLoop, getLoop, listLoops, patchLoopMeta, type LoopMeta } from "./loops"
 import { getSession, peekSession, readHistoryFromDisk } from "./session"
+import { getDailyTurnLatency } from "./tool-events"
 
 const LOOP_PREFIX = "loop_"
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
@@ -326,6 +327,19 @@ export function buildAnswerQualityIntegration(
       next_cursor: page.length === limit && loops.length > limit ? page.at(-1)!.id : null,
       has_more: loops.length > limit,
     })
+  })
+
+  api.get("/latency/daily", (c) => {
+    try {
+      const now = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10)
+      return c.json(getDailyTurnLatency(
+        c.req.query("start_date") ?? now,
+        c.req.query("end_date") ?? now,
+      ))
+    } catch (error) {
+      if (error instanceof RangeError) return c.json({ error: error.message }, 400)
+      throw error
+    }
   })
 
   api.get("/loops/:id", async (c) => {

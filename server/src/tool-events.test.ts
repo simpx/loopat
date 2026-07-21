@@ -19,7 +19,12 @@ import { Database } from "bun:sqlite"
 process.env.LOOPAT_HOME ??= `/tmp/loopat-tool-events-${process.pid}`
 await mkdir(process.env.LOOPAT_HOME, { recursive: true })
 
-const { recordEvent, aggregateUsageFromDb, flushToolEvents } = await import("./tool-events")
+const {
+  recordEvent,
+  aggregateUsageFromDb,
+  flushToolEvents,
+  getDailyTurnLatency,
+} = await import("./tool-events")
 const { toolEventsDbPath } = await import("./paths")
 
 afterAll(() => {
@@ -247,5 +252,65 @@ describe("tool-events: toolPerf includes bucket+evkey rollups", () => {
     expect(slsQuery).toBeDefined()
     expect(slsQuery!.count).toBe(2)
     expect(slsQuery!.successCount).toBe(1)
+  })
+})
+
+describe("tool-events: daily turn latency", () => {
+  beforeAll(() => {
+    flushToolEvents()
+    const d = new Database(toolEventsDbPath())
+    d.exec("DELETE FROM tool_events")
+    d.close()
+  })
+
+  test("aggregates TTFT and TTLT by Shanghai natural day", () => {
+    const firstTurn = Date.parse("2026-07-20T16:10:00.000Z")
+    const secondTurn = Date.parse("2026-07-20T17:00:00.000Z")
+    const nextDayTurn = Date.parse("2026-07-21T16:00:00.000Z")
+    const events = [
+      { ts: firstTurn, loopId: "loop_latency", turnId: "turn_1", seq: 0, type: "turn_start" },
+      { ts: firstTurn + 500, loopId: "loop_latency", turnId: "turn_1", seq: 1, type: "first_token" },
+      { ts: firstTurn + 2_000, loopId: "loop_latency", turnId: "turn_1", seq: 2, type: "turn_end" },
+      { ts: secondTurn, loopId: "loop_latency", turnId: "turn_2", seq: 0, type: "turn_start" },
+      { ts: secondTurn + 1_000, loopId: "loop_latency", turnId: "turn_2", seq: 1, type: "turn_end" },
+      { ts: nextDayTurn, loopId: "loop_latency", turnId: "turn_3", seq: 0, type: "turn_start" },
+      { ts: nextDayTurn + 800, loopId: "loop_latency", turnId: "turn_3", seq: 1, type: "first_token" },
+      { ts: nextDayTurn + 3_000, loopId: "loop_latency", turnId: "turn_3", seq: 2, type: "turn_end" },
+    ] as const
+    for (const event of events) recordEvent({ ...event, user: "tester" })
+
+    const result = getDailyTurnLatency("2026-07-21", "2026-07-22")
+    expect(result.timezone).toBe("Asia/Shanghai")
+    expect(result.data).toEqual([
+      {
+        date: "2026-07-21",
+        turnCount: 2,
+        ttftCount: 1,
+        ttftAvgMs: 500,
+        ttftP50Ms: 500,
+        ttftP95Ms: 500,
+        ttltCount: 2,
+        ttltAvgMs: 1_500,
+        ttltP50Ms: 2_000,
+        ttltP95Ms: 2_000,
+      },
+      {
+        date: "2026-07-22",
+        turnCount: 1,
+        ttftCount: 1,
+        ttftAvgMs: 800,
+        ttftP50Ms: 800,
+        ttftP95Ms: 800,
+        ttltCount: 1,
+        ttltAvgMs: 3_000,
+        ttltP50Ms: 3_000,
+        ttltP95Ms: 3_000,
+      },
+    ])
+  })
+
+  test("rejects invalid or oversized date ranges", () => {
+    expect(() => getDailyTurnLatency("2026-02-30", "2026-03-01")).toThrow()
+    expect(() => getDailyTurnLatency("2026-07-01", "2026-08-01")).toThrow()
   })
 })

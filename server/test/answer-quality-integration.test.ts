@@ -101,6 +101,24 @@ describe("Answer-quality feedback integration", () => {
     expect(response.status).toBe(200)
   })
 
+  test("returns daily turn latency without exposing raw events", async () => {
+    const response = await app.request(
+      "/api/integrations/answer-quality/latency/daily?start_date=2026-07-14&end_date=2026-07-15",
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      timezone: "Asia/Shanghai",
+      startDate: "2026-07-14",
+      endDate: "2026-07-15",
+      data: [{ date: "2026-07-14" }, { date: "2026-07-15" }],
+    })
+
+    const invalid = await app.request(
+      "/api/integrations/answer-quality/latency/daily?start_date=2026-07-16&end_date=2026-07-15",
+    )
+    expect(invalid.status).toBe(400)
+  })
+
   test("lists team loops instead of one token owner's loops", async () => {
     const response = await app.request("/api/integrations/answer-quality/loops?limit=1")
     expect(response.status).toBe(200)

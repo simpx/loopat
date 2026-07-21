@@ -15,6 +15,10 @@ Endpoints are mounted below `/api/integrations/answer-quality`:
   half-open incremental window: `created_after <= created_at < created_before`.
 - `GET /loops/:id` returns persisted user/assistant/tool history with system
   events and private thinking removed.
+- `GET /latency/daily?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD` returns up to
+  31 Asia/Shanghai natural days of aggregate turn TTFT and TTLT. Each day
+  contains average, P50, P95 and independent valid-sample counts; raw events
+  and prompts are not returned.
 - `POST /loops/:id/distill` creates an idempotent confirmed or corrective
   distill child loop from a human-reviewed result.
 - `GET /distill/:requestId` returns the distill child loop and execution status.
