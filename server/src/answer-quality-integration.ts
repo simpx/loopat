@@ -43,6 +43,17 @@ function sourceType(meta: LoopMeta): "a2a" | "other" {
   return boundedText(meta.metadata?.a2a_context_id, 256) ? "a2a" : "other"
 }
 
+export function createdInWindow(
+  createdAt: string,
+  createdAfter: Date | null,
+  createdBefore: Date | null,
+): boolean {
+  const timestamp = new Date(createdAt).getTime()
+  if (!Number.isFinite(timestamp)) return false
+  if (createdAfter && timestamp < createdAfter.getTime()) return false
+  return !createdBefore || timestamp < createdBefore.getTime()
+}
+
 export function executionStatus(messages: unknown[]): "success" | "failed" | "incomplete" {
   const lastUser = messages.findLastIndex(
     (entry) => isRecord(entry) && entry.type === "user",
@@ -281,12 +292,23 @@ export function buildAnswerQualityIntegration(
     const limit = Math.min(Math.max(Number.parseInt(c.req.query("limit") ?? "100", 10) || 100, 1), 100)
     const after = rawLoopId(c.req.query("after") ?? "")
     const createdAfterRaw = c.req.query("created_after") ?? ""
+    const createdBeforeRaw = c.req.query("created_before") ?? ""
     const createdAfter = createdAfterRaw ? new Date(createdAfterRaw) : null
+    const createdBefore = createdBeforeRaw ? new Date(createdBeforeRaw) : null
     if (createdAfter && Number.isNaN(createdAfter.getTime())) {
       return c.json({ error: "created_after must be an ISO timestamp" }, 400)
     }
+    if (createdBefore && Number.isNaN(createdBefore.getTime())) {
+      return c.json({ error: "created_before must be an ISO timestamp" }, 400)
+    }
+    if (createdAfter && createdBefore && createdBefore <= createdAfter) {
+      return c.json({ error: "created_before must be later than created_after" }, 400)
+    }
 
-    let loops = (await listLoops()).filter((loop) => loop.metadata?.loop_kind !== "distill")
+    let loops = (await listLoops()).filter(
+      (loop) => loop.metadata?.loop_kind !== "distill"
+        && createdInWindow(loop.createdAt, createdAfter, createdBefore),
+    )
     if (after) {
       const cursorIndex = loops.findIndex((loop) => loop.id === after)
       if (cursorIndex < 0) {
@@ -294,7 +316,6 @@ export function buildAnswerQualityIntegration(
       }
       loops = loops.slice(cursorIndex + 1)
     }
-    if (createdAfter) loops = loops.filter((loop) => new Date(loop.createdAt) >= createdAfter)
 
     const page = loops.slice(0, limit)
     const data = await Promise.all(page.map(async (loop) => (

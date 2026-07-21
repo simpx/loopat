@@ -124,6 +124,17 @@ describe("Answer-quality feedback integration", () => {
     expect(expiredWindow.status).toBe(200)
     expect((await expiredWindow.json()) as any).toMatchObject({ data: [], has_more: false })
 
+    const boundedWindow = await app.request(
+      "/api/integrations/answer-quality/loops?created_after=2026-07-14T00:00:00.000Z&created_before=2026-07-14T02:00:00.000Z",
+    )
+    expect(boundedWindow.status).toBe(200)
+    expect(((await boundedWindow.json()) as any).data.map((item: any) => item.id)).toEqual(["loop-a"])
+
+    const invalidWindow = await app.request(
+      "/api/integrations/answer-quality/loops?created_after=2026-07-14T02:00:00.000Z&created_before=2026-07-14T00:00:00.000Z",
+    )
+    expect(invalidWindow.status).toBe(400)
+
     const missingCursor = await app.request(
       "/api/integrations/answer-quality/loops?after=deleted-loop",
     )

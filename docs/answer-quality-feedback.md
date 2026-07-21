@@ -10,8 +10,9 @@ directly to the public internet.
 
 Endpoints are mounted below `/api/integrations/answer-quality`:
 
-- `GET /loops?limit=100&after=<cursor>&created_after=<ISO timestamp>` lists
-  team loops in reverse creation order.
+- `GET /loops?limit=100&after=<cursor>&created_after=<ISO timestamp>&created_before=<ISO timestamp>`
+  lists team loops in reverse creation order. The optional timestamps form a
+  half-open incremental window: `created_after <= created_at < created_before`.
 - `GET /loops/:id` returns persisted user/assistant/tool history with system
   events and private thinking removed.
 - `POST /loops/:id/distill` creates an idempotent confirmed or corrective
