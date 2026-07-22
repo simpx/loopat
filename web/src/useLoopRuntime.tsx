@@ -943,6 +943,37 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     return false
   }, [])
 
+  const reportMessagePostFailure = useCallback((detail: string) => {
+    setRaw((prev) => [
+      ...prev,
+      { id: freshId("e"), role: "assistant", content: [{ type: "text", text: `⚠️ Failed to send message: ${detail}` }] },
+    ])
+    setRunning(false)
+  }, [])
+
+  const postLoopMessage = useCallback((content: string, images?: ImageInput[]) => {
+    void fetch(`/api/v1/loops/loop_${loopId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      credentials: "include",
+      body: JSON.stringify({ content, permission_mode: permissionModeRef.current, ...(images?.length ? { images } : {}) }),
+      // Don't consume successful SSE responses — WS already delivers the same
+      // SDK messages. Non-2xx responses are finite JSON and must be surfaced.
+    }).then(async (response) => {
+      if (response.ok) return
+      let detail = `HTTP ${response.status}`
+      try {
+        const body = await response.json()
+        const message = body?.error?.message ?? body?.message ?? body?.error
+        if (typeof message === "string" && message.trim()) detail = message.trim()
+      } catch {}
+      reportMessagePostFailure(detail)
+    }).catch((error: unknown) => {
+      const detail = error instanceof Error && error.message ? error.message : "network error"
+      reportMessagePostFailure(detail)
+    })
+  }, [loopId, reportMessagePostFailure])
+
   const onCancel = useCallback(async () => {
     // v1: POST /loops/{id}/interrupt
     fetch(`/api/v1/loops/loop_${loopId}/interrupt`, {
@@ -986,19 +1017,6 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       try { sessionStorage.setItem(TURN_START_KEY, String(now)) } catch {}
     }
 
-    // v1: POST /loops/{id}/messages. files attachments still go via WS until
-    // v1 supports them (rare path: user pastes a screenshot or similar).
-    const postV1 = (content: string, imgs?: ImageInput[]) => {
-      fetch(`/api/v1/loops/loop_${loopId}/messages`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ content, permission_mode: permissionModeRef.current, ...(imgs && imgs.length > 0 ? { images: imgs } : {}) }),
-        // Don't consume the SSE response body — the parallel /events listener
-        // (or WS) already delivers all SDK messages from this turn.
-      }).catch(() => {})
-    }
-
     // /goal: goal management stays on WS (operator-only feature).
     const goalMatch = text.match(/^\/goal\s+(.+)/)
     const bareGoal = text.match(/^\/goal$/)
@@ -1019,7 +1037,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
         if (images?.length) payload.images = images
         ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(payload))
       } else {
-        postV1(`My goal is: ${arg}`)
+        postLoopMessage(`My goal is: ${arg}`)
       }
     } else if (bareGoal) {
       ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: null }))
@@ -1030,9 +1048,9 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       if (images?.length) payload.images = images
       ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify(payload))
     } else {
-      postV1(text)
+      postLoopMessage(text)
     }
-  }, [running, TURN_START_KEY, loopId])
+  }, [running, TURN_START_KEY, postLoopMessage])
 
   const toggleShowHistory = useCallback(() => {
     setShowHistory((v) => !v)
@@ -1110,15 +1128,10 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
       const now = Date.now()
       setTurnStartedAt(now)
       try { sessionStorage.setItem(TURN_START_KEY, String(now)) } catch {}
-      fetch(`/api/v1/loops/loop_${loopId}/messages`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ content: text, permission_mode: permissionModeRef.current }),
-      }).catch(() => {})
+      postLoopMessage(text)
       return
     }
-  }, [aggregated, loopId, TURN_START_KEY])
+  }, [aggregated, TURN_START_KEY, postLoopMessage])
 
   const backgroundTasks = useCallback(() => {
     const ws = wsRef.current
@@ -1697,15 +1710,6 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     setTurnStartedAt(now)
     try { sessionStorage.setItem(TURN_START_KEY, String(now)) } catch {}
 
-    const postV1 = (content: string) => {
-      fetch(`/api/v1/loops/loop_${loopId}/messages`, {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        credentials: "include",
-        body: JSON.stringify({ content, permission_mode: permissionModeRef.current }),
-      }).catch(() => {})
-    }
-
     // /goal: goal management stays on WS (operator-only feature).
     const goalMatch = text.match(/^\/goal\s+(.+)/)
     const bareGoal = text.match(/^\/goal$/)
@@ -1720,13 +1724,13 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
         return
       }
       ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: arg }))
-      postV1(`My goal is: ${arg}`)
+      postLoopMessage(`My goal is: ${arg}`)
     } else if (bareGoal) {
       ws?.readyState === WebSocket.OPEN && ws.send(JSON.stringify({ type: "set_goal", goal: null }))
     } else {
-      postV1(text)
+      postLoopMessage(text)
     }
-  }, [TURN_START_KEY, loopId])
+  }, [TURN_START_KEY, postLoopMessage])
 
   const safeConvert = useCallback((raw: RawMsg) => {
     try {

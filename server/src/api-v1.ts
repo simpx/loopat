@@ -226,6 +226,17 @@ function metaToApi(meta: LoopMeta, opts: { withRuntime?: boolean; withRuntimeEnv
   return base
 }
 
+/** Loop ownership is immutable, while Drive handoff changes the active writer.
+ * Owners keep read/lifecycle access after handoff; the active driver can read
+ * and operate the loop with their own credentials. */
+function canReadLoop(meta: LoopMeta, userId: string): boolean {
+  return meta.createdBy === userId || effectiveDriver(meta) === userId
+}
+
+function canDriveLoop(meta: LoopMeta, userId: string): boolean {
+  return effectiveDriver(meta) === userId
+}
+
 type ApiModelProvider = {
   name: string
   source: "personal" | "workspace"
@@ -873,7 +884,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const before = c.req.query("before")
     const includeArchived = c.req.query("archived") === "true"
 
-    const all = (await listLoops()).filter((m) => m.createdBy === userId && (includeArchived || !m.archived))
+    const all = (await listLoops()).filter((m) => canReadLoop(m, userId) && (includeArchived || !m.archived))
 
     let filtered = all
     if (after) {
@@ -901,7 +912,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const id = loopIdFromApi(c.req.param("id") ?? "")
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canReadLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
     return c.json(metaToApi(meta, { withRuntime: true, withRuntimeEnvKeys: true }))
   })
 
@@ -910,7 +921,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const id = loopIdFromApi(c.req.param("id") ?? "")
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canReadLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
     return c.json(await resolveLoopModelState(meta))
   })
 
@@ -919,7 +930,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const id = loopIdFromApi(c.req.param("id") ?? "")
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canDriveLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_driver", `only driver (${effectiveDriver(meta)}) can write`)
     if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
 
     const body = await c.req.json().catch(() => ({}))
@@ -1008,7 +1019,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const id = loopIdFromApi(c.req.param("id") ?? "")
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canReadLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
     // Cold-path read: don't allocate a LoopSession for a loop that doesn't
     // already have one — read-only requests never trigger idle cleanup, so
     // the new instance + its full in-memory history would leak. Hot-path
@@ -1034,7 +1045,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     }
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canDriveLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_driver", `only driver (${effectiveDriver(meta)}) can write`)
     if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
     // A2A request = external agent driving this loop. Count as user activity
     // so gcIdleContainers won't reclaim it mid-request (the A2A caller is
@@ -1205,7 +1216,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const id = loopIdFromApi(c.req.param("id") ?? "")
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canReadLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
 
     return streamSSE(c, async (stream) => {
       const session = getSession(id)
@@ -1265,7 +1276,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const toolUseId = choiceIdFromApi(choiceId)
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canDriveLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_driver", `only driver (${effectiveDriver(meta)}) can write`)
     // A2A answering a permission/question = active engagement. Refresh LRU.
     // Touch AFTER loopExists + ownership — see /messages endpoint for why.
     touchActivity(id)
@@ -1305,7 +1316,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
     const id = loopIdFromApi(c.req.param("id") ?? "")
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canDriveLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_driver", `only driver (${effectiveDriver(meta)}) can write`)
     touchActivity(id) // user-initiated interrupt = active engagement (after existence + ownership checks)
     const session = getSession(id)
     const runtime = rt(id)
@@ -1341,7 +1352,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canReadLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
 
     // Search history for the matching tool_use (assistant) and tool_result (user) blocks.
     const sess = peekSession(id)
@@ -1638,7 +1649,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canReadLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
 
     const root = loopWorkdir(id)
     if (!existsSync(root)) return c.json({ files: [] })
@@ -1692,7 +1703,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canReadLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
 
     // Wildcard param: everything after /workdir/
     const rawPath = rawWildcardPath(c, `/api/v1/loops/${c.req.param("id")}/workdir/`)
@@ -1738,7 +1749,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canDriveLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_driver", `only driver (${effectiveDriver(meta)}) can write`)
     if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
 
     const formData = await c.req.formData()
@@ -1783,7 +1794,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canDriveLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_driver", `only driver (${effectiveDriver(meta)}) can write`)
     if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
 
     const rawPath = rawWildcardPath(c, `/api/v1/loops/${c.req.param("id")}/workdir/`)
@@ -1825,7 +1836,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canDriveLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_driver", `only driver (${effectiveDriver(meta)}) can write`)
     if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
 
     const rawPath = rawWildcardPath(c, `/api/v1/loops/${c.req.param("id")}/workdir/`)
@@ -1855,7 +1866,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
 
     const meta = await getLoop(id)
     if (!meta) return apiError(c, 404, "not_found_error", "loop_not_found", "loop not found")
-    if (meta.createdBy !== userId) return apiError(c, 403, "permission_error", "not_loop_owner", "not your loop")
+    if (!canDriveLoop(meta, userId)) return apiError(c, 403, "permission_error", "not_loop_driver", `only driver (${effectiveDriver(meta)}) can write`)
     if (meta.archived) return apiError(c, 400, "invalid_request_error", "loop_archived", "loop is archived")
 
     const body = await c.req.json().catch(() => ({}))
