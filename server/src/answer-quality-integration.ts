@@ -2,7 +2,14 @@ import { Hono } from "hono"
 
 import { distillLoop, getLoop, listLoops, patchLoopMeta, type LoopMeta } from "./loops"
 import { getSession, peekSession, readHistoryFromDisk } from "./session"
-import { getDailyTurnLatency, getSlowTurnLatency } from "./tool-events"
+import {
+  getAnswerQualityTurn,
+  getDailyTurnLatency,
+  getLoopTrace,
+  getSlowTurnLatency,
+  listAnswerQualityTurns,
+  type AnswerQualityTurn,
+} from "./tool-events"
 
 const LOOP_PREFIX = "loop_"
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
@@ -86,6 +93,27 @@ function loopView(meta: LoopMeta, history: unknown[]): Record<string, unknown> {
   }
 }
 
+function turnView(
+  meta: LoopMeta,
+  turn: AnswerQualityTurn,
+  history: unknown[],
+): Record<string, unknown> {
+  return {
+    ...loopView(meta, history),
+    turn_id: turn.turnId,
+    turn_started_at: turn.startedAt,
+    ttft_ms: turn.ttftMs,
+    ttlt_ms: turn.ttltMs,
+    tool_calls: turn.toolCalls,
+    tool_duration_ms: turn.toolDurationMs,
+    execution_status: turn.ok === false
+      ? "failed"
+      : turn.ok === true
+        ? "success"
+        : executionStatus(history),
+  }
+}
+
 async function evaluationHistory(loopId: string): Promise<unknown[]> {
   const session = peekSession(loopId)
   return session ? await session.getHistory() : await readHistoryFromDisk(loopId)
@@ -93,6 +121,85 @@ async function evaluationHistory(loopId: string): Promise<unknown[]> {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === "object" && value !== null && !Array.isArray(value)
+}
+
+function messageTurnId(value: unknown): string {
+  return isRecord(value) ? boundedText(value.turn_id, 160) : ""
+}
+
+function rootUserText(value: unknown): string {
+  if (!isRecord(value) || value.type !== "user" || !isRecord(value.message)) return ""
+  if (value.message.role !== "user" || value.parent_tool_use_id != null) return ""
+  const content = value.message.content
+  if (typeof content === "string") return content.trim()
+  if (!Array.isArray(content)) return ""
+  return content
+    .filter((block) => isRecord(block) && block.type === "text")
+    .map((block) => boundedText((block as Record<string, unknown>).text, 100_000))
+    .filter(Boolean)
+    .join("\n")
+    .trim()
+}
+
+type HistorySegment = { messages: unknown[]; rootText: string; explicitTurnId: string }
+
+function historySegments(messages: unknown[]): HistorySegment[] {
+  const segments: HistorySegment[] = []
+  let current: HistorySegment | null = null
+  for (const message of messages) {
+    const rootText = rootUserText(message)
+    if (rootText) {
+      current = {
+        messages: [message],
+        rootText,
+        explicitTurnId: messageTurnId(message),
+      }
+      segments.push(current)
+    } else if (current) {
+      current.messages.push(message)
+      if (!current.explicitTurnId) current.explicitTurnId = messageTurnId(message)
+    }
+  }
+  return segments
+}
+
+/** Return only one user question and its generated evidence/result. New history
+ * carries turn_id directly. Legacy history is matched to ordered turn_start
+ * events, preferring their prompt preview before falling back to tail order. */
+export function historyForTurn(
+  messages: unknown[],
+  turnId: string,
+  turnStarts: Array<{ turnId: string; detail: string | null }>,
+): unknown[] {
+  const exact = messages.filter((message) => messageTurnId(message) === turnId)
+  if (exact.length > 0) return exact
+
+  const segments = historySegments(messages)
+  const target = turnStarts.find((turn) => turn.turnId === turnId)
+  if (!target) return []
+  const targetIndex = turnStarts.findIndex((turn) => turn.turnId === turnId)
+  const offset = Math.max(segments.length - turnStarts.length, 0)
+  const positional = segments[offset + targetIndex]
+  const detail = target.detail?.trim() ?? ""
+  if (detail) {
+    if (positional && (
+      positional.rootText.startsWith(detail)
+      || detail.startsWith(positional.rootText.slice(0, 200))
+    )) return positional.messages
+    const matched = segments.find((segment) => (
+      segment.rootText.startsWith(detail) || detail.startsWith(segment.rootText.slice(0, 200))
+    ))
+    if (matched) return matched.messages
+  }
+  return positional?.messages ?? []
+}
+
+async function evaluationTurnHistory(loopId: string, turnId: string): Promise<unknown[]> {
+  const history = await evaluationHistory(loopId)
+  const starts = getLoopTrace(loopId).events
+    .filter((event) => event.type === "turn_start")
+    .map((event) => ({ turnId: event.turnId, detail: event.detail }))
+  return historyForTurn(history, turnId, starts)
 }
 
 /** Remove system events and private thinking while retaining user text, final
@@ -289,6 +396,41 @@ export function buildAnswerQualityIntegration(
   const start = options.startDistill ?? startDistill
   const getDistill = options.getDistill ?? findDistill
 
+  api.get("/turns", async (c) => {
+    const createdAfterRaw = c.req.query("created_after") ?? ""
+    const createdBeforeRaw = c.req.query("created_before") ?? ""
+    const createdAfter = new Date(createdAfterRaw)
+    const createdBefore = new Date(createdBeforeRaw)
+    if (!createdAfterRaw || Number.isNaN(createdAfter.getTime())) {
+      return c.json({ error: "created_after must be an ISO timestamp" }, 400)
+    }
+    if (!createdBeforeRaw || Number.isNaN(createdBefore.getTime())) {
+      return c.json({ error: "created_before must be an ISO timestamp" }, 400)
+    }
+    try {
+      const page = listAnswerQualityTurns(
+        createdAfter,
+        createdBefore,
+        c.req.query("after") ?? "",
+        Number.parseInt(c.req.query("limit") ?? "100", 10) || 100,
+      )
+      const data = (await Promise.all(page.data.map(async (turn) => {
+        const meta = await getLoop(turn.loopId)
+        if (!meta || meta.metadata?.loop_kind === "distill") return null
+        const history = await evaluationTurnHistory(turn.loopId, turn.turnId)
+        return turnView(meta, turn, history)
+      }))).filter(Boolean)
+      return c.json({
+        data,
+        next_cursor: page.nextCursor,
+        has_more: page.hasMore,
+      })
+    } catch (error) {
+      if (error instanceof RangeError) return c.json({ error: error.message }, 400)
+      throw error
+    }
+  })
+
   api.get("/loops", async (c) => {
     const limit = Math.min(Math.max(Number.parseInt(c.req.query("limit") ?? "100", 10) || 100, 1), 100)
     const after = rawLoopId(c.req.query("after") ?? "")
@@ -372,6 +514,27 @@ export function buildAnswerQualityIntegration(
     return c.json({
       loop: loopView(meta, history),
       busy: session?.isBusy() ?? false,
+      messages: sanitizeHistoryForEvaluation(history),
+    })
+  })
+
+  api.get("/loops/:id/turns/:turnId", async (c) => {
+    const id = rawLoopId(c.req.param("id") ?? "")
+    const turnId = boundedText(c.req.param("turnId"), 160)
+    const meta = await getLoop(id)
+    const turn = turnId ? getAnswerQualityTurn(id, turnId) : null
+    if (!meta || !turn) return c.json({ error: "not found" }, 404)
+    const history = await evaluationTurnHistory(id, turnId)
+    return c.json({
+      loop: turnView(meta, turn, history),
+      turn: {
+        id: turn.turnId,
+        started_at: turn.startedAt,
+        ttft_ms: turn.ttftMs,
+        ttlt_ms: turn.ttltMs,
+        tool_calls: turn.toolCalls,
+        tool_duration_ms: turn.toolDurationMs,
+      },
       messages: sanitizeHistoryForEvaluation(history),
     })
   })

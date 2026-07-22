@@ -479,6 +479,25 @@ export type SlowTurnLatency = {
   }>
 }
 
+export type AnswerQualityTurn = {
+  cursor: string
+  loopId: string
+  turnId: string
+  startedAt: string
+  ttftMs: number | null
+  ttltMs: number | null
+  ok: boolean | null
+  resultSubtype: string
+  toolCalls: number
+  toolDurationMs: number
+}
+
+export type AnswerQualityTurnPage = {
+  data: AnswerQualityTurn[]
+  nextCursor: string | null
+  hasMore: boolean
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
@@ -504,6 +523,135 @@ function latencySummary(values: number[]): { count: number; avg: number | null; 
     p50: sorted[Math.floor(sorted.length * 0.5)],
     p95: sorted[Math.floor(sorted.length * 0.95)],
   }
+}
+
+function parseTurnCursor(value: string): { ts: number; id: number } | null {
+  const match = /^(\d+):(\d+)$/.exec(value)
+  if (!match) return null
+  const ts = Number(match[1])
+  const id = Number(match[2])
+  return Number.isSafeInteger(ts) && Number.isSafeInteger(id) ? { ts, id } : null
+}
+
+/** List turn-scoped runtime records for answer-quality synchronization.
+ * The cursor is based on the immutable turn_start row, so a reused Loop can
+ * contribute multiple independently pageable evaluation units. */
+export function listAnswerQualityTurns(
+  createdAfter: Date,
+  createdBefore: Date,
+  after: string,
+  limit: number,
+): AnswerQualityTurnPage {
+  const since = createdAfter.getTime()
+  const until = createdBefore.getTime()
+  if (!Number.isFinite(since) || !Number.isFinite(until) || until <= since) {
+    throw new RangeError("created_before must be later than created_after")
+  }
+  const cursor = after ? parseTurnCursor(after) : null
+  if (after && !cursor) throw new RangeError("after must be a valid turn cursor")
+  const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), 100)
+  flush()
+  const d = db()
+  const rows = d.prepare(`
+    SELECT t1.id AS start_id, t1.loop_id, t1.turn_id, t1.ts AS start_ts,
+      (SELECT MIN(ft.ts) FROM tool_events ft
+        WHERE ft.turn_id=t1.turn_id AND ft.loop_id=t1.loop_id AND ft.type='first_token' AND ft.ts>=t1.ts) - t1.ts AS ttft,
+      (SELECT MIN(te.ts) FROM tool_events te
+        WHERE te.turn_id=t1.turn_id AND te.loop_id=t1.loop_id AND te.type='turn_end' AND te.ts>=t1.ts) - t1.ts AS ttlt,
+      (SELECT te.ok FROM tool_events te
+        WHERE te.turn_id=t1.turn_id AND te.loop_id=t1.loop_id AND te.type='turn_end' AND te.ts>=t1.ts ORDER BY te.ts LIMIT 1) AS result_ok,
+      (SELECT te.detail FROM tool_events te
+        WHERE te.turn_id=t1.turn_id AND te.loop_id=t1.loop_id AND te.type='turn_end' AND te.ts>=t1.ts ORDER BY te.ts LIMIT 1) AS result_subtype,
+      (SELECT COUNT(*) FROM tool_events tools
+        WHERE tools.turn_id=t1.turn_id AND tools.loop_id=t1.loop_id AND tools.type='tool_use') AS tool_calls,
+      (SELECT COALESCE(SUM(tools.duration_ms), 0) FROM tool_events tools
+        WHERE tools.turn_id=t1.turn_id AND tools.loop_id=t1.loop_id AND tools.type='tool_use') AS tool_duration_ms
+    FROM tool_events t1
+    WHERE t1.type = 'turn_start' AND t1.ts >= $since AND t1.ts < $until
+      AND ($after_ts < 0 OR t1.ts > $after_ts OR (t1.ts = $after_ts AND t1.id > $after_id))
+    ORDER BY t1.ts, t1.id
+    LIMIT $limit
+  `).all({
+    $since: since,
+    $until: until,
+    $after_ts: cursor?.ts ?? -1,
+    $after_id: cursor?.id ?? -1,
+    $limit: boundedLimit + 1,
+  }) as Array<{
+    start_id: number
+    loop_id: string
+    turn_id: string
+    start_ts: number
+    ttft: number | null
+    ttlt: number | null
+    result_ok: number | null
+    result_subtype: string | null
+    tool_calls: number
+    tool_duration_ms: number
+  }>
+  const hasMore = rows.length > boundedLimit
+  const page = rows.slice(0, boundedLimit)
+  const data = page.map((row) => ({
+    cursor: `${row.start_ts}:${row.start_id}`,
+    loopId: row.loop_id,
+    turnId: row.turn_id,
+    startedAt: new Date(row.start_ts).toISOString(),
+    ttftMs: row.ttft,
+    ttltMs: row.ttlt,
+    ok: row.result_ok == null ? null : row.result_ok === 1,
+    resultSubtype: row.result_subtype ?? "",
+    toolCalls: Number(row.tool_calls) || 0,
+    toolDurationMs: Number(row.tool_duration_ms) || 0,
+  }))
+  return {
+    data,
+    nextCursor: hasMore ? data.at(-1)?.cursor ?? null : null,
+    hasMore,
+  }
+}
+
+export function getAnswerQualityTurn(loopId: string, turnId: string): AnswerQualityTurn | null {
+  flush()
+  const d = db()
+  const row = d.prepare(`
+    SELECT t1.id AS start_id, t1.ts AS start_ts,
+      (SELECT MIN(ft.ts) FROM tool_events ft
+        WHERE ft.turn_id=t1.turn_id AND ft.loop_id=t1.loop_id AND ft.type='first_token') - t1.ts AS ttft,
+      (SELECT MIN(te.ts) FROM tool_events te
+        WHERE te.turn_id=t1.turn_id AND te.loop_id=t1.loop_id AND te.type='turn_end') - t1.ts AS ttlt,
+      (SELECT te.ok FROM tool_events te
+        WHERE te.turn_id=t1.turn_id AND te.loop_id=t1.loop_id AND te.type='turn_end' ORDER BY te.ts LIMIT 1) AS result_ok,
+      (SELECT te.detail FROM tool_events te
+        WHERE te.turn_id=t1.turn_id AND te.loop_id=t1.loop_id AND te.type='turn_end' ORDER BY te.ts LIMIT 1) AS result_subtype,
+      (SELECT COUNT(*) FROM tool_events tools
+        WHERE tools.turn_id=t1.turn_id AND tools.loop_id=t1.loop_id AND tools.type='tool_use') AS tool_calls,
+      (SELECT COALESCE(SUM(tools.duration_ms), 0) FROM tool_events tools
+        WHERE tools.turn_id=t1.turn_id AND tools.loop_id=t1.loop_id AND tools.type='tool_use') AS tool_duration_ms
+    FROM tool_events t1
+    WHERE t1.loop_id=$loop AND t1.turn_id=$turn AND t1.type='turn_start'
+    ORDER BY t1.ts LIMIT 1
+  `).get({ $loop: loopId, $turn: turnId }) as {
+    start_id: number
+    start_ts: number
+    ttft: number | null
+    ttlt: number | null
+    result_ok: number | null
+    result_subtype: string | null
+    tool_calls: number
+    tool_duration_ms: number
+  } | null
+  return row ? {
+    cursor: `${row.start_ts}:${row.start_id}`,
+    loopId,
+    turnId,
+    startedAt: new Date(row.start_ts).toISOString(),
+    ttftMs: row.ttft,
+    ttltMs: row.ttlt,
+    ok: row.result_ok == null ? null : row.result_ok === 1,
+    resultSubtype: row.result_subtype ?? "",
+    toolCalls: Number(row.tool_calls) || 0,
+    toolDurationMs: Number(row.tool_duration_ms) || 0,
+  } : null
 }
 
 /** Aggregate completed Loopat turn latency by Asia/Shanghai natural day.
