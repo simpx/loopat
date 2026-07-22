@@ -27,8 +27,9 @@ export type A2AExecutionRoute = {
     allowedSkills: string[]
     allowedTools: string[]
     deniedTools: string[]
+    allowedToolCapabilities: string[]
+    deniedToolCapabilities: string[]
     allowedMcpPrefixes: string[]
-    maxToolCalls: number
     label: string
   }
   prompt: string
@@ -44,8 +45,6 @@ const SRE_DIAGNOSTICS_PROFILE: A2AExecutionProfile = "sre-diagnostics"
 const CUSTOMER_DIAGNOSTICS_PROFILE: A2AExecutionProfile = "customer-support-diagnostics"
 const GENERAL_PROFILE: A2AExecutionProfile = "general"
 const FAST_PATH_CONFIDENCE = 0.9
-const CUSTOMER_MAX_TOOL_CALLS = 8
-const INTERNAL_MAX_TOOL_CALLS = 12
 const A2A_DIAGNOSTIC_TIME_ZONE = "Asia/Shanghai"
 const DEFAULT_SLS_PROJECT = "dashscope-all-region-prod"
 const DEFAULT_SLS_REGION = "cn-beijing"
@@ -53,26 +52,20 @@ const API_REQUEST_LOGSTORE = "ds-api-req"
 const MODEL_SERVICE_ERROR_LOGSTORE = "ds-ms-error"
 const MODEL_SERVICE_INFO_LOGSTORE = "ds-ms-info"
 const GENERIC_REQUEST_ID_MIN_LENGTH = 24
-const RAW_SLS_TOOLS = [
-  "mcp__spectrum-mcp__sls_query",
-]
-const INTERNAL_DIAGNOSTIC_TOOLS = [
-  ...RAW_SLS_TOOLS,
-  "mcp__spectrum-mcp__trace_request",
-  "mcp__spectrum-mcp__trace_query",
-]
+const RAW_SLS_CAPABILITIES = ["sls_query"]
+const INTERNAL_DIAGNOSTIC_CAPABILITIES = ["sls_query", "trace_request", "trace_query"]
 // Customer-facing A2A must use semantic/controller-backed diagnosis tools.
 // These tools may query SLS internally, but their contract is fixed-schema,
 // redacted summaries instead of caller-supplied project/logstore/query rows.
-const CUSTOMER_SAFE_DIAGNOSTIC_TOOLS = [
-  "mcp__spectrum-mcp__trace_request",
-  "mcp__spectrum-mcp__trace_query",
-  "mcp__spectrum-mcp__deployment_traffic",
-  "mcp__spectrum-mcp__deployment_latency",
-  "mcp__spectrum-mcp__deployment_errors",
-  "mcp__spectrum-mcp__inference_metrics",
-  "mcp__spectrum-mcp__metrics",
-  "mcp__spectrum-mcp__user_request_history",
+const CUSTOMER_SAFE_DIAGNOSTIC_CAPABILITIES = [
+  "trace_request",
+  "trace_query",
+  "deployment_traffic",
+  "deployment_latency",
+  "deployment_errors",
+  "inference_metrics",
+  "metrics",
+  "user_request_history",
 ]
 
 // Supported request identifiers currently seen from DashScope API and model
@@ -116,6 +109,7 @@ const KNOWN_REGIONS = new Set([
   "sa-east-1",
 ])
 const EXPLICIT_TIME_RANGE_RE = /(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}\s*)?(\d{1,2}):(\d{2})\s*(?:~|～|-|—|至|到)\s*(?:20\d{2}[-/]\d{1,2}[-/]\d{1,2}\s*)?(\d{1,2}):(\d{2})/
+const ABSOLUTE_TIMESTAMP_RE = /\b(20\d{2})[-/](\d{1,2})[-/](\d{1,2})\s+(\d{1,2}):(\d{2})(?::(\d{2}))?\b/
 const MAX_LABELED_MATCHES = 50
 const MAX_RELATIVE_MINUTES = 60 * 24 * 365
 const MAX_RELATIVE_HOURS = 24 * 365
@@ -239,8 +233,32 @@ function extractTimeRange(text: string): string | undefined {
   const explicitRange = text.match(EXPLICIT_TIME_RANGE_RE)
   if (explicitRange && validClock(explicitRange[1], explicitRange[2]) && validClock(explicitRange[3], explicitRange[4])) return explicitRange[0]
 
+  const timestamp = text.match(ABSOLUTE_TIMESTAMP_RE)
+  if (timestamp && validClock(timestamp[4], timestamp[5])) return timestamp[0]
+
   const relative = text.match(/(?:今天|今日|昨天|昨日|最近|近)\s*(?:上午|下午|晚上|\d+\s*(?:分钟|小时|天))?/)
   return relative?.[0]
+}
+
+function resolveAbsoluteTimestamp(timeRange: string | undefined): string | undefined {
+  const match = timeRange?.match(ABSOLUTE_TIMESTAMP_RE)
+  if (!match) return undefined
+  const [, yearText, monthText, dayText, hourText, minuteText, secondText = "0"] = match
+  const year = Number(yearText)
+  const month = Number(monthText)
+  const day = Number(dayText)
+  const hour = Number(hourText)
+  const minute = Number(minuteText)
+  const second = Number(secondText)
+  if (month < 1 || month > 12 || day < 1 || day > 31 || !validClock(hourText, minuteText) || second < 0 || second > 59) return undefined
+
+  // Asia/Shanghai has a fixed UTC+08:00 offset for the supported 20xx range.
+  const dayCheck = new Date(Date.UTC(year, month - 1, day))
+  if (dayCheck.getUTCFullYear() !== year || dayCheck.getUTCMonth() !== month - 1 || dayCheck.getUTCDate() !== day) return undefined
+  const centerMs = Date.UTC(year, month - 1, day, hour - 8, minute, second)
+  const paddingMinutes = 5
+  const paddingMs = paddingMinutes * 60_000
+  return `Resolved supplied event timestamp: from_epoch=${Math.floor((centerMs - paddingMs) / 1000)}, to_epoch=${Math.floor((centerMs + paddingMs) / 1000)}; ${A2A_DIAGNOSTIC_TIME_ZONE}=${match[0]} (+/- ${paddingMinutes} minutes). Use these epoch values directly for fallback SLS calls; do not invoke Bash or another tool to convert the time.`
 }
 
 function formatCst(date: Date): string {
@@ -370,7 +388,7 @@ function toolAccessGuidance(audience: A2AExecutionAudience): string {
     ].join("\n")
   }
   return [
-    "Use the configured spectrum-mcp tools directly for SLS and trace queries. Do not invoke Skill plugins, alert parsing, CI, code search or documentation tools.",
+    "Use the configured Spectrum MCP capabilities directly for SLS and trace queries. MCP server prefixes vary by environment, so select tools by the capability suffix (for example trace_request or sls_query), not by a hard-coded server name. Do not invoke Skill plugins, alert parsing, CI, code search or documentation tools.",
     "If spectrum-mcp or its credentials are unavailable, perform at most one direct MCP preflight, report the blocker, and stop. Do not search the filesystem, web or documentation for substitutes.",
   ].join("\n")
 }
@@ -392,14 +410,14 @@ Execution template: model availability
 `,
   request_diagnosis: `
 Execution template: request diagnosis
-0. No-row budget: when the only extracted entity is a request_id/x-request-id and exact request_id lookups keep returning zero rows, the no-row branch may use at most three successful SLS queries total: ${API_REQUEST_LOGSTORE}, ${MODEL_SERVICE_ERROR_LOGSTORE} and ${MODEL_SERVICE_INFO_LOGSTORE}. A full-text search is forbidden in this no-row branch.
-1. Call spectrum-mcp sls_query with project=${DEFAULT_SLS_PROJECT}, region=${DEFAULT_SLS_REGION} and logstore=${API_REQUEST_LOGSTORE}. Query every request_id first by exact field match when possible and capture model, region, status_code, status_name, retry_count and fallback_retry_count.
-2. If ${API_REQUEST_LOGSTORE} has zero exact request_id rows, query ${MODEL_SERVICE_ERROR_LOGSTORE} and ${MODEL_SERVICE_INFO_LOGSTORE} with exact request_id field match before saying there is no platform trace. Do not rely only on full-text hits.
-3. Hard stop condition: if ${API_REQUEST_LOGSTORE}, ${MODEL_SERVICE_ERROR_LOGSTORE} and ${MODEL_SERVICE_INFO_LOGSTORE} all return zero exact request_id rows, stop immediately and answer that no platform trace was found for this request_id. This also applies when the user labels the id as x-request-id. Do not continue with full-text search, de-hyphenated variants, wider time ranges or other regions unless the current user explicitly supplied those alternatives before the search began.
-4. Treat full-text hits inside context/prompt fields as references to the id, not as the target request's trace, unless the row's request_id (or documented equivalent trace field) equals the target id.
-5. Only query Spectrum trace when an API or model-service row gives a trace_id/request_id that can anchor the trace.
-6. For retry questions, compare attempts and prompt/input evidence explicitly; do not infer retry content without logs. If no exact platform row exists, answer "cannot confirm" rather than describing generic retry behavior as fact.
-7. Stop when the user questions can be answered from evidence or when the exact-row absence condition is established. Separate facts from inference.
+0. Trace-first invariant: for every extracted request_id/x-request-id, call spectrum-mcp trace_request before any raw SLS query. The first and normally only call must set fast_mode=true and merge_log=false. A UUID-shaped request_id is valid input; never reject it based on its format.
+1. If the compact trace result contains the request timeline, use its status and timing evidence directly. Query raw SLS only for one specifically named fact that the compact trace does not contain. Do not repeat trace_request with merge_log=true, and do not use Read, Bash or a helper agent to inspect a tool-result file.
+2. If trace_request explicitly reports no matching trace or is unavailable, use the no-row fallback: at most three successful exact-field SLS queries total, in ${API_REQUEST_LOGSTORE}, ${MODEL_SERVICE_ERROR_LOGSTORE} and ${MODEL_SERVICE_INFO_LOGSTORE}. Use project=${DEFAULT_SLS_PROJECT} and region=${DEFAULT_SLS_REGION} unless the caller supplied another source. A full-text search is forbidden in this branch.
+3. Only after trace_request and all applicable exact-field fallbacks return no match may the answer say no platform trace was found. Do not continue with full-text search, de-hyphenated variants, wider time ranges or other regions unless the caller supplied those alternatives before the search began.
+4. When a matching trace or exact row exists, capture the fields needed by the question, such as model, region, status_code, status_name, retry_count, fallback_retry_count and phase timings. Treat full-text references inside context/prompt fields as non-matches unless the row's request_id or documented trace field equals the target id.
+5. For TTFT or latency questions, identify the longest pre-first-token phase from returned timing evidence. If the compact trace lacks phase timing and no targeted capability can supply it, say that the phase-level root cause is not verifiable; do not replace it with generic causes.
+6. For retry questions, compare attempts and prompt/input evidence explicitly; do not infer retry content without logs. If evidence is absent, answer "cannot confirm" rather than describing generic retry behavior as fact.
+7. Stop when the current question is answered or when the trace-first plus exact-row absence condition is established. Separate facts from inference.
 `,
   ttft_comparison: `
 Execution template: TTFT comparison
@@ -431,11 +449,12 @@ Execution template: customer-safe model availability
 `,
   request_diagnosis: `
 Execution template: customer-safe request diagnosis
-1. Use trace_request or trace_query for the request_id when exposed by spectrum-mcp. These are the safe wrappers for request trace; they may query SLS internally. Do not call raw sls_query.
-2. Inspect only the wrapper's redacted summary, status, responsibility signal, retry/fallback summary and next-action fields. Do not output raw request rows, log source names, SQL, prompt/content, token ids, exact region/IDC/AZ/cluster/card/resource-pool values or internal IPs.
-3. If the wrapper returns no trace, stop and answer that no platform trace was found for this request_id in the checked window. Do not continue with full-text/raw SLS variants.
-4. If trace_request/trace_query is unavailable, stop and report that customer-safe trace diagnosis is unavailable; ask for a valid request_id and time window if needed.
-5. Separate facts from inference. For retry questions, only discuss retry/fallback if the safe wrapper summary includes it.
+1. Use trace_request or trace_query for the request_id when exposed by Spectrum MCP. For trace_request, start with fast_mode=true and merge_log=true so duplicate info logs are merged into a bounded result the model can analyze directly. These are the safe wrappers for request trace; they may query SLS internally. Do not call raw sls_query.
+2. For multiple request_ids, emit every independent trace_request tool call together in the same assistant turn before waiting for any result, then compare their returned summaries. Do not combine ids into one tool argument and do not serialize independent trace calls.
+3. Inspect only the wrapper's redacted summary, status, responsibility signal, retry/fallback summary and next-action fields. Do not output raw request rows, log source names, SQL, prompt/content, token ids, exact region/IDC/AZ/cluster/card/resource-pool values or internal IPs.
+4. If the wrapper returns no trace, stop and answer that no platform trace was found for this request_id in the checked window. Do not continue with full-text/raw SLS variants.
+5. If trace_request/trace_query is unavailable, stop and report that customer-safe trace diagnosis is unavailable; ask for a valid request_id and time window if needed.
+6. Separate facts from inference. For retry questions, only discuss retry/fallback if the safe wrapper summary includes it.
 `,
   ttft_comparison: `
 Execution template: customer-safe TTFT comparison
@@ -465,6 +484,7 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
   const nowEpoch = Math.floor(now.getTime() / 1000)
   const nowCst = formatCst(now)
   const resolvedRelativeRange = resolveRelativeRange(route.params.timeRange, now)
+  const resolvedAbsoluteRange = resolveAbsoluteTimestamp(route.params.timeRange)
   const execution = templateFor(route.intent, route.audience)
   const toolGuidance = toolAccessGuidance(route.audience)
   const audience = audienceBoundary(route.audience)
@@ -477,12 +497,18 @@ Profile: ${route.profile}; audience: ${route.audience}; route: ${route.intent}; 
 Extracted parameters: ${params}
 ${audience}
 Routing timestamp: epoch=${nowEpoch}; ${A2A_DIAGNOSTIC_TIME_ZONE}=${nowCst}. For relative ranges, derive from_epoch/to_epoch from this timestamp exactly once. Do not apply an additional timezone offset to epoch values, and do not print a converted clock range unless it has been verified against these values.
-${resolvedRelativeRange ?? ""}
+Treat unzoned SLS clock fields such as begin_time and time as ${A2A_DIAGNOSTIC_TIME_ZONE}; do not relabel them as UTC.
+${resolvedRelativeRange ?? resolvedAbsoluteRange ?? ""}
 ${missing}
 Do not use AskUserQuestion: the A2A caller cannot answer interactively.
 ${toolGuidance}
 Do not use Bash, Read, Grep, Glob, file tools or helper agents to inspect MCP tool-result files; reason from the MCP results already returned in the conversation.
+Do not run shell commands merely to announce, plan or prepare another tool call. Call the diagnostic capability directly.
+For a single request_id, diagnose it in the current agent. A helper agent adds no independent evidence and must not be started.
+Do not write case files, notes or knowledge during the synchronous answer. Persist reusable knowledge asynchronously after returning the answer.
+Before every additional query, identify the specific missing evidence it will provide. Do not repeat a query whose result is already present. Parameter validation errors must be corrected from the returned contract; unavailable tools and missing safe wrappers are blockers, not reasons to search the filesystem.
 Run independent queries in parallel. Once the required evidence is complete, stop exploring and answer.
+Do not narrate diagnostic progress in the assistant answer before evidence collection is complete. The A2A protocol layer reports progress separately. Complete the required evidence queries first, then write one final user-facing answer.
 ${execution.trim()}
 
 [Current user request]
@@ -495,11 +521,14 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
   const customer = audience === "customer"
   return {
     allowedSkills: [],
-    allowedTools: customer ? CUSTOMER_SAFE_DIAGNOSTIC_TOOLS : INTERNAL_DIAGNOSTIC_TOOLS,
+    allowedTools: [],
+    allowedToolCapabilities: customer ? CUSTOMER_SAFE_DIAGNOSTIC_CAPABILITIES : INTERNAL_DIAGNOSTIC_CAPABILITIES,
+    deniedToolCapabilities: customer ? RAW_SLS_CAPABILITIES : [],
     deniedTools: [
       "AskUserQuestion",
       "Agent",
       "Skill",
+      "Bash",
       "WebSearch",
       "WebFetch",
       "Glob",
@@ -508,10 +537,8 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
       "Write",
       "Edit",
       "NotebookEdit",
-      ...(customer ? RAW_SLS_TOOLS : []),
     ],
-    allowedMcpPrefixes: ["mcp__spectrum-mcp__"],
-    maxToolCalls: customer ? CUSTOMER_MAX_TOOL_CALLS : INTERNAL_MAX_TOOL_CALLS,
+    allowedMcpPrefixes: [],
     label: `a2a-route:${profile}:${intent}`,
   }
 }

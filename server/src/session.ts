@@ -775,6 +775,12 @@ class LoopSession {
           ...(autoCompactWindow && autoCompactWindow > 0 ? { autoCompactWindow } : {}),
         },
         permissionMode: this.currentPermissionMode,
+        // A2A diagnostic routes have a deliberately narrow execution surface.
+        // Remove denied built-ins from the model context so it cannot waste
+        // model turns repeatedly proposing tools that PreToolUse would reject.
+        ...(this.currentExecutionPolicy?.deniedTools?.length
+          ? { disallowedTools: [...new Set(this.currentExecutionPolicy.deniedTools)] }
+          : {}),
         // Required by SDK when using permissionMode: "bypassPermissions"
         ...(this.currentPermissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
         systemPrompt: { type: "preset", preset: "claude_code", append: loopatAppend },

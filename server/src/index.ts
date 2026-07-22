@@ -1791,7 +1791,7 @@ app.get("/api/a2a", requireAuth, async (c) => {
   } catch (e: any) {
     console.warn(`[loopat] /api/a2a: loadPersonalConfig(${userId}) failed: ${e?.message ?? e}`)
   }
-  const a2aRouterEnabled = (cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled) === true
+  const a2aRouterEnabled = (cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled ?? true) === true
   const a2aRouterRolloutPercent = clampA2ARouterRolloutPercent(cfg.a2aRouterRolloutPercent, 100)
   return c.json({
     card: { name: cfg.card?.name ?? "", description: cfg.card?.description ?? "", skills: cfg.card?.skills ?? [] },

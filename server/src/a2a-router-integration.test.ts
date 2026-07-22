@@ -17,17 +17,17 @@ describe("prepareA2ATurn", () => {
 
     expect(prepared.route?.intent).toBe("throttling_analysis")
     expect(prepared.route?.profile).toBe("customer-support-diagnostics")
-    expect(prepared.route?.executionPolicy?.allowedMcpPrefixes).toEqual(["mcp__spectrum-mcp__"])
-    expect(prepared.route?.executionPolicy?.allowedTools).toContain("mcp__spectrum-mcp__trace_request")
-    expect(prepared.route?.executionPolicy?.allowedTools).not.toContain("mcp__spectrum-mcp__sls_query")
-    expect(prepared.route?.executionPolicy?.deniedTools).toContain("mcp__spectrum-mcp__sls_query")
+    expect(prepared.route?.executionPolicy?.allowedToolCapabilities).toContain("trace_request")
+    expect(prepared.route?.executionPolicy?.allowedToolCapabilities).not.toContain("sls_query")
+    expect(prepared.route?.executionPolicy?.deniedToolCapabilities).toContain("sls_query")
     expect(prepared.text).toContain("Execution template: customer-safe throttling analysis")
     expect(prepared.text).toContain("Raw SLS is not allowed")
     expect(prepared.text).toContain("Those wrappers may query SLS internally")
   })
 
-  test("does not affect ordinary A2A callers or disabled settings", () => {
+  test("routes Aone AI by default but respects opt-out and other callers", () => {
     const text = "glm-5.2模型的增速限流配置"
+    expect(prepareA2ATurn({ text, source: "aone-ai", importParts: [] }, {}).route?.intent).toBe("throttling_analysis")
     expect(prepareA2ATurn({ text, source: "aone-ai", importParts: [] }, { a2aRouterEnabled: false }).text).toBe(text)
     expect(prepareA2ATurn({ text, source: "other", importParts: [] }, { a2aRouterEnabled: true }).text).toBe(text)
   })

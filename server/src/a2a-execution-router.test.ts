@@ -15,10 +15,10 @@ describe("routeA2ATurn", () => {
     expect(route.params.models).toContain("qwen3.7-plus")
     expect(route.params.timeRange).toBe("2026-07-01 13:00~14:00")
     expect(route.prompt).toContain("Execution template: model availability")
-    expect(route.prompt).toContain("spectrum-mcp tools directly")
+    expect(route.prompt).toContain("Spectrum MCP capabilities directly")
     expect(route.executionPolicy?.deniedTools).toContain("Skill")
-    expect(route.executionPolicy?.allowedTools).toContain("mcp__spectrum-mcp__sls_query")
-    expect(route.executionPolicy?.allowedMcpPrefixes).toEqual(["mcp__spectrum-mcp__"])
+    expect(route.executionPolicy?.allowedToolCapabilities).toContain("sls_query")
+    expect(route.executionPolicy?.allowedMcpPrefixes).toEqual([])
   })
 
   test("routes request diagnosis by request id", () => {
@@ -29,10 +29,16 @@ describe("routeA2ATurn", () => {
     expect(route.mode).toBe("fast_path")
     expect(route.params.requestIds).toEqual([id])
     expect(route.prompt).toContain("retry_count")
-    expect(route.prompt).toContain("No-row budget")
-    expect(route.prompt).toContain("at most three successful SLS queries total")
-    expect(route.prompt).toContain("Hard stop condition")
+    expect(route.prompt).toContain("Trace-first invariant")
+    expect(route.prompt).toContain("call spectrum-mcp trace_request before any raw SLS query")
+    expect(route.prompt).toContain("at most three successful exact-field SLS queries total")
+    expect(route.prompt).toContain("Only after trace_request")
     expect(route.prompt).toContain("Do not continue with full-text search")
+    expect(route.prompt).toContain("fast_mode=true")
+    expect(route.prompt).toContain("merge_log=false")
+    expect(route.prompt).toContain("never reject it based on its format")
+    expect(route.prompt).toContain("Do not run shell commands merely to announce")
+    expect(route.prompt).toContain("Do not repeat a query whose result is already present")
   })
 
   test("request-id throttling questions stay on request diagnosis", () => {
@@ -59,6 +65,18 @@ describe("routeA2ATurn", () => {
     expect(route.intent).toBe("request_diagnosis")
     expect(route.mode).toBe("fast_path")
     expect(route.params.requestIds).toEqual([id])
+  })
+
+  test("resolves an explicit request timestamp for fallback queries without shell conversion", () => {
+    const id = "ffef861e-4baf-9748-8359-04bb9edc9689"
+    const route = routeA2ATurn(`请求 ${id} 首包慢，请排查。请求发生时间为 2026-07-02 00:24（Asia/Shanghai）`)
+
+    expect(route.params.timeRange).toBe("2026-07-02 00:24")
+    expect(route.prompt).toContain("Resolved supplied event timestamp")
+    expect(route.prompt).toContain("from_epoch=1782922740, to_epoch=1782923340")
+    expect(route.prompt).toContain("+/- 5 minutes")
+    expect(route.prompt).toContain("do not relabel them as UTC")
+    expect(route.prompt).toContain("do not invoke Bash")
   })
 
   test("extracts x-request-id labels for request diagnosis", () => {
@@ -171,9 +189,28 @@ describe("routeA2ATurn", () => {
     expect(route.audience).toBe("customer")
     expect(route.profile).toBe("customer-support-diagnostics")
     expect(route.executionPolicy?.label).toBe("a2a-route:customer-support-diagnostics:model_availability")
-    expect(route.executionPolicy?.maxToolCalls).toBe(8)
+    expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
     expect(route.prompt).toContain("customer-support answer")
     expect(route.prompt).toContain("active answer data-boundary policy")
+  })
+
+  test("customer request diagnosis prioritizes compact Spectrum trace calls", () => {
+    const route = routeA2ATurn("排查请求 6c5f9de0-85e6-4744-935b-7e351860f8ae", {
+      skillId: "request_error_triage",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.audience).toBe("customer")
+    expect(route.prompt).toContain("fast_mode=true and merge_log=true")
+    expect(route.prompt).toContain("every independent trace_request tool call together in the same assistant turn")
+    expect(route.prompt).toContain("Do not call raw sls_query")
+    expect(route.executionPolicy?.allowedToolCapabilities).toContain("trace_request")
+    expect(route.executionPolicy?.deniedToolCapabilities).toContain("sls_query")
+    expect(route.executionPolicy?.deniedTools).toContain("Bash")
+    expect(route.executionPolicy?.deniedTools).toContain("Read")
+    expect(route.executionPolicy?.deniedTools).toContain("Agent")
   })
 
   test("keeps the internal Bailian-SRE card on the internal diagnostic profile", () => {
@@ -186,7 +223,7 @@ describe("routeA2ATurn", () => {
     expect(route.intent).toBe("request_diagnosis")
     expect(route.audience).toBe("internal")
     expect(route.profile).toBe("sre-diagnostics")
-    expect(route.executionPolicy?.maxToolCalls).toBe(12)
+    expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
     expect(route.prompt).toContain("internal SRE answer")
   })
 
@@ -214,10 +251,10 @@ describe("routeA2ATurn", () => {
     expect(route.intent).toBe("ttft_comparison")
     expect(route.audience).toBe("customer")
     expect(route.profile).toBe("customer-support-diagnostics")
-    expect(route.executionPolicy?.maxToolCalls).toBe(8)
-    expect(route.executionPolicy?.allowedTools).toContain("mcp__spectrum-mcp__trace_request")
-    expect(route.executionPolicy?.allowedTools).not.toContain("mcp__spectrum-mcp__sls_query")
-    expect(route.executionPolicy?.deniedTools).toContain("mcp__spectrum-mcp__sls_query")
+    expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
+    expect(route.executionPolicy?.allowedToolCapabilities).toContain("trace_request")
+    expect(route.executionPolicy?.allowedToolCapabilities).not.toContain("sls_query")
+    expect(route.executionPolicy?.deniedToolCapabilities).toContain("sls_query")
     expect(route.prompt).toContain("Execution template: customer-safe TTFT comparison")
     expect(route.prompt).toContain("Raw SLS is not allowed")
     expect(route.prompt).toContain("Those wrappers may query SLS internally")
@@ -233,7 +270,7 @@ describe("routeA2ATurn", () => {
     expect(route.intent).toBe("throttling_analysis")
     expect(route.audience).toBe("customer")
     expect(route.profile).toBe("customer-support-diagnostics")
-    expect(route.executionPolicy?.maxToolCalls).toBe(8)
+    expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
   })
 
   test("falls back when required parameters are missing", () => {

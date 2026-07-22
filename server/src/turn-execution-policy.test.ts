@@ -35,8 +35,43 @@ describe("executionPolicyDenial", () => {
       allowedMcpPrefixes: ["mcp__spectrum__"],
     }
     expect(executionPolicyDenial(exact, "mcp__spectrum__sls_query", {}, 1)).toBeNull()
-    expect(executionPolicyDenial(exact, "mcp__spectrum__raw_log_dump", {}, 1)).toContain("exact tool allowlist")
-    expect(executionPolicyDenial(exact, "Bash", {}, 1)).toContain("exact tool allowlist")
+    expect(executionPolicyDenial(exact, "mcp__spectrum__raw_log_dump", {}, 1)).toContain("diagnostic capability allowlist")
+    expect(executionPolicyDenial(exact, "Bash", {}, 1)).toContain("diagnostic capability allowlist")
+  })
+
+  test("matches MCP tools by capability across server aliases", () => {
+    const capabilityPolicy: TurnExecutionPolicy = {
+      allowedToolCapabilities: ["trace_request", "sls_query"],
+      deniedTools: ["Bash", "Agent"],
+    }
+    expect(executionPolicyDenial(capabilityPolicy, "mcp__spectrum-mcp__trace_request", {}, 1)).toBeNull()
+    expect(executionPolicyDenial(capabilityPolicy, "mcp__spectrum-ops-mcp-server__trace_request", {}, 2)).toBeNull()
+    expect(executionPolicyDenial(capabilityPolicy, "mcp__spectrum-ops-mcp-server__sls_query", {}, 3)).toBeNull()
+    expect(executionPolicyDenial(capabilityPolicy, "mcp__aone__search", {}, 4)).toContain("capability allowlist")
+    expect(executionPolicyDenial(capabilityPolicy, "Bash", {}, 5)).toContain("not allowed")
+    expect(executionPolicyDenial(capabilityPolicy, "Agent", {}, 6)).toContain("not allowed")
+  })
+
+  test("denies customer-unsafe capabilities across server aliases", () => {
+    const customerPolicy: TurnExecutionPolicy = {
+      allowedToolCapabilities: ["trace_request"],
+      deniedToolCapabilities: ["sls_query"],
+    }
+    expect(executionPolicyDenial(customerPolicy, "mcp__spectrum-ops-mcp-server__trace_request", {}, 1)).toBeNull()
+    expect(executionPolicyDenial(customerPolicy, "mcp__spectrum-ops-mcp-server__sls_query", {}, 2)).toContain("not allowed")
+  })
+
+  test("removes the invalid calls observed in slow diagnostic loops", () => {
+    const internal: TurnExecutionPolicy = {
+      allowedToolCapabilities: ["trace_request", "sls_query"],
+      deniedTools: ["Agent", "Bash", "Read", "Write", "Grep", "Glob"],
+    }
+    const historical = [
+      "mcp__spectrum-ops-mcp-server__trace_request",
+      ...Array(66).fill("Bash"),
+    ]
+    const allowed = historical.filter((tool, index) => executionPolicyDenial(internal, tool, {}, index + 1) === null)
+    expect(allowed).toEqual(["mcp__spectrum-ops-mcp-server__trace_request"])
   })
 
   test("enforces the per-turn tool budget", () => {

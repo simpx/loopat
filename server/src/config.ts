@@ -631,8 +631,9 @@ export type A2AUserConfig = {
   answerDataBoundary?: string
   /** Optional scene-specific output sanitizer. Generic A2A does not infer fields. */
   answerRedactionPolicy?: ResponseRedactionPolicy
-  /** Enable per-turn execution routing for supported A2A callers. Disabled by
-   * default and never affects ordinary Loop turns. */
+  /** Enable per-turn execution routing for supported Aone AI callers. Omitted
+   * settings default to enabled; explicit false remains an opt-out. Ordinary
+   * Loop turns and non-Aone A2A callers are never affected. */
   a2aRouterEnabled?: boolean
   /** Percentage of eligible A2A turns routed through the execution router.
    * Defaults to 100 when the router is enabled. */
