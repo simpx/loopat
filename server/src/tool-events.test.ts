@@ -24,6 +24,7 @@ const {
   aggregateUsageFromDb,
   flushToolEvents,
   getDailyTurnLatency,
+  getSlowTurnLatency,
 } = await import("./tool-events")
 const { toolEventsDbPath } = await import("./paths")
 
@@ -270,7 +271,8 @@ describe("tool-events: daily turn latency", () => {
     const events = [
       { ts: firstTurn, loopId: "loop_latency", turnId: "turn_1", seq: 0, type: "turn_start" },
       { ts: firstTurn + 500, loopId: "loop_latency", turnId: "turn_1", seq: 1, type: "first_token" },
-      { ts: firstTurn + 2_000, loopId: "loop_latency", turnId: "turn_1", seq: 2, type: "turn_end" },
+      { ts: firstTurn + 600, loopId: "loop_latency", turnId: "turn_1", seq: 2, type: "tool_use", tool: "Bash", bucket: "cli", evkey: "curl", durationMs: 1_200, ok: 1 },
+      { ts: firstTurn + 2_000, loopId: "loop_latency", turnId: "turn_1", seq: 3, type: "turn_end" },
       { ts: secondTurn, loopId: "loop_latency", turnId: "turn_2", seq: 0, type: "turn_start" },
       { ts: secondTurn + 1_000, loopId: "loop_latency", turnId: "turn_2", seq: 1, type: "turn_end" },
       { ts: nextDayTurn, loopId: "loop_latency", turnId: "turn_3", seq: 0, type: "turn_start" },
@@ -312,5 +314,20 @@ describe("tool-events: daily turn latency", () => {
   test("rejects invalid or oversized date ranges", () => {
     expect(() => getDailyTurnLatency("2026-02-30", "2026-03-01")).toThrow()
     expect(() => getDailyTurnLatency("2026-07-01", "2026-08-01")).toThrow()
+  })
+
+  test("returns bounded slow turns with tool timing but no prompt details", () => {
+    const slow = getSlowTurnLatency("2026-07-21", "2026-07-22", "ttft", 2)
+    expect(slow.map((turn) => [turn.loopId, turn.ttftMs])).toEqual([
+      ["loop_latency", 800],
+      ["loop_latency", 500],
+    ])
+    expect(slow[1]).toMatchObject({
+      ttltMs: 2_000,
+      toolCalls: 1,
+      toolDurationMs: 1_200,
+      slowestTools: [{ tool: "Bash", key: "curl", durationMs: 1_200, ok: true }],
+    })
+    expect(JSON.stringify(slow)).not.toContain("prompt")
   })
 })

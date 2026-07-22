@@ -119,6 +119,18 @@ describe("Answer-quality feedback integration", () => {
     expect(invalid.status).toBe(400)
   })
 
+  test("returns a bounded slow-turn investigation view", async () => {
+    const response = await app.request(
+      "/api/integrations/answer-quality/latency/slow-turns?start_date=2026-07-14&end_date=2026-07-15&metric=ttft&limit=3",
+    )
+    expect(response.status).toBe(200)
+    expect(await response.json()).toMatchObject({
+      timezone: "Asia/Shanghai",
+      metric: "ttft",
+      data: expect.any(Array),
+    })
+  })
+
   test("lists team loops instead of one token owner's loops", async () => {
     const response = await app.request("/api/integrations/answer-quality/loops?limit=1")
     expect(response.status).toBe(200)

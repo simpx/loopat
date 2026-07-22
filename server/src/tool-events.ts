@@ -460,6 +460,25 @@ export type DailyTurnLatency = {
   data: DailyTurnLatencyPoint[]
 }
 
+export type SlowTurnLatency = {
+  loopId: string
+  turnId: string
+  startedAt: string
+  ttftMs: number | null
+  ttltMs: number | null
+  ok: boolean | null
+  resultSubtype: string
+  toolCalls: number
+  toolDurationMs: number
+  slowestTools: Array<{
+    tool: string
+    bucket: string
+    key: string
+    durationMs: number | null
+    ok: boolean | null
+  }>
+}
+
 const DAY_MS = 24 * 60 * 60 * 1000
 const SHANGHAI_OFFSET_MS = 8 * 60 * 60 * 1000
 const DATE_PATTERN = /^\d{4}-\d{2}-\d{2}$/
@@ -557,6 +576,91 @@ export function getDailyTurnLatency(startDate: string, endDate: string): DailyTu
     endDate,
     data,
   }
+}
+
+/** Return a bounded set of slow turns for internal latency investigation.
+ * Prompts, tool results and raw event details are intentionally excluded. */
+export function getSlowTurnLatency(
+  startDate: string,
+  endDate: string,
+  metric: "ttft" | "ttlt",
+  limit: number,
+): SlowTurnLatency[] {
+  const startEpoch = dateEpoch(startDate)
+  const endEpoch = dateEpoch(endDate)
+  const dayCount = Math.floor((endEpoch - startEpoch) / DAY_MS) + 1
+  if (!Number.isFinite(startEpoch) || !Number.isFinite(endEpoch) || dayCount < 1 || dayCount > 7) {
+    throw new RangeError("start_date and end_date must define 1 to 7 valid days")
+  }
+  const boundedLimit = Math.min(Math.max(Math.floor(limit), 1), 20)
+  flush()
+  const d = db()
+  const since = startEpoch - SHANGHAI_OFFSET_MS
+  const until = endEpoch + DAY_MS - SHANGHAI_OFFSET_MS
+  const rows = d.prepare(`
+    SELECT t1.loop_id, t1.turn_id, t1.ts AS start_ts,
+      MIN(ft.ts) - t1.ts AS ttft,
+      MIN(te.ts) - t1.ts AS ttlt,
+      MIN(te.ok) AS result_ok,
+      MIN(te.detail) AS result_subtype
+    FROM tool_events t1
+    LEFT JOIN tool_events ft
+      ON ft.turn_id = t1.turn_id AND ft.loop_id = t1.loop_id
+      AND ft.type = 'first_token' AND ft.ts >= t1.ts
+    LEFT JOIN tool_events te
+      ON te.turn_id = t1.turn_id AND te.loop_id = t1.loop_id
+      AND te.type = 'turn_end' AND te.ts >= t1.ts
+    WHERE t1.type = 'turn_start' AND t1.ts >= $since AND t1.ts < $until
+    GROUP BY t1.id, t1.loop_id, t1.turn_id, t1.ts
+  `).all({ $since: since, $until: until }) as Array<{
+    loop_id: string
+    turn_id: string
+    start_ts: number
+    ttft: number | null
+    ttlt: number | null
+    result_ok: number | null
+    result_subtype: string | null
+  }>
+  const selected = rows
+    .filter((row) => typeof row[metric] === "number" && row[metric] >= 0)
+    .sort((left, right) => Number(right[metric]) - Number(left[metric]))
+    .slice(0, boundedLimit)
+
+  return selected.map((row) => {
+    const tools = d.prepare(`
+      SELECT tool, bucket, evkey, duration_ms, ok
+      FROM tool_events
+      WHERE loop_id = $loop AND turn_id = $turn AND type = 'tool_use'
+      ORDER BY COALESCE(duration_ms, -1) DESC
+    `).all({ $loop: row.loop_id, $turn: row.turn_id }) as Array<{
+      tool: string | null
+      bucket: string | null
+      evkey: string | null
+      duration_ms: number | null
+      ok: number | null
+    }>
+    return {
+      loopId: row.loop_id,
+      turnId: row.turn_id,
+      startedAt: new Date(row.start_ts).toISOString(),
+      ttftMs: row.ttft,
+      ttltMs: row.ttlt,
+      ok: row.result_ok == null ? null : row.result_ok === 1,
+      resultSubtype: row.result_subtype ?? "",
+      toolCalls: tools.length,
+      toolDurationMs: tools.reduce(
+        (sum, tool) => sum + (typeof tool.duration_ms === "number" ? tool.duration_ms : 0),
+        0,
+      ),
+      slowestTools: tools.slice(0, 5).map((tool) => ({
+        tool: tool.tool ?? "",
+        bucket: tool.bucket ?? "",
+        key: tool.evkey ?? "",
+        durationMs: tool.duration_ms,
+        ok: tool.ok == null ? null : tool.ok === 1,
+      })),
+    }
+  })
 }
 
 // ── Agent trace ────────────────────────────────────────────────────────────

@@ -2,7 +2,7 @@ import { Hono } from "hono"
 
 import { distillLoop, getLoop, listLoops, patchLoopMeta, type LoopMeta } from "./loops"
 import { getSession, peekSession, readHistoryFromDisk } from "./session"
-import { getDailyTurnLatency } from "./tool-events"
+import { getDailyTurnLatency, getSlowTurnLatency } from "./tool-events"
 
 const LOOP_PREFIX = "loop_"
 const REQUEST_ID_PATTERN = /^[A-Za-z0-9._:-]+$/
@@ -336,6 +336,27 @@ export function buildAnswerQualityIntegration(
         c.req.query("start_date") ?? now,
         c.req.query("end_date") ?? now,
       ))
+    } catch (error) {
+      if (error instanceof RangeError) return c.json({ error: error.message }, 400)
+      throw error
+    }
+  })
+
+  api.get("/latency/slow-turns", (c) => {
+    try {
+      const now = new Date(Date.now() + 8 * 60 * 60 * 1000).toISOString().slice(0, 10)
+      const metric = c.req.query("metric") === "ttft" ? "ttft" : "ttlt"
+      const limit = Number.parseInt(c.req.query("limit") ?? "5", 10) || 5
+      return c.json({
+        timezone: "Asia/Shanghai",
+        metric,
+        data: getSlowTurnLatency(
+          c.req.query("start_date") ?? now,
+          c.req.query("end_date") ?? now,
+          metric,
+          limit,
+        ),
+      })
     } catch (error) {
       if (error instanceof RangeError) return c.json({ error: error.message }, 400)
       throw error

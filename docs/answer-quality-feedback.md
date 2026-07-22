@@ -19,6 +19,10 @@ Endpoints are mounted below `/api/integrations/answer-quality`:
   31 Asia/Shanghai natural days of aggregate turn TTFT and TTLT. Each day
   contains average, P50, P95 and independent valid-sample counts; raw events
   and prompts are not returned.
+- `GET /latency/slow-turns?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD&metric=ttlt&limit=5`
+  returns at most 20 slow Turn identifiers and their aggregate tool timings for
+  internal investigation. The range is capped at 7 days and excludes prompts,
+  tool results and raw event details.
 - `POST /loops/:id/distill` creates an idempotent confirmed or corrective
   distill child loop from a human-reviewed result.
 - `GET /distill/:requestId` returns the distill child loop and execution status.
