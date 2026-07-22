@@ -5,10 +5,11 @@ import { Hono } from "hono"
 process.env.LOOPAT_HOME = `/tmp/loopat-answer-quality-${process.pid}`
 
 const HOME = process.env.LOOPAT_HOME
-const { buildAnswerQualityIntegration, executionStatus } = await import(
+const { buildAnswerQualityIntegration, executionStatus, historyForTurn } = await import(
   "../src/answer-quality-integration"
 )
 const { loopDir, loopHistoryPath, loopMetaPath } = await import("../src/paths")
+const { flushToolEvents, recordEvent } = await import("../src/tool-events")
 
 const distillRequests: Array<{ sourceId: string; payload: any }> = []
 const app = new Hono()
@@ -89,6 +90,34 @@ beforeAll(async () => {
   await seedLoop("distill-loop", "alice", "2026-07-15T01:00:00.000Z", {
     loop_kind: "distill",
   })
+  // The Loop predates the sync window; its two turns are new. This proves the
+  // incremental API does not depend on Loop creation time.
+  await seedLoop("reused-loop", "alice", "2026-07-10T03:00:00.000Z", {
+    a2a_context_id: "ctx_reused",
+    a2a_token_id: "tok_internal",
+  })
+  await writeFile(
+    loopHistoryPath("reused-loop"),
+    [
+      { type: "user", message: { role: "user", content: "first question" }, parent_tool_use_id: null },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "first answer" }] } },
+      { type: "result", subtype: "success", is_error: false, result: "first answer" },
+      { type: "user", message: { role: "user", content: "second question" }, parent_tool_use_id: null },
+      { type: "assistant", message: { role: "assistant", content: [{ type: "text", text: "second answer" }] } },
+      { type: "result", subtype: "success", is_error: false, result: "second answer" },
+    ].map(JSON.stringify).join("\n") + "\n",
+  )
+  const firstTs = Date.parse("2026-07-14T03:10:00.000Z")
+  const secondTs = Date.parse("2026-07-14T03:20:00.000Z")
+  for (const [turnId, ts, detail] of [
+    ["turn-first", firstTs, "first question"],
+    ["turn-second", secondTs, "second question"],
+  ] as const) {
+    recordEvent({ ts, loopId: "reused-loop", user: "alice", turnId, seq: 0, type: "turn_start", detail })
+    recordEvent({ ts: ts + 100, loopId: "reused-loop", user: "alice", turnId, seq: 1, type: "first_token" })
+    recordEvent({ ts: ts + 1_000, loopId: "reused-loop", user: "alice", turnId, seq: 2, type: "turn_end", ok: 1, detail: "success" })
+  }
+  flushToolEvents()
 })
 
 afterAll(async () => {
@@ -179,6 +208,61 @@ describe("Answer-quality feedback integration", () => {
     expect(JSON.stringify(body.messages)).not.toContain("private reasoning")
     expect(JSON.stringify(body.messages)).not.toContain("secret")
     expect(JSON.stringify(body.messages)).toContain("gateway timed out")
+  })
+
+  test("pages reused loops by turn and returns only the requested question", async () => {
+    const first = await app.request(
+      "/api/integrations/answer-quality/turns?created_after=2026-07-14T03:00:00.000Z&created_before=2026-07-14T03:30:00.000Z&limit=1",
+    )
+    expect(first.status).toBe(200)
+    const firstPage = (await first.json()) as any
+    expect(firstPage).toMatchObject({ has_more: true })
+    expect(firstPage.data).toHaveLength(1)
+    expect(firstPage.data[0]).toMatchObject({
+      id: "reused-loop",
+      turn_id: "turn-first",
+      turn_started_at: "2026-07-14T03:10:00.000Z",
+      ttft_ms: 100,
+      ttlt_ms: 1_000,
+    })
+
+    const second = await app.request(
+      `/api/integrations/answer-quality/turns?created_after=2026-07-14T03:00:00.000Z&created_before=2026-07-14T03:30:00.000Z&limit=1&after=${encodeURIComponent(firstPage.next_cursor)}`,
+    )
+    const secondPage = (await second.json()) as any
+    expect(secondPage.data[0].turn_id).toBe("turn-second")
+
+    const detail = await app.request(
+      "/api/integrations/answer-quality/loops/reused-loop/turns/turn-second",
+    )
+    const detailBody = (await detail.json()) as any
+    expect(detailBody.loop).toMatchObject({ id: "reused-loop", turn_id: "turn-second" })
+    expect(JSON.stringify(detailBody.messages)).toContain("second question")
+    expect(JSON.stringify(detailBody.messages)).not.toContain("first question")
+  })
+
+  test("prefers explicit turn ids over legacy positional mapping", () => {
+    const messages = [
+      { type: "user", turn_id: "turn-a", parent_tool_use_id: null, message: { role: "user", content: "same" } },
+      { type: "result", turn_id: "turn-a", result: "answer-a" },
+      { type: "user", turn_id: "turn-b", parent_tool_use_id: null, message: { role: "user", content: "same" } },
+      { type: "result", turn_id: "turn-b", result: "answer-b" },
+    ]
+    expect(historyForTurn(messages, "turn-b", [])).toEqual(messages.slice(2))
+  })
+
+  test("keeps repeated legacy questions in their ordered turns", () => {
+    const messages = [
+      { type: "user", parent_tool_use_id: null, message: { role: "user", content: "same" } },
+      { type: "result", result: "answer-a" },
+      { type: "user", parent_tool_use_id: null, message: { role: "user", content: "same" } },
+      { type: "result", result: "answer-b" },
+    ]
+    const starts = [
+      { turnId: "turn-a", detail: "same" },
+      { turnId: "turn-b", detail: "same" },
+    ]
+    expect(historyForTurn(messages, "turn-b", starts)).toEqual(messages.slice(2))
   })
 
   test("treats a final-turn error followed by a synthetic result as failed", () => {

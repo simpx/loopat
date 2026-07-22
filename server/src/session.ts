@@ -1118,6 +1118,10 @@ class LoopSession {
     }, TURN_TIMEOUT_MS)
     try {
       for await (const msg of q) {
+        // Capture before result handling clears traceTurnId. Persisting this
+        // stable turn key lets downstream quality systems evaluate one A2A
+        // question at a time even when the caller reuses the same Loop.
+        const persistedTurnId = this.traceTurnId
         if (DEBUG) {
           const subtype = (msg as any).subtype ? `/${(msg as any).subtype}` : ""
           const event = (msg as any).event?.type ? ` event=${(msg as any).event.type}` : ""
@@ -1228,8 +1232,11 @@ class LoopSession {
         // so already-attached clients see the streaming.
         const ephemeral = msg.type === "stream_event" || msg.type === "tool_progress"
         if (!ephemeral) {
-          this.history.push(msg)
-          this.persist(msg)
+          const persistedMsg = persistedTurnId
+            ? { ...(msg as any), turn_id: persistedTurnId }
+            : msg
+          this.history.push(persistedMsg as SDKMessage)
+          this.persist(persistedMsg as SDKMessage)
         }
         if (msg.type === "assistant" && (msg as any).message?.usage && (msg as any).message?.id) {
           this.persistUsage(msg as any)
@@ -1260,7 +1267,7 @@ class LoopSession {
       } else {
         console.error(`[sdk:${tag}] consume error:`, msg)
         if (DEBUG && e?.stack) console.error(e.stack)
-        const err = { type: "error", message: msg }
+        const err = { type: "error", message: msg, turn_id: this.traceTurnId || undefined }
         this.history.push(err as any)
         this.persist(err)
         this.broadcast(err)
@@ -1294,7 +1301,7 @@ class LoopSession {
       // Emit a result marker so the frontend knows the run is done,
       // even if the generator ended without one (e.g. after interrupt).
       if (!resultReceived) {
-        const result = { type: "result" as const }
+        const result = { type: "result" as const, turn_id: this.traceTurnId || undefined }
         this.history.push(result as any)
         this.broadcast(result)
       }
@@ -1859,6 +1866,7 @@ class LoopSession {
       parent_tool_use_id: null,
       uuid: randomUUID(),
     }
+    ;(userMsg as SDKUserMessage & { turn_id: string }).turn_id = this.traceTurnId
     this.history.push(userMsg)
     this.persist(userMsg)
     this.broadcast(userMsg)
