@@ -302,10 +302,10 @@ describe("parseMessage — structured tool input folding", () => {
 describe("prepareA2ATurn — settings gate", () => {
   const text = "查询 qwen3.7-plus 最近 1 小时的限流情况"
 
-  test("is disabled by default", () => {
+  test("is enabled by default for Aone AI", () => {
     const parsed = parseMessage({ message: { metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
-    expect(prepareA2ATurn(parsed, {}).text).toBe(text)
-    expect(prepareA2ATurn(parsed, {}).route).toBeUndefined()
+    expect(prepareA2ATurn(parsed, {}).text).toContain("[Loopat A2A execution policy]")
+    expect(prepareA2ATurn(parsed, {}).route?.intent).toBe("throttling_analysis")
   })
 
   test("routes Meow SRE turns when the user setting is enabled", () => {

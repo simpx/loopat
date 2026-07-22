@@ -67,6 +67,7 @@ const PERSONAL_CONTEXT_READ_MAX_BYTES = 256 * 1024
 const PERSONAL_CONTEXT_WRITE_MAX_BYTES = 10 * 1024 * 1024
 const EXECUTION_POLICY_SKILLS_MAX = 20
 const EXECUTION_POLICY_MCP_PREFIXES_MAX = 20
+const EXECUTION_POLICY_CAPABILITIES_MAX = 50
 const EXECUTION_POLICY_TOOLS_MAX = 50
 const EXECUTION_POLICY_TOOL_CALLS_MIN = 1
 const EXECUTION_POLICY_TOOL_CALLS_MAX = 100
@@ -107,6 +108,8 @@ function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | undefined {
     allowedSkills: boundedStringArray(raw.allowedSkills, EXECUTION_POLICY_SKILLS_MAX),
     allowedTools: boundedStringArray(raw.allowedTools, EXECUTION_POLICY_TOOLS_MAX),
     deniedTools: boundedStringArray(raw.deniedTools, EXECUTION_POLICY_TOOLS_MAX),
+    allowedToolCapabilities: boundedStringArray(raw.allowedToolCapabilities, EXECUTION_POLICY_CAPABILITIES_MAX),
+    deniedToolCapabilities: boundedStringArray(raw.deniedToolCapabilities, EXECUTION_POLICY_CAPABILITIES_MAX),
     allowedMcpPrefixes: boundedStringArray(raw.allowedMcpPrefixes, EXECUTION_POLICY_MCP_PREFIXES_MAX),
     maxToolCalls: Number.isInteger(raw.maxToolCalls)
       ? Math.max(EXECUTION_POLICY_TOOL_CALLS_MIN, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, raw.maxToolCalls as number))

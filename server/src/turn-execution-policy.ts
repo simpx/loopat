@@ -2,9 +2,16 @@ export type TurnExecutionPolicy = {
   allowedSkills?: string[]
   allowedTools?: string[]
   deniedTools?: string[]
+  allowedToolCapabilities?: string[]
+  deniedToolCapabilities?: string[]
   allowedMcpPrefixes?: string[]
   maxToolCalls?: number
   label?: string
+}
+
+function toolCapability(toolName: string): string {
+  if (!toolName.startsWith("mcp__")) return toolName
+  return toolName.split("__").at(-1) ?? toolName
 }
 
 function inputStringField(input: unknown, field: string): string {
@@ -38,8 +45,14 @@ export function executionPolicyDenial(
   if (policy.deniedTools?.includes(toolName)) {
     return `${toolName} is not allowed by the current A2A execution policy. Use the routed tool and existing evidence.`
   }
+  const capability = toolCapability(toolName)
+  if (policy.deniedToolCapabilities?.includes(capability)) {
+    return `${capability} is not allowed by the current A2A execution policy. Use a customer-safe diagnostic capability or answer from collected evidence.`
+  }
   const hasExactToolAllowlist = (policy.allowedTools?.length ?? 0) > 0
+  const hasCapabilityAllowlist = (policy.allowedToolCapabilities?.length ?? 0) > 0
   if (policy.allowedTools?.includes(toolName)) return null
+  if (toolName.startsWith("mcp__") && policy.allowedToolCapabilities?.includes(capability)) return null
   if (toolName === "Skill" && policy.allowedSkills?.length) {
     const skill = inputStringField(input, "skill")
     if (!policy.allowedSkills.includes(skill)) {
@@ -51,16 +64,16 @@ export function executionPolicyDenial(
     return "Skill is not allowed by the current A2A execution policy. Use the routed tool and existing evidence."
   }
   if (toolName.startsWith("mcp__")) {
-    if (hasExactToolAllowlist) {
-      return `${toolName} is outside the exact tool allowlist for this routed turn.`
+    if (hasExactToolAllowlist || hasCapabilityAllowlist) {
+      return `${toolName} is outside the diagnostic capability allowlist for this routed turn.`
     }
     if (policy.allowedMcpPrefixes?.length && !policy.allowedMcpPrefixes.some((prefix) => toolName.startsWith(prefix))) {
       return `${toolName} is outside the MCP scope for this routed turn.`
     }
     return null
   }
-  if (hasExactToolAllowlist) {
-    return `${toolName} is outside the exact tool allowlist for this routed turn.`
+  if (hasExactToolAllowlist || hasCapabilityAllowlist) {
+    return `${toolName} is outside the diagnostic capability allowlist for this routed turn.`
   }
   if (policy.allowedMcpPrefixes?.length && !toolName.startsWith("mcp__")) {
     return `${toolName} is outside the MCP scope for this routed turn. Use the routed MCP tool or answer from collected evidence.`

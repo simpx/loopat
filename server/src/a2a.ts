@@ -20,6 +20,7 @@ import { clampA2ARouterRolloutPercent, loadA2AConfig, type A2AUserConfig } from 
 import { getLoop, patchLoopMeta } from "./loops"
 import { routeA2ATurn, type A2AExecutionAudience, type A2AExecutionRoute } from "./a2a-execution-router"
 import { sanitizeResponseText, type ResponseRedactionPolicy } from "./a2a-redaction"
+import { A2AProgressTracker, buildA2AStartProgress } from "./a2a-progress"
 export { sanitizeResponseText as sanitizeA2AOutput } from "./a2a-redaction"
 import {
   createImport as importsCreate,
@@ -354,8 +355,11 @@ function debugA2ARouter(message: string): void {
 }
 
 export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA2ATurn {
-  const configured = cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled
-  const enabled = configured === true
+  // Aone AI is the supported caller for the diagnostic router. Keep an
+  // explicit per-token opt-out, but do not silently fall back to the
+  // unrestricted baseline when newly created A2A tokens omit this setting.
+  const configured = cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled ?? true
+  const enabled = configured
     && process.env.LOOPAT_A2A_ROUTER !== "0"
     && process.env.LOOPAT_A2A_SRE_ROUTER !== "0"
   if (!enabled || parsed.source !== "aone-ai" || !parsed.text) return { text: parsed.text }
@@ -806,6 +810,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     const artifactId = `artifact_${randomBytes(8).toString("hex")}`
     const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
     const fromAoneAi = parsed.source === "aone-ai"
+    const semanticProgress = fromAoneAi ? new A2AProgressTracker(!!prepared.route) : null
     let keepAlive: ReturnType<typeof setInterval> | undefined
     let lastActivity = Date.now()
     try {
@@ -834,12 +839,23 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       let fallbackText: string | null = null
       let errMsg: string | undefined
       const redactOutput = shouldRedactSensitiveOutput(cfg)
+      const emitProgress = async (text: string | null) => {
+        if (!text) return
+        await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, text, true, false, { fromAoneAi })) })
+        lastActivity = Date.now()
+      }
+      const emitAnswerStart = async () => {
+        if (!semanticProgress) return
+        await emitProgress(semanticProgress.takeEvidenceProgress() ?? semanticProgress.takeEvidenceFallback())
+        await emitProgress(semanticProgress.takeResultProgress())
+      }
       // Immediate first content token. The real turn's TTFT is often 10-60s
       // (sandbox cold-start + agent ramp); an orchestrator calling this agent
       // (e.g. 研小喵's main agent) can stall waiting for content. Emit a short
       // ack as the first artifact chunk right away (<1s); the real answer
       // streams in (append) after it.
-      await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, A2A_ACK_TEXT, false, false, { fromAoneAi })) })
+      const startText = semanticProgress ? buildA2AStartProgress(prepared.route) : A2A_ACK_TEXT
+      await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, startText, false, false, { fromAoneAi })) })
       started = true
       lastActivity = Date.now()
       const finish = async () => {
@@ -855,11 +871,13 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         }
         if (redactOutput) {
           const finalText = maybeSanitizeA2AOutput(bufferedText || fallbackText || "", cfg, outputPolicy)
+          await emitAnswerStart()
           await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, finalText, started, true, { fromAoneAi })) })
           await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
           return
         }
         if (!gotDelta && fallbackText) {
+          await emitAnswerStart()
           await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, fallbackText, started, false, { fromAoneAi })) })
         }
         await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, "", true, true, { fromAoneAi })) })
@@ -876,11 +894,17 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           if (redactOutput) {
             bufferedText += ev.data.text
           } else {
+            await emitAnswerStart()
             await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, started, false, { fromAoneAi })) })
             gotDelta = true
             started = true
             lastActivity = Date.now()
           }
+        } else if (ev.event === "tool_call") {
+          semanticProgress?.onToolCall(ev.data)
+        } else if (ev.event === "tool_result") {
+          semanticProgress?.onToolResult(ev.data)
+          await emitProgress(semanticProgress?.takeEvidenceProgress() ?? null)
         } else if (ev.event === "sdk_message") {
           const t = extractAssistantText(ev.data); if (t) fallbackText = t
           const e = resultError(ev.data); if (e) errMsg = e

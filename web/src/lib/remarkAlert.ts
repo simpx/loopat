@@ -60,7 +60,7 @@ export function remarkAlert() {
         children: [{ type: "text", value: TITLE_TEXT[kind] }],
         data: {
           hProperties: {
-            className: `mb-1 flex items-center gap-2 text-sm font-medium ${style.title}`,
+            className: `mb-1 flex items-center gap-2 text-sm font-medium ${style.title}`.split(" "),
           },
         },
       };
@@ -69,7 +69,7 @@ export function remarkAlert() {
       node.data = {
         hName: "div",
         hProperties: {
-          className: `my-4 border-l-4 ${style.border} rounded-r bg-gray-50/50 py-2 pr-2 pl-4 dark:bg-gray-800/30`,
+          className: `my-4 border-l-4 ${style.border} rounded-r bg-gray-50/50 py-2 pr-2 pl-4 dark:bg-gray-800/30`.split(" "),
           dir: "auto",
         },
       };
