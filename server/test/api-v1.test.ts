@@ -39,14 +39,16 @@ await writeFile(join(HOME, "config.json"), JSON.stringify({
 const { app } = await import("../src/index")
 const { createUser, createSession, COOKIE_NAME } = await import("../src/auth")
 const { _resetCache } = await import("../src/api-tokens")
-const { dismissOnboarding, getLoop } = await import("../src/loops")
+const { dismissOnboarding, getLoop, patchLoopMeta } = await import("../src/loops")
 const { personalDir } = await import("../src/paths")
 const { buildLoopEnv, _getLastActivityAtForTests } = await import("../src/podman")
 
 const USER_A = "alice"
 const USER_B = "bob"
+const USER_C = "charlie"
 let SESSION_A = ""
 let SESSION_B = ""
+let SESSION_C = ""
 let TOKEN_A = ""
 
 async function ensureUser(id: string, opts: { password: string, role: string, status: string }) {
@@ -56,14 +58,17 @@ async function ensureUser(id: string, opts: { password: string, role: string, st
 beforeAll(async () => {
   await ensureUser(USER_A, { password: "test1234", role: "admin", status: "active" })
   await ensureUser(USER_B, { password: "test1234", role: "member", status: "active" })
+  await ensureUser(USER_C, { password: "test1234", role: "member", status: "active" })
   // The loop-CRUD tests exercise CRUD mechanics, not onboarding. Mark both test
   // users as onboarded so the (provider-driven) onboarding gate on POST /loops
   // doesn't 403 every create — real interactive users complete onboarding first;
   // token clients are exempt (see requireApiAuth/apiAuthVia in api-v1.ts).
   await dismissOnboarding(USER_A)
   await dismissOnboarding(USER_B)
+  await dismissOnboarding(USER_C)
   SESSION_A = createSession(USER_A)
   SESSION_B = createSession(USER_B)
+  SESSION_C = createSession(USER_C)
   _resetCache()
 })
 
@@ -493,6 +498,127 @@ describe("loop CRUD (/loops)", () => {
   })
 })
 
+describe("driver handoff permissions", () => {
+  let loopId = ""
+
+  beforeAll(async () => {
+    const created = await app.request("/api/v1/loops", {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ title: "driver handoff" }),
+    })
+    loopId = (await created.json()).id
+    const rawId = loopId.replace(/^loop_/, "")
+    await patchLoopMeta(rawId, {
+      driver: USER_B,
+      driverHistory: [
+        { driver: USER_A, since: "2026-07-22T08:21:05.574Z" },
+        { driver: USER_B, since: "2026-07-22T08:23:14.404Z" },
+      ],
+    })
+  })
+
+  test("owner and active driver can list and read the loop", async () => {
+    for (const session of [SESSION_A, SESSION_B]) {
+      const list = await app.request("/api/v1/loops", { headers: cookieHeader(session) })
+      expect(list.status).toBe(200)
+      expect((await list.json()).data.some((loop: any) => loop.id === loopId)).toBe(true)
+
+      const detail = await app.request(`/api/v1/loops/${loopId}`, { headers: cookieHeader(session) })
+      expect(detail.status).toBe(200)
+
+      const messages = await app.request(`/api/v1/loops/${loopId}/messages`, { headers: cookieHeader(session) })
+      expect(messages.status).toBe(200)
+    }
+
+    const outsiderList = await app.request("/api/v1/loops", { headers: cookieHeader(SESSION_C) })
+    expect((await outsiderList.json()).data.some((loop: any) => loop.id === loopId)).toBe(false)
+    const outsiderDetail = await app.request(`/api/v1/loops/${loopId}`, { headers: cookieHeader(SESSION_C) })
+    expect(outsiderDetail.status).toBe(403)
+  })
+
+  test("active driver reaches message validation after handoff", async () => {
+    const driver = await app.request(`/api/v1/loops/${loopId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_B) },
+      body: "{}",
+    })
+    expect(driver.status).toBe(400)
+    expect((await driver.json()).error.code).toBe("missing_content")
+  })
+
+  test("creator becomes read-only after handoff", async () => {
+    const owner = await app.request(`/api/v1/loops/${loopId}/messages`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: "{}",
+    })
+    expect(owner.status).toBe(403)
+    expect((await owner.json()).error.code).toBe("not_loop_driver")
+  })
+
+  test("driver controls model, choices, and interrupt while owner keeps lifecycle control", async () => {
+    const model = await app.request(`/api/v1/loops/${loopId}/model`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_B) },
+      body: "{}",
+    })
+    expect(model.status).toBe(400)
+    expect((await model.json()).error.code).toBe("provider_required")
+
+    const choice = await app.request(`/api/v1/loops/${loopId}/choices/choice_missing`, {
+      method: "POST",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_B) },
+      body: "{}",
+    })
+    expect(choice.status).toBe(400)
+    expect((await choice.json()).error.code).toBe("invalid_choice_payload")
+
+    const interrupt = await app.request(`/api/v1/loops/${loopId}/interrupt`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_B),
+    })
+    expect(interrupt.status).toBe(202)
+
+    const driverPatch = await app.request(`/api/v1/loops/${loopId}`, {
+      method: "PATCH",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_B) },
+      body: JSON.stringify({ title: "driver cannot rename" }),
+    })
+    expect(driverPatch.status).toBe(403)
+
+    const ownerInterrupt = await app.request(`/api/v1/loops/${loopId}/interrupt`, {
+      method: "POST",
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(ownerInterrupt.status).toBe(403)
+    expect((await ownerInterrupt.json()).error.code).toBe("not_loop_driver")
+  })
+
+  test("driver can write workdir while creator retains read access", async () => {
+    const write = await app.request(`/api/v1/loops/${loopId}/workdir/handoff.txt`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_B) },
+      body: JSON.stringify({ content: "written by active driver" }),
+    })
+    expect(write.status).toBe(200)
+
+    const ownerRead = await app.request(`/api/v1/loops/${loopId}/workdir/handoff.txt`, {
+      headers: cookieHeader(SESSION_A),
+    })
+    expect(ownerRead.status).toBe(200)
+    expect((await ownerRead.json()).content).toBe("written by active driver")
+
+    const ownerWrite = await app.request(`/api/v1/loops/${loopId}/workdir/owner.txt`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ content: "should be blocked" }),
+    })
+    expect(ownerWrite.status).toBe(403)
+    expect((await ownerWrite.json()).error.code).toBe("not_loop_driver")
+  })
+})
+
 describe("idempotency conflict on /messages", () => {
   let id = ""
   beforeAll(async () => {
@@ -555,7 +681,7 @@ describe("idempotency conflict on /messages", () => {
     })
 
     expect(r.status).toBe(403)
-    expect((await r.json()).error.code).toBe("not_loop_owner")
+    expect((await r.json()).error.code).toBe("not_loop_driver")
     expect(_getLastActivityAtForTests(rawId)).toBeUndefined()
   })
 
