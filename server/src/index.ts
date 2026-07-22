@@ -119,6 +119,16 @@ type Variables = { userId: string }
 export const app = new Hono<{ Variables: Variables }>()
 
 app.use("/api/*", cors({ origin: (o) => o ?? "*", credentials: true }))
+// API responses are live workspace state, frequently followed by a read after
+// write (for example provider settings).  Do not let a browser or an internal
+// reverse proxy reuse an authenticated response from before the write.  Keep
+// endpoint-specific policies such as SSE's `no-cache` when already present.
+app.use("/api/*", async (c, next) => {
+  await next()
+  if (!c.res.headers.has("cache-control")) {
+    c.res.headers.set("cache-control", "no-store")
+  }
+})
 app.use("/api/*", traceMiddleware())
 
 // public routes

@@ -85,6 +85,12 @@ describe("GET /api/settings/personal/disk", () => {
     const all = JSON.stringify(j)
     expect(all.includes("sk-ant-actual")).toBe(false)
   })
+
+  test("is never cacheable because it returns live personal state", async () => {
+    const r = await app.request("/api/settings/personal/disk", { headers: await authed() })
+    expect(r.status).toBe(200)
+    expect(r.headers.get("cache-control")).toBe("no-store")
+  })
 })
 
 describe("POST /api/settings/personal/value — write vault env", () => {
@@ -153,6 +159,35 @@ describe("PUT /api/settings/personal/disk — config.json structural patch", () 
     const j = JSON.parse(await Bun.file(personalLoopatConfigPath(USER)).text())
     expect(j.providers["new-one"].baseUrl).toBe("u")
     expect(j.providers.default).toBe("new-one")
+  })
+
+  test("removing a provider stays removed on the next GET", async () => {
+    await writeFile(personalLoopatConfigPath(USER), JSON.stringify({
+      providers: {
+        default: "keep/keep-model",
+        keep: { baseUrl: "https://keep.example", model: "keep-model", apiKey: "${KEEP_API_KEY}" },
+        stale: { baseUrl: "https://stale.example", model: "stale-model", apiKey: "${STALE_API_KEY}" },
+      },
+    }))
+    clearPersonalCache(USER)
+
+    const put = await app.request("/api/settings/personal/disk", {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...(await authed()) },
+      body: JSON.stringify({
+        providers: {
+          default: "keep/keep-model",
+          keep: { baseUrl: "https://keep.example", model: "keep-model", apiKey: "${KEEP_API_KEY}" },
+        },
+      }),
+    })
+    expect(put.status).toBe(200)
+
+    const get = await app.request("/api/settings/personal/disk", { headers: await authed() })
+    expect(get.status).toBe(200)
+    const j = await get.json() as any
+    expect(j.disk.providers.stale).toBeUndefined()
+    expect(j.disk.providers.keep.model).toBe("keep-model")
   })
 
   test("rejects non-string default provider", async () => {

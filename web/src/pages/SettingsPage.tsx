@@ -399,7 +399,7 @@ type ProvidersDraft = {
 function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   disk: PersonalConfigDisk | null
   refExists: RefExistsMap
-  onChanged: () => void
+  onChanged: () => Promise<void>
   disabled?: boolean
 }) {
   const { t: i18nT } = useTranslation()
@@ -636,17 +636,28 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
     // right away. Best-effort: the save already landed locally; if the remote
     // moved ahead, ask the user to pull rather than failing the save.
     const pushRes = await pushPersonalVault()
-    setSaving(false)
     if (!pushRes.ok) {
       setErr(pushRes.conflict
         ? "Saved locally, but it conflicts with the remote — your edit is kept, not lost. Resolve it in Settings → Personal repo (take remote, or in a loop)."
         : pushRes.needsPull
           ? "Saved locally — remote moved while pushing. Save again to retry."
           : `Saved locally, but push to remote failed: ${pushRes.error ?? "unknown"}`)
+      setSaving(false)
+      return
     }
+    // Confirm the server's post-write state before claiming success. API reads
+    // bypass caches, so a removed provider cannot be resurrected by a stale
+    // response while the button already says "saved".
+    try {
+      await onChanged()
+    } catch (e: any) {
+      setErr(`Saved and pushed, but refresh failed: ${e?.message ?? e}`)
+      setSaving(false)
+      return
+    }
+    setSaving(false)
     setSaved(true)
     setTimeout(() => setSaved(false), 2500)
-    onChanged()
   }
 
   const handleDragEnd = (event: DragEndEvent) => {

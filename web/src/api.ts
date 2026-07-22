@@ -68,7 +68,7 @@ export type AdminUser = {
 }
 
 const apiFetch: typeof fetch = (input, init) =>
-  fetch(input, { credentials: "include", ...init })
+  fetch(input, { credentials: "include", cache: "no-store", ...init })
 
 let _workspaceCache: Promise<string> | null = null
 /** Server's current workspace name, fetched once and memoized. */
