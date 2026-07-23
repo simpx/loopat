@@ -772,6 +772,9 @@ class LoopSession {
         env: sdkEnv,
         model: activeModel?.id ?? "",
         thinking: { type: "adaptive" },
+        ...(this.currentExecutionPolicy?.effort
+          ? { effort: this.currentExecutionPolicy.effort }
+          : {}),
         settings: {
           ...(autoCompactWindow && autoCompactWindow > 0 ? { autoCompactWindow } : {}),
         },
