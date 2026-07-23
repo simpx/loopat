@@ -217,6 +217,7 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy?.toolResultReadOnly).toBe(true)
     expect(route.executionPolicy?.maxToolResultReadCalls).toBe(2)
     expect(route.executionPolicy?.effort).toBe("low")
+    expect(route.executionPolicy?.thinking).toBe("disabled")
     expect(route.prompt).toContain("ClientDisconnect and LastPacketFailure as downstream observations")
     expect(route.prompt).toContain("abnormal node with the greatest duration")
     expect(route.prompt).toContain("first 10 raw log entries")

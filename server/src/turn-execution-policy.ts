@@ -9,6 +9,7 @@ export type TurnExecutionPolicy = {
   maxToolResultReadCalls?: number
   maxToolCalls?: number
   effort?: "low" | "medium" | "high"
+  thinking?: "adaptive" | "disabled"
   label?: string
 }
 

@@ -126,6 +126,9 @@ function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | undefined {
     effort: raw.effort === "low" || raw.effort === "medium" || raw.effort === "high"
       ? raw.effort
       : undefined,
+    thinking: raw.thinking === "adaptive" || raw.thinking === "disabled"
+      ? raw.thinking
+      : undefined,
     label: typeof raw.label === "string" ? raw.label.slice(0, EXECUTION_POLICY_LABEL_MAX_BYTES) : undefined,
   }
 }
