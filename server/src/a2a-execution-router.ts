@@ -505,6 +505,9 @@ ${missing}
 Do not use AskUserQuestion: the A2A caller cannot answer interactively.
 ${toolGuidance}
 If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, use exactly this shell shape: jq 'FILTER' /current-loop/.../tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls. Do not pipe cat into jq, and do not retry Read when a one-line JSON file exceeds its token limit. Use Read, Grep or Glob only for ordinary text inspection. Bash may not run Python, redirects, pipelines, background commands or access any other path.
+Treat ClientDisconnect and LastPacketFailure as downstream observations, not root causes. Do not assign responsibility to the caller, client, network, proxy or platform unless the trace includes the upstream caller/root span with explicit timeout, cancellation or connection-close evidence. Successful inference nodes alone do not prove that the platform is healthy or that the initiating root cause is outside the platform. When caller/root evidence is absent, state only that the downstream disconnect is confirmed but the initiating root cause is not verifiable from the current trace.
+The tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. After that detail query, stop using tools and answer immediately. Attempting another read will be denied and only adds latency.
+Keep the final answer concise: at most 300 Chinese characters, with one conclusion, at most three short evidence bullets and one next action. Do not repeat a full topology table or dump infrastructure identifiers. If the caller/root span is absent and the observed terminal status is ClientDisconnect or LastPacketFailure, the conclusion must say: "下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的根因无法验证。" In that case, do not later claim "平台无故障", "非平台问题", "客户端侧根因" or equivalent responsibility language. The next action must request the upstream caller/root span's timeout, cancellation or connection-close evidence rather than assuming a client-side cause.
 Do not run shell commands merely to announce, plan or prepare another tool call. Call the diagnostic capability directly.
 For a single request_id, diagnose it in the current agent. A helper agent adds no independent evidence and must not be started.
 Do not write case files, notes or knowledge during the synchronous answer. Persist reusable knowledge asynchronously after returning the answer.
@@ -538,7 +541,7 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
     ],
     allowedMcpPrefixes: [],
     toolResultReadOnly: true,
-    maxToolResultReadCalls: 3,
+    maxToolResultReadCalls: 2,
     label: `a2a-route:${profile}:${intent}`,
   }
 }
