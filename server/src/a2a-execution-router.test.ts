@@ -39,6 +39,9 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("never reject it based on its format")
     expect(route.prompt).toContain("Do not run shell commands merely to announce")
     expect(route.prompt).toContain("Do not repeat a query whose result is already present")
+    expect(route.prompt).toContain("ClientDisconnect, CANCELLED, UC or connection termination")
+    expect(route.prompt).toContain("does not prove a successful retry")
+    expect(route.prompt).toContain("A successful child span or model completion does not rule out an upstream timeout")
   })
 
   test("request-id throttling questions stay on request diagnosis", () => {
@@ -207,6 +210,7 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("every independent trace_request tool call together in the same assistant turn")
     expect(route.prompt).toContain("Do not call raw sls_query")
     expect(route.prompt).toContain("If the wrapper result is saved because it is too large")
+    expect(route.prompt).toContain("Name a client, proxy, workflow or platform component as the initiator only")
     expect(route.executionPolicy?.allowedToolCapabilities).toContain("trace_request")
     expect(route.executionPolicy?.deniedToolCapabilities).toContain("sls_query")
     expect(route.executionPolicy?.allowedTools).toEqual(["Bash", "Read", "Grep", "Glob"])
