@@ -123,6 +123,9 @@ function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | undefined {
     maxToolCalls: Number.isInteger(raw.maxToolCalls)
       ? Math.max(EXECUTION_POLICY_TOOL_CALLS_MIN, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, raw.maxToolCalls as number))
       : undefined,
+    effort: raw.effort === "low" || raw.effort === "medium" || raw.effort === "high"
+      ? raw.effort
+      : undefined,
     label: typeof raw.label === "string" ? raw.label.slice(0, EXECUTION_POLICY_LABEL_MAX_BYTES) : undefined,
   }
 }
