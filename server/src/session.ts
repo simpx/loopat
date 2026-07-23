@@ -771,9 +771,7 @@ class LoopSession {
         cwd: V_LOOP_WORKDIR(loopId),
         env: sdkEnv,
         model: activeModel?.id ?? "",
-        thinking: this.currentExecutionPolicy?.thinking === "disabled"
-          ? { type: "disabled" }
-          : { type: "adaptive" },
+        thinking: { type: "adaptive" },
         ...(this.currentExecutionPolicy?.effort
           ? { effort: this.currentExecutionPolicy.effort }
           : {}),
