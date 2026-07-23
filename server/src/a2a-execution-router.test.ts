@@ -211,6 +211,7 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy?.deniedToolCapabilities).toContain("sls_query")
     expect(route.executionPolicy?.allowedTools).toEqual(["Bash", "Read", "Grep", "Glob"])
     expect(route.executionPolicy?.toolResultReadOnly).toBe(true)
+    expect(route.executionPolicy?.maxToolResultReadCalls).toBe(3)
     expect(route.executionPolicy?.deniedTools).not.toContain("Bash")
     expect(route.executionPolicy?.deniedTools).not.toContain("Read")
     expect(route.executionPolicy?.deniedTools).toContain("Agent")

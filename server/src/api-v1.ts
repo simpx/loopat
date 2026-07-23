@@ -71,6 +71,8 @@ const EXECUTION_POLICY_CAPABILITIES_MAX = 50
 const EXECUTION_POLICY_TOOLS_MAX = 50
 const EXECUTION_POLICY_TOOL_CALLS_MIN = 1
 const EXECUTION_POLICY_TOOL_CALLS_MAX = 100
+const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN = 1
+const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MAX = 10
 const EXECUTION_POLICY_LABEL_MAX_BYTES = 100
 
 // ── ID prefixing ─────────────────────────────────────────────────────────
@@ -112,6 +114,12 @@ function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | undefined {
     deniedToolCapabilities: boundedStringArray(raw.deniedToolCapabilities, EXECUTION_POLICY_CAPABILITIES_MAX),
     allowedMcpPrefixes: boundedStringArray(raw.allowedMcpPrefixes, EXECUTION_POLICY_MCP_PREFIXES_MAX),
     toolResultReadOnly: raw.toolResultReadOnly === true,
+    maxToolResultReadCalls: Number.isInteger(raw.maxToolResultReadCalls)
+      ? Math.max(
+        EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN,
+        Math.min(EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MAX, raw.maxToolResultReadCalls as number),
+      )
+      : undefined,
     maxToolCalls: Number.isInteger(raw.maxToolCalls)
       ? Math.max(EXECUTION_POLICY_TOOL_CALLS_MIN, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, raw.maxToolCalls as number))
       : undefined,

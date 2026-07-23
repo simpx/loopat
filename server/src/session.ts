@@ -20,7 +20,7 @@ import { tracer, withSpan } from "./tracer"
 import { recordEvent, classifyToolUse, updateToolResult } from "./tool-events"
 import { SpanStatusCode, type Span } from "@opentelemetry/api"
 import { maybeAutoName } from "./auto-name"
-import { executionPolicyDenial, type TurnExecutionPolicy } from "./turn-execution-policy"
+import { executionPolicyDenial, isToolResultReader, type TurnExecutionPolicy } from "./turn-execution-policy"
 
 // Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
 // reads stream-json from stdin and writes canned messages back) so we can
@@ -350,6 +350,7 @@ class LoopSession {
   private currentPermissionMode: SdkPermissionMode = "bypassPermissions"
   private currentExecutionPolicy: TurnExecutionPolicy | undefined
   private currentToolCalls = 0
+  private currentToolResultReadCalls = 0
   /** Per-request IP-wait override (ms). Set by sendUserText when the caller
    *  is A2A (short timeout — their client gives up fast); cleared by
    *  ensureStarted after one use so subsequent turns use the default. PTY/SDK
@@ -908,7 +909,13 @@ class LoopSession {
               const pi = input as PreToolUseHookInput
               const policy = this.currentExecutionPolicy
               this.currentToolCalls += 1
-              const denial = executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls, { loopId })
+              if (policy?.toolResultReadOnly && isToolResultReader(pi.tool_name)) {
+                this.currentToolResultReadCalls += 1
+              }
+              const denial = executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls, {
+                loopId,
+                toolResultReadCallNumber: this.currentToolResultReadCalls,
+              })
               if (denial) {
                 return {
                   hookSpecificOutput: {
@@ -1817,6 +1824,7 @@ class LoopSession {
     this.cancelIdleCleanup()
     this.currentExecutionPolicy = executionPolicy
     this.currentToolCalls = 0
+    this.currentToolResultReadCalls = 0
     if (permissionMode && permissionMode !== this.currentPermissionMode) {
       this.currentPermissionMode = permissionMode
       patchLoopMeta(this.id, { config: { permission_mode: permissionMode } }).catch(() => {})
