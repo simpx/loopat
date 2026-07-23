@@ -70,6 +70,15 @@ const CUSTOMER_SAFE_DIAGNOSTIC_CAPABILITIES = [
   "user_request_history",
 ]
 
+const REQUEST_DIAGNOSIS_EVIDENCE_GUARD = `
+Evidence guard for the final diagnosis:
+- Separate directly observed facts from inference and unknowns. Before answering, check every causal, responsibility, retry and final-state claim against the returned evidence; downgrade unsupported claims to "cannot confirm".
+- ClientDisconnect, CANCELLED, UC or connection termination proves where cancellation was observed, not who initiated it. Name a client, proxy, workflow or platform component as the initiator only when an upstream initiating span/log or a matching configured timeout threshold directly proves it.
+- A retry setting, retry_count, temporal adjacency or a later Success span does not prove a successful retry. Require an explicit parent/link/source-request field connecting the attempts plus evidence that the linked result reached the caller.
+- Do not turn cache misses, GPU load, queueing, cross-region signing, product activation or a specific permission item into the root cause unless the returned evidence records that exact cause. Present plausible alternatives only as hypotheses and state the missing evidence needed to choose among them.
+- A successful child span or model completion does not rule out an upstream timeout, cancellation or delivery failure. State which layers the trace covers and do not infer unobserved caller or orchestration behavior.
+`
+
 // Supported request identifiers currently seen from DashScope API and model
 // service logs. Keep these regexes narrow; broad labels are handled separately.
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
@@ -420,6 +429,7 @@ Execution template: request diagnosis
 5. For TTFT or latency questions, identify the longest pre-first-token phase from returned timing evidence. If the compact trace lacks phase timing and no targeted capability can supply it, say that the phase-level root cause is not verifiable; do not replace it with generic causes.
 6. For retry questions, compare attempts and prompt/input evidence explicitly; do not infer retry content without logs. If evidence is absent, answer "cannot confirm" rather than describing generic retry behavior as fact.
 7. Stop when the current question is answered or when the trace-first plus exact-row absence condition is established. Separate facts from inference.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `,
   ttft_comparison: `
 Execution template: TTFT comparison
@@ -457,6 +467,7 @@ Execution template: customer-safe request diagnosis
 4. If the wrapper returns no trace, stop and answer that no platform trace was found for this request_id in the checked window. Do not continue with full-text/raw SLS variants.
 5. If trace_request/trace_query is unavailable, stop and report that customer-safe trace diagnosis is unavailable; ask for a valid request_id and time window if needed.
 6. Separate facts from inference. For retry questions, only discuss retry/fallback if the safe wrapper summary includes it.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `,
   ttft_comparison: `
 Execution template: customer-safe TTFT comparison
