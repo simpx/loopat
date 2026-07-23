@@ -49,6 +49,13 @@ function inputStringField(input: unknown, field: string): string {
 
 function isCurrentLoopToolResultPath(value: string, loopId: string, allowDirectory = false): boolean {
   if (!value || value.includes("\0") || value.split("/").includes("..")) return false
+  const currentLoopPrefix = `/current-loop/${loopId}/tool-results`
+  if (value === currentLoopPrefix || value.startsWith(`${currentLoopPrefix}/`)) {
+    const remainder = value.slice(currentLoopPrefix.length)
+    return allowDirectory
+      ? remainder === "" || (remainder.startsWith("/") && remainder.length > 1)
+      : remainder.startsWith("/") && remainder.length > 1
+  }
   if (!/^\/loopat\/loop\/[A-Za-z0-9._/-]+$/.test(value)) return false
   const prefix = `/loopat/loop/${loopId}/.claude/projects/`
   if (!value.startsWith(prefix)) return false
@@ -112,21 +119,77 @@ function shellWords(command: string): string[] | null {
   return words
 }
 
+function splitSingleShellPipe(command: string): [string, string] | null {
+  let quote: "'" | '"' | null = null
+  let escaping = false
+  let pipeIndex = -1
+
+  for (let index = 0; index < command.length; index += 1) {
+    const char = command[index]
+    if (escaping) {
+      escaping = false
+      continue
+    }
+    if (quote === "'") {
+      if (char === "'") quote = null
+      continue
+    }
+    if (quote === '"') {
+      if (char === '"') quote = null
+      else if (char === "\\") escaping = true
+      else if (char === "$" || char === "`") return null
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      continue
+    }
+    if (char === "\\") {
+      escaping = true
+      continue
+    }
+    if (char === "|" && pipeIndex === -1) {
+      pipeIndex = index
+      continue
+    }
+    if (char === "|" || ";&<>`$".includes(char) || char === "\n" || char === "\r") return null
+  }
+  if (quote || escaping || pipeIndex <= 0 || pipeIndex >= command.length - 1) return null
+  return [command.slice(0, pipeIndex).trim(), command.slice(pipeIndex + 1).trim()]
+}
+
+function safeJqFilter(filter: string): boolean {
+  return filter.length > 0
+    && !/(^|[^A-Za-z0-9_])(env|\$ENV)([^A-Za-z0-9_]|$)/.test(filter)
+}
+
 function safeToolResultJq(input: unknown, loopId: string): boolean {
   const command = inputStringField(input, "command")
-  const words = shellWords(command)
-  if (!words || words.length < 3 || words[0] !== "jq") return false
   if (input && typeof input === "object" && !Array.isArray(input) && (input as Record<string, unknown>).run_in_background === true) {
     return false
   }
 
+  const pipe = splitSingleShellPipe(command)
+  if (pipe) {
+    const sourceWords = shellWords(pipe[0])
+    const jqWords = shellWords(pipe[1])
+    if (!sourceWords || sourceWords.length !== 2 || sourceWords[0] !== "cat") return false
+    if (!jqWords || jqWords.length < 2 || jqWords[0] !== "jq") return false
+    let jqIndex = 1
+    while (jqIndex < jqWords.length && SAFE_JQ_OPTIONS.has(jqWords[jqIndex])) jqIndex += 1
+    return jqWords.length - jqIndex === 1
+      && safeJqFilter(jqWords[jqIndex])
+      && isCurrentLoopToolResultPath(sourceWords[1], loopId)
+  }
+
+  const words = shellWords(command)
+  if (!words || words.length < 3 || words[0] !== "jq") return false
   let index = 1
   while (index < words.length && SAFE_JQ_OPTIONS.has(words[index])) index += 1
   if (words.length - index !== 2) return false
   const filter = words[index]
   const path = words[index + 1]
-  return filter.length > 0
-    && !/(^|[^A-Za-z0-9_])(env|\$ENV)([^A-Za-z0-9_]|$)/.test(filter)
+  return safeJqFilter(filter)
     && isCurrentLoopToolResultPath(path, loopId)
 }
 
@@ -135,7 +198,7 @@ function toolResultReadDenial(toolName: string, input: unknown, loopId?: string)
   if (toolName === "Bash") {
     return safeToolResultJq(input, loopId)
       ? null
-      : "Bash is limited to one jq command reading one tool-result file from the current loop. Shell operators, redirects, Python and background commands are not allowed."
+      : "Use exactly `jq 'FILTER' CURRENT_LOOP_TOOL_RESULT_FILE` or `cat CURRENT_LOOP_TOOL_RESULT_FILE | jq 'FILTER'`. Other shell operators, redirects, Python and background commands are not allowed."
   }
 
   const path = inputStringField(input, toolName === "Read" ? "file_path" : "path")

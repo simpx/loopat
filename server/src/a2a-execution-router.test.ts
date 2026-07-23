@@ -225,7 +225,7 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy?.deniedTools).not.toContain("Bash")
     expect(route.executionPolicy?.deniedTools).not.toContain("Read")
     expect(route.executionPolicy?.deniedTools).toContain("Agent")
-    expect(route.prompt).toContain("jq 'FILTER'")
+    expect(route.prompt).toContain("cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER'")
     expect(route.prompt).toContain(".log_items | to_entries")
     expect(route.prompt).toContain("at most one more jq query")
   })
