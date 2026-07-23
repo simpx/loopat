@@ -5,9 +5,30 @@ export type TurnExecutionPolicy = {
   allowedToolCapabilities?: string[]
   deniedToolCapabilities?: string[]
   allowedMcpPrefixes?: string[]
+  toolResultReadOnly?: boolean
   maxToolCalls?: number
   label?: string
 }
+
+type ExecutionPolicyScope = {
+  loopId?: string
+}
+
+const TOOL_RESULT_READERS = new Set(["Bash", "Read", "Grep", "Glob"])
+const SAFE_JQ_OPTIONS = new Set([
+  "-c",
+  "-e",
+  "-M",
+  "-r",
+  "-S",
+  "-s",
+  "--compact-output",
+  "--exit-status",
+  "--monochrome-output",
+  "--raw-output",
+  "--slurp",
+  "--sort-keys",
+])
 
 function toolCapability(toolName: string): string {
   if (!toolName.startsWith("mcp__")) return toolName
@@ -20,18 +41,124 @@ function inputStringField(input: unknown, field: string): string {
   return typeof value === "string" ? value : ""
 }
 
+function isCurrentLoopToolResultPath(value: string, loopId: string, allowDirectory = false): boolean {
+  if (!value || value.includes("\0") || value.split("/").includes("..")) return false
+  if (!/^\/loopat\/loop\/[A-Za-z0-9._/-]+$/.test(value)) return false
+  const prefix = `/loopat/loop/${loopId}/.claude/projects/`
+  if (!value.startsWith(prefix)) return false
+  const relative = value.slice(prefix.length)
+  const marker = "/tool-results"
+  const markerIndex = relative.indexOf(marker)
+  if (markerIndex <= 0) return false
+  const remainder = relative.slice(markerIndex + marker.length)
+  return allowDirectory ? remainder === "" || (remainder.startsWith("/") && remainder.length > 1) : remainder.startsWith("/") && remainder.length > 1
+}
+
+function shellWords(command: string): string[] | null {
+  const words: string[] = []
+  let current = ""
+  let quote: "'" | '"' | null = null
+  let escaping = false
+  const push = () => {
+    if (!current) return
+    words.push(current)
+    current = ""
+  }
+
+  for (let i = 0; i < command.length; i += 1) {
+    const char = command[i]
+    if (escaping) {
+      current += char
+      escaping = false
+      continue
+    }
+    if (quote === "'") {
+      if (char === "'") quote = null
+      else current += char
+      continue
+    }
+    if (quote === '"') {
+      if (char === '"') quote = null
+      else if (char === "\\" && i + 1 < command.length) escaping = true
+      else if (char === "$" || char === "`") return null
+      else current += char
+      continue
+    }
+    if (char === "'" || char === '"') {
+      quote = char
+      continue
+    }
+    if (char === "\\") {
+      escaping = true
+      continue
+    }
+    if (/\s/.test(char)) {
+      if (char === "\n" || char === "\r") return null
+      push()
+      continue
+    }
+    if (";&|<>`".includes(char)) return null
+    if (char === "$") return null
+    current += char
+  }
+  if (quote || escaping) return null
+  push()
+  return words
+}
+
+function safeToolResultJq(input: unknown, loopId: string): boolean {
+  const command = inputStringField(input, "command")
+  const words = shellWords(command)
+  if (!words || words.length < 3 || words[0] !== "jq") return false
+  if (input && typeof input === "object" && !Array.isArray(input) && (input as Record<string, unknown>).run_in_background === true) {
+    return false
+  }
+
+  let index = 1
+  while (index < words.length && SAFE_JQ_OPTIONS.has(words[index])) index += 1
+  if (words.length - index !== 2) return false
+  const filter = words[index]
+  const path = words[index + 1]
+  return filter.length > 0
+    && !/(^|[^A-Za-z0-9_])(env|\$ENV)([^A-Za-z0-9_]|$)/.test(filter)
+    && isCurrentLoopToolResultPath(path, loopId)
+}
+
+function toolResultReadDenial(toolName: string, input: unknown, loopId?: string): string | null {
+  if (!loopId) return `${toolName} cannot read tool results because the current loop scope is unavailable.`
+  if (toolName === "Bash") {
+    return safeToolResultJq(input, loopId)
+      ? null
+      : "Bash is limited to one jq command reading one tool-result file from the current loop. Shell operators, redirects, Python and background commands are not allowed."
+  }
+
+  const path = inputStringField(input, toolName === "Read" ? "file_path" : "path")
+  if (!isCurrentLoopToolResultPath(path, loopId, toolName === "Glob")) {
+    return `${toolName} may only inspect tool-result files from the current loop.`
+  }
+  if (toolName === "Glob") {
+    const pattern = inputStringField(input, "pattern")
+    if (!pattern || pattern.includes("..") || pattern.startsWith("/")) {
+      return "Glob patterns for tool results must be relative and cannot traverse parent directories."
+    }
+  }
+  return null
+}
+
 /**
  * Returns a denial message when an A2A turn-level execution policy blocks a
  * tool call. `deniedTools` blocks exact tool names, `allowedTools` optionally
  * restricts exact tool names, `allowedSkills` whitelists Skill tool ids,
  * `allowedMcpPrefixes` scopes MCP tool names by prefix, and `maxToolCalls`
- * enforces a hard per-turn budget.
+ * enforces a hard per-turn budget. `toolResultReadOnly` further constrains
+ * built-in readers to the current loop's SDK tool-result directory.
  */
 export function executionPolicyDenial(
   policy: TurnExecutionPolicy | undefined,
   toolName: string,
   input: unknown,
   toolCallNumber: number,
+  scope: ExecutionPolicyScope = {},
 ): string | null {
   if (!policy) return null
   if (policy.maxToolCalls !== undefined && policy.maxToolCalls <= 0) {
@@ -48,6 +175,10 @@ export function executionPolicyDenial(
   const capability = toolCapability(toolName)
   if (policy.deniedToolCapabilities?.includes(capability)) {
     return `${capability} is not allowed by the current A2A execution policy. Use a customer-safe diagnostic capability or answer from collected evidence.`
+  }
+  if (policy.toolResultReadOnly && TOOL_RESULT_READERS.has(toolName)) {
+    const denial = toolResultReadDenial(toolName, input, scope.loopId)
+    if (denial) return denial
   }
   const hasExactToolAllowlist = (policy.allowedTools?.length ?? 0) > 0
   const hasCapabilityAllowlist = (policy.allowedToolCapabilities?.length ?? 0) > 0

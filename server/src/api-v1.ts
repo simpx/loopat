@@ -111,6 +111,7 @@ function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | undefined {
     allowedToolCapabilities: boundedStringArray(raw.allowedToolCapabilities, EXECUTION_POLICY_CAPABILITIES_MAX),
     deniedToolCapabilities: boundedStringArray(raw.deniedToolCapabilities, EXECUTION_POLICY_CAPABILITIES_MAX),
     allowedMcpPrefixes: boundedStringArray(raw.allowedMcpPrefixes, EXECUTION_POLICY_MCP_PREFIXES_MAX),
+    toolResultReadOnly: raw.toolResultReadOnly === true,
     maxToolCalls: Number.isInteger(raw.maxToolCalls)
       ? Math.max(EXECUTION_POLICY_TOOL_CALLS_MIN, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, raw.maxToolCalls as number))
       : undefined,

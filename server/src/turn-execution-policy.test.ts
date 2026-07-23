@@ -9,6 +9,10 @@ const policy: TurnExecutionPolicy = {
 }
 
 describe("executionPolicyDenial", () => {
+  const loopId = "612a2e55-2b3b-411e-b0b2-5170c3fca40a"
+  const toolResultsDir = `/loopat/loop/${loopId}/.claude/projects/-loopat-loop-workdir/session/tool-results`
+  const traceFile = `${toolResultsDir}/mcp-spectrum-mcp-trace_request-123.txt`
+
   test("does not affect turns without a policy", () => {
     expect(executionPolicyDenial(undefined, "Agent", {}, 99)).toBeNull()
   })
@@ -59,6 +63,41 @@ describe("executionPolicyDenial", () => {
     }
     expect(executionPolicyDenial(customerPolicy, "mcp__spectrum-ops-mcp-server__trace_request", {}, 1)).toBeNull()
     expect(executionPolicyDenial(customerPolicy, "mcp__spectrum-ops-mcp-server__sls_query", {}, 2)).toContain("not allowed")
+  })
+
+  test("allows read-only inspection of current-loop tool results", () => {
+    const readOnly: TurnExecutionPolicy = {
+      allowedTools: ["Bash", "Read", "Grep", "Glob"],
+      allowedToolCapabilities: ["trace_request"],
+      toolResultReadOnly: true,
+    }
+    const scope = { loopId }
+
+    expect(executionPolicyDenial(readOnly, "Read", { file_path: traceFile }, 1, scope)).toBeNull()
+    expect(executionPolicyDenial(readOnly, "Grep", { path: traceFile, pattern: "duration" }, 2, scope)).toBeNull()
+    expect(executionPolicyDenial(readOnly, "Glob", { path: toolResultsDir, pattern: "*.txt" }, 3, scope)).toBeNull()
+    expect(executionPolicyDenial(readOnly, "Bash", {
+      command: `jq -r '.log_items[] | [.app.name, .span.duration] | @tsv' '${traceFile}'`,
+    }, 4, scope)).toBeNull()
+  })
+
+  test("blocks tool-result readers from escaping the current loop", () => {
+    const readOnly: TurnExecutionPolicy = {
+      allowedTools: ["Bash", "Read", "Grep", "Glob"],
+      toolResultReadOnly: true,
+    }
+    const scope = { loopId }
+    const otherLoop = traceFile.replace(loopId, "00000000-0000-0000-0000-000000000000")
+
+    expect(executionPolicyDenial(readOnly, "Read", { file_path: "/etc/passwd" }, 1, scope)).toContain("current loop")
+    expect(executionPolicyDenial(readOnly, "Read", { file_path: otherLoop }, 2, scope)).toContain("current loop")
+    expect(executionPolicyDenial(readOnly, "Glob", { path: toolResultsDir, pattern: "../*.txt" }, 3, scope)).toContain("cannot traverse")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `cat '${traceFile}'` }, 4, scope)).toContain("one jq command")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' '${traceFile}' > /tmp/out` }, 5, scope)).toContain("one jq command")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq 'env' '${traceFile}'` }, 6, scope)).toContain("one jq command")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' '${otherLoop}'` }, 7, scope)).toContain("one jq command")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' ${traceFile}*` }, 8, scope)).toContain("one jq command")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' ${traceFile}$IFS/etc/passwd` }, 9, scope)).toContain("one jq command")
   })
 
   test("removes the invalid calls observed in slow diagnostic loops", () => {
