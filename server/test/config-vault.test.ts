@@ -263,6 +263,26 @@ describe("loadPersonalConfig — ${VAR} resolution in provider.apiKey", () => {
     expect(cfg.vaultEnvs.ANTHROPIC_API_KEY).toBe("sk-secret-xyz")
   })
 
+  test("direct personal-repo edit of an existing env file refreshes the cached config", async () => {
+    await writeVaultEnv(USER, "default", "ANTHROPIC_API_KEY", "sk-old")
+    await writeConfig({
+      providers: {
+        default: "anthropic",
+        anthropic: { apiKey: "${ANTHROPIC_API_KEY}" },
+      },
+    })
+
+    expect((await loadPersonalConfig(USER)).vaultEnvs.ANTHROPIC_API_KEY).toBe("sk-old")
+
+    // Simulate editing an existing env file in the personal repository,
+    // bypassing writeVaultEnv() and its explicit cache invalidation.
+    await writeFile(personalVaultEnvPath(USER, "default", "ANTHROPIC_API_KEY"), "sk-new\n")
+
+    const refreshed = await loadPersonalConfig(USER)
+    expect(refreshed.vaultEnvs.ANTHROPIC_API_KEY).toBe("sk-new")
+    expect(refreshed.providers.anthropic.apiKey).toBe("sk-new")
+  })
+
   test("missing ${VAR} resolves to empty string (provider effectively disabled)", async () => {
     await writeConfig({
       providers: {
