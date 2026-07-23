@@ -12,6 +12,7 @@ describe("executionPolicyDenial", () => {
   const loopId = "612a2e55-2b3b-411e-b0b2-5170c3fca40a"
   const toolResultsDir = `/loopat/loop/${loopId}/.claude/projects/-loopat-loop-workdir/session/tool-results`
   const traceFile = `${toolResultsDir}/mcp-spectrum-mcp-trace_request-123.txt`
+  const currentLoopTraceFile = `/current-loop/${loopId}/tool-results/mcp-spectrum-mcp-trace_request-123.json`
 
   test("does not affect turns without a policy", () => {
     expect(executionPolicyDenial(undefined, "Agent", {}, 99)).toBeNull()
@@ -79,6 +80,12 @@ describe("executionPolicyDenial", () => {
     expect(executionPolicyDenial(readOnly, "Bash", {
       command: `jq -r '.log_items[] | [.app.name, .span.duration] | @tsv' '${traceFile}'`,
     }, 4, scope)).toBeNull()
+    expect(executionPolicyDenial(readOnly, "Bash", {
+      command: `jq '[.log_items | to_entries[] | {node: .key, status: .value.status}]' '${currentLoopTraceFile}'`,
+    }, 5, scope)).toBeNull()
+    expect(executionPolicyDenial(readOnly, "Bash", {
+      command: `cat '${currentLoopTraceFile}' | jq '[.log_items | to_entries[] | {node: .key, status: .value.status}]'`,
+    }, 6, scope)).toBeNull()
   })
 
   test("enforces a separate per-turn tool-result read budget", () => {
@@ -121,12 +128,18 @@ describe("executionPolicyDenial", () => {
     expect(executionPolicyDenial(readOnly, "Read", { file_path: "/etc/passwd" }, 1, scope)).toContain("current loop")
     expect(executionPolicyDenial(readOnly, "Read", { file_path: otherLoop }, 2, scope)).toContain("current loop")
     expect(executionPolicyDenial(readOnly, "Glob", { path: toolResultsDir, pattern: "../*.txt" }, 3, scope)).toContain("cannot traverse")
-    expect(executionPolicyDenial(readOnly, "Bash", { command: `cat '${traceFile}'` }, 4, scope)).toContain("one jq command")
-    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' '${traceFile}' > /tmp/out` }, 5, scope)).toContain("one jq command")
-    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq 'env' '${traceFile}'` }, 6, scope)).toContain("one jq command")
-    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' '${otherLoop}'` }, 7, scope)).toContain("one jq command")
-    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' ${traceFile}*` }, 8, scope)).toContain("one jq command")
-    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' ${traceFile}$IFS/etc/passwd` }, 9, scope)).toContain("one jq command")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `cat '${traceFile}'` }, 4, scope)).toContain("exactly")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' '${traceFile}' > /tmp/out` }, 5, scope)).toContain("exactly")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq 'env' '${traceFile}'` }, 6, scope)).toContain("exactly")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' '${otherLoop}'` }, 7, scope)).toContain("exactly")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' ${traceFile}*` }, 8, scope)).toContain("exactly")
+    expect(executionPolicyDenial(readOnly, "Bash", { command: `jq '.' ${traceFile}$IFS/etc/passwd` }, 9, scope)).toContain("exactly")
+    expect(executionPolicyDenial(readOnly, "Bash", {
+      command: `cat '${currentLoopTraceFile}' | jq '.' | jq '.'`,
+    }, 10, scope)).toContain("exactly")
+    expect(executionPolicyDenial(readOnly, "Bash", {
+      command: `cat '/current-loop/00000000-0000-0000-0000-000000000000/tool-results/result.json' | jq '.'`,
+    }, 11, scope)).toContain("exactly")
   })
 
   test("removes the invalid calls observed in slow diagnostic loops", () => {
