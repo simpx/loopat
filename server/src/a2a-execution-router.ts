@@ -31,6 +31,7 @@ export type A2AExecutionRoute = {
     deniedToolCapabilities: string[]
     allowedMcpPrefixes: string[]
     toolResultReadOnly: boolean
+    maxToolResultReadCalls: number
     label: string
   }
   prompt: string
@@ -537,6 +538,7 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
     ],
     allowedMcpPrefixes: [],
     toolResultReadOnly: true,
+    maxToolResultReadCalls: 3,
     label: `a2a-route:${profile}:${intent}`,
   }
 }

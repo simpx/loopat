@@ -81,6 +81,35 @@ describe("executionPolicyDenial", () => {
     }, 4, scope)).toBeNull()
   })
 
+  test("enforces a separate per-turn tool-result read budget", () => {
+    const readOnly: TurnExecutionPolicy = {
+      allowedTools: ["Bash", "Read", "Grep", "Glob"],
+      toolResultReadOnly: true,
+      maxToolResultReadCalls: 3,
+    }
+    const input = { command: `jq '.log_items | length' '${traceFile}'` }
+
+    expect(executionPolicyDenial(readOnly, "Bash", input, 2, {
+      loopId,
+      toolResultReadCallNumber: 3,
+    })).toBeNull()
+    expect(executionPolicyDenial(readOnly, "Bash", input, 3, {
+      loopId,
+      toolResultReadCallNumber: 4,
+    })).toContain("read budget exceeded")
+  })
+
+  test("rejects invalid tool-result read budgets defensively", () => {
+    expect(executionPolicyDenial({
+      allowedTools: ["Read"],
+      toolResultReadOnly: true,
+      maxToolResultReadCalls: 0,
+    }, "Read", { file_path: traceFile }, 1, {
+      loopId,
+      toolResultReadCallNumber: 1,
+    })).toContain("Invalid maxToolResultReadCalls")
+  })
+
   test("blocks tool-result readers from escaping the current loop", () => {
     const readOnly: TurnExecutionPolicy = {
       allowedTools: ["Bash", "Read", "Grep", "Glob"],

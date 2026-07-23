@@ -6,12 +6,14 @@ export type TurnExecutionPolicy = {
   deniedToolCapabilities?: string[]
   allowedMcpPrefixes?: string[]
   toolResultReadOnly?: boolean
+  maxToolResultReadCalls?: number
   maxToolCalls?: number
   label?: string
 }
 
 type ExecutionPolicyScope = {
   loopId?: string
+  toolResultReadCallNumber?: number
 }
 
 const TOOL_RESULT_READERS = new Set(["Bash", "Read", "Grep", "Glob"])
@@ -33,6 +35,10 @@ const SAFE_JQ_OPTIONS = new Set([
 function toolCapability(toolName: string): string {
   if (!toolName.startsWith("mcp__")) return toolName
   return toolName.split("__").at(-1) ?? toolName
+}
+
+export function isToolResultReader(toolName: string): boolean {
+  return TOOL_RESULT_READERS.has(toolName)
 }
 
 function inputStringField(input: unknown, field: string): string {
@@ -151,7 +157,8 @@ function toolResultReadDenial(toolName: string, input: unknown, loopId?: string)
  * restricts exact tool names, `allowedSkills` whitelists Skill tool ids,
  * `allowedMcpPrefixes` scopes MCP tool names by prefix, and `maxToolCalls`
  * enforces a hard per-turn budget. `toolResultReadOnly` further constrains
- * built-in readers to the current loop's SDK tool-result directory.
+ * built-in readers to the current loop's SDK tool-result directory, while
+ * `maxToolResultReadCalls` limits repeated inspection of those results.
  */
 export function executionPolicyDenial(
   policy: TurnExecutionPolicy | undefined,
@@ -176,7 +183,17 @@ export function executionPolicyDenial(
   if (policy.deniedToolCapabilities?.includes(capability)) {
     return `${capability} is not allowed by the current A2A execution policy. Use a customer-safe diagnostic capability or answer from collected evidence.`
   }
-  if (policy.toolResultReadOnly && TOOL_RESULT_READERS.has(toolName)) {
+  if (policy.toolResultReadOnly && isToolResultReader(toolName)) {
+    if (policy.maxToolResultReadCalls !== undefined && policy.maxToolResultReadCalls <= 0) {
+      return `Invalid maxToolResultReadCalls value (${policy.maxToolResultReadCalls}). Stop reading tool results and answer from collected evidence.`
+    }
+    if (
+      typeof policy.maxToolResultReadCalls === "number"
+      && typeof scope.toolResultReadCallNumber === "number"
+      && scope.toolResultReadCallNumber > policy.maxToolResultReadCalls
+    ) {
+      return `Tool-result read budget exceeded (${policy.maxToolResultReadCalls}). Stop inspecting the trace result and answer from collected evidence.`
+    }
     const denial = toolResultReadDenial(toolName, input, scope.loopId)
     if (denial) return denial
   }
