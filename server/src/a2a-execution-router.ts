@@ -33,6 +33,7 @@ export type A2AExecutionRoute = {
     toolResultReadOnly: boolean
     maxToolResultReadCalls: number
     effort: "low" | "medium" | "high"
+    thinking: "adaptive" | "disabled"
     label: string
   }
   prompt: string
@@ -555,6 +556,7 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
     toolResultReadOnly: true,
     maxToolResultReadCalls: 2,
     effort: "low",
+    thinking: "disabled",
     label: `a2a-route:${profile}:${intent}`,
   }
 }
