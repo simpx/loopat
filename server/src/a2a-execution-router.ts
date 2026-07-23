@@ -30,6 +30,7 @@ export type A2AExecutionRoute = {
     allowedToolCapabilities: string[]
     deniedToolCapabilities: string[]
     allowedMcpPrefixes: string[]
+    toolResultReadOnly: boolean
     label: string
   }
   prompt: string
@@ -410,8 +411,8 @@ Execution template: model availability
 `,
   request_diagnosis: `
 Execution template: request diagnosis
-0. Trace-first invariant: for every extracted request_id/x-request-id, call spectrum-mcp trace_request before any raw SLS query. The first and normally only call must set fast_mode=true and merge_log=false. A UUID-shaped request_id is valid input; never reject it based on its format.
-1. If the compact trace result contains the request timeline, use its status and timing evidence directly. Query raw SLS only for one specifically named fact that the compact trace does not contain. Do not repeat trace_request with merge_log=true, and do not use Read, Bash or a helper agent to inspect a tool-result file.
+0. Trace-first invariant: for every extracted request_id/x-request-id, call spectrum-mcp trace_request before any raw SLS query. The first and normally only call must set fast_mode=true and merge_log=true. A UUID-shaped request_id is valid input; never reject it based on its format.
+1. If the compact trace result contains the request timeline, use its status and timing evidence directly. If it is saved because it is too large, inspect that current-loop tool-result file with the read-only tools described above. Query raw SLS only for one specifically named fact that the compact trace does not contain. Do not repeat trace_request with another merge mode or start a helper agent.
 2. If trace_request explicitly reports no matching trace or is unavailable, use the no-row fallback: at most three successful exact-field SLS queries total, in ${API_REQUEST_LOGSTORE}, ${MODEL_SERVICE_ERROR_LOGSTORE} and ${MODEL_SERVICE_INFO_LOGSTORE}. Use project=${DEFAULT_SLS_PROJECT} and region=${DEFAULT_SLS_REGION} unless the caller supplied another source. A full-text search is forbidden in this branch.
 3. Only after trace_request and all applicable exact-field fallbacks return no match may the answer say no platform trace was found. Do not continue with full-text search, de-hyphenated variants, wider time ranges or other regions unless the caller supplied those alternatives before the search began.
 4. When a matching trace or exact row exists, capture the fields needed by the question, such as model, region, status_code, status_name, retry_count, fallback_retry_count and phase timings. Treat full-text references inside context/prompt fields as non-matches unless the row's request_id or documented trace field equals the target id.
@@ -451,7 +452,7 @@ Execution template: customer-safe model availability
 Execution template: customer-safe request diagnosis
 1. Use trace_request or trace_query for the request_id when exposed by Spectrum MCP. For trace_request, start with fast_mode=true and merge_log=true so duplicate info logs are merged into a bounded result the model can analyze directly. These are the safe wrappers for request trace; they may query SLS internally. Do not call raw sls_query.
 2. For multiple request_ids, emit every independent trace_request tool call together in the same assistant turn before waiting for any result, then compare their returned summaries. Do not combine ids into one tool argument and do not serialize independent trace calls.
-3. Inspect only the wrapper's redacted summary, status, responsibility signal, retry/fallback summary and next-action fields. Do not output raw request rows, log source names, SQL, prompt/content, token ids, exact region/IDC/AZ/cluster/card/resource-pool values or internal IPs.
+3. Inspect only the wrapper's redacted summary, status, responsibility signal, retry/fallback summary and next-action fields. If the wrapper result is saved because it is too large, inspect that current-loop tool-result file with the read-only tools described above. Do not output raw request rows, log source names, SQL, prompt/content, token ids, exact region/IDC/AZ/cluster/card/resource-pool values or internal IPs.
 4. If the wrapper returns no trace, stop and answer that no platform trace was found for this request_id in the checked window. Do not continue with full-text/raw SLS variants.
 5. If trace_request/trace_query is unavailable, stop and report that customer-safe trace diagnosis is unavailable; ask for a valid request_id and time window if needed.
 6. Separate facts from inference. For retry questions, only discuss retry/fallback if the safe wrapper summary includes it.
@@ -502,7 +503,7 @@ ${resolvedRelativeRange ?? resolvedAbsoluteRange ?? ""}
 ${missing}
 Do not use AskUserQuestion: the A2A caller cannot answer interactively.
 ${toolGuidance}
-Do not use Bash, Read, Grep, Glob, file tools or helper agents to inspect MCP tool-result files; reason from the MCP results already returned in the conversation.
+If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, use exactly this shell shape: jq 'FILTER' /current-loop/.../tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls. Do not pipe cat into jq, and do not retry Read when a one-line JSON file exceeds its token limit. Use Read, Grep or Glob only for ordinary text inspection. Bash may not run Python, redirects, pipelines, background commands or access any other path.
 Do not run shell commands merely to announce, plan or prepare another tool call. Call the diagnostic capability directly.
 For a single request_id, diagnose it in the current agent. A helper agent adds no independent evidence and must not be started.
 Do not write case files, notes or knowledge during the synchronous answer. Persist reusable knowledge asynchronously after returning the answer.
@@ -521,24 +522,21 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
   const customer = audience === "customer"
   return {
     allowedSkills: [],
-    allowedTools: [],
+    allowedTools: ["Bash", "Read", "Grep", "Glob"],
     allowedToolCapabilities: customer ? CUSTOMER_SAFE_DIAGNOSTIC_CAPABILITIES : INTERNAL_DIAGNOSTIC_CAPABILITIES,
     deniedToolCapabilities: customer ? RAW_SLS_CAPABILITIES : [],
     deniedTools: [
       "AskUserQuestion",
       "Agent",
       "Skill",
-      "Bash",
       "WebSearch",
       "WebFetch",
-      "Glob",
-      "Grep",
-      "Read",
       "Write",
       "Edit",
       "NotebookEdit",
     ],
     allowedMcpPrefixes: [],
+    toolResultReadOnly: true,
     label: `a2a-route:${profile}:${intent}`,
   }
 }

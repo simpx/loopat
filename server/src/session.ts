@@ -908,7 +908,7 @@ class LoopSession {
               const pi = input as PreToolUseHookInput
               const policy = this.currentExecutionPolicy
               this.currentToolCalls += 1
-              const denial = executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls)
+              const denial = executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls, { loopId })
               if (denial) {
                 return {
                   hookSpecificOutput: {
