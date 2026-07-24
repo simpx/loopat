@@ -95,3 +95,49 @@ test("A2A Task and streaming updates return loopMeta.loopId", async () => {
     globalThis.fetch = originalFetch
   }
 })
+
+test("failed A2A stream retains loopMeta.loopId after loop creation", async () => {
+  const { token } = await createApiToken(USER, "loop-meta-stream-error")
+  const app = buildA2A()
+  const originalFetch = globalThis.fetch
+  const loopId = "loop_a2a_meta_stream_error"
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.endsWith("/api/v1/loops") && init?.method === "POST") {
+      return new Response(JSON.stringify({ id: loopId }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    if (url.endsWith(`/api/v1/loops/${loopId}/messages`) && init?.method === "POST") {
+      return new Response(new ReadableStream({
+        pull(controller) {
+          controller.error(new Error("upstream stream failed"))
+        },
+      }), { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    throw new Error(`unexpected fetch: ${url}`)
+  }) as typeof globalThis.fetch
+
+  try {
+    const stream = await app.request(`/a2a/${USER}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: rpc("message/stream", {
+        message: {
+          role: "user",
+          messageId: "msg-loop-meta-stream-error",
+          contextId: "ctx-loop-meta-stream-error",
+          taskId: "task-loop-meta-stream-error",
+          parts: [{ kind: "text", text: "hello" }],
+        },
+      }),
+    })
+    const events = (await stream.text()).split("\n\n")
+      .filter((event) => event.startsWith("data: "))
+      .map((event) => JSON.parse(event.slice(6)))
+    const failed = events.at(-1).result
+    expect(failed.kind).toBe("status-update")
+    expect(failed.status.state).toBe("failed")
+    expect(failed.metadata).toEqual({ loopMeta: { loopId } })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

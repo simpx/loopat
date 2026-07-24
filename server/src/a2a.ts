@@ -818,8 +818,12 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     const semanticProgress = fromAoneAi ? new A2AProgressTracker(!!prepared.route) : null
     let keepAlive: ReturnType<typeof setInterval> | undefined
     let lastActivity = Date.now()
+    let createdLoopId: string | undefined
+    let resolvedContextId = parsed.contextId ?? ""
     try {
       const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg, tokenId)
+      createdLoopId = loopId
+      resolvedContextId = contextId
       // First stream event = Task: SDK clients establish the task context from this.
       await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, loopId, taskId, contextId, "working")) })
       lastActivity = Date.now()
@@ -925,7 +929,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       await finish()
     } catch (e: any) {
       const taskIdSafe = taskId
-      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, undefined, taskIdSafe, parsed.contextId ?? "", "failed", true, maybeSanitizeA2AOutput(e?.message ?? String(e), cfg, outputPolicy))) })
+      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, createdLoopId, taskIdSafe, resolvedContextId, "failed", true, maybeSanitizeA2AOutput(e?.message ?? String(e), cfg, outputPolicy))) })
     } finally {
       if (keepAlive) clearInterval(keepAlive)
     }
