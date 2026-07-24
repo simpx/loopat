@@ -26,6 +26,14 @@ function parseProfiles(raw: string | null): string[] {
   }
 }
 
+function parseRepos(raw: string | null | undefined): string[] {
+  return raw?.split(",").map((repo) => repo.trim()).filter(Boolean) ?? []
+}
+
+export function mergeRepoOptions(available: string[], selected: string[]): string[] {
+  return [...new Set([...available, ...selected])]
+}
+
 type FormState = {
   id: number | null            // null = creating
   name: string
@@ -33,12 +41,13 @@ type FormState = {
   dingtalkClientSecret: string
   description: string
   profiles: string[]
+  repos: string[]
   vault: string
 }
 
 const EMPTY_FORM: FormState = {
   id: null, name: "", dingtalkClientId: "", dingtalkClientSecret: "",
-  description: "", profiles: [], vault: "",
+  description: "", profiles: [], repos: [], vault: "",
 }
 
 export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: () => void }) {
@@ -46,6 +55,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
   const [bindings, setBindings] = useState<DingTalkBinding[]>([])
   const [loading, setLoading] = useState(true)
   const [availProfiles, setAvailProfiles] = useState<string[]>([])
+  const [availRepos, setAvailRepos] = useState<string[]>([])
   const [availVaults, setAvailVaults] = useState<string[]>([])
   const [form, setForm] = useState<FormState>(EMPTY_FORM)
   const [busy, setBusy] = useState(false)
@@ -58,6 +68,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
       const [list, ps, a2a] = await Promise.all([listDingTalkBindings(), listProfiles(), getA2A()])
       setBindings(list)
       setAvailProfiles(ps.map((p) => p.name))
+      setAvailRepos(a2a?.availableRepos ?? [])
       setAvailVaults(a2a?.availableVaults ?? [])
     } finally {
       setLoading(false)
@@ -69,6 +80,11 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
 
   const toggleProfile = (p: string) =>
     setForm((f) => ({ ...f, profiles: f.profiles.includes(p) ? f.profiles.filter((x) => x !== p) : [...f.profiles, p] }))
+
+  const toggleRepo = (repo: string) =>
+    setForm((f) => ({ ...f, repos: f.repos.includes(repo) ? f.repos.filter((x) => x !== repo) : [...f.repos, repo] }))
+
+  const repoOptions = mergeRepoOptions(availRepos, form.repos)
 
   const submit = async () => {
     // Create: name/AppKey/AppSecret all required.
@@ -87,6 +103,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
           dingtalkClientId: form.dingtalkClientId.trim(),
           loopatProfiles: form.profiles,
           loopatVault: form.vault,
+          loopatRepo: form.repos.join(","),
         }
         if (form.dingtalkClientSecret.trim()) patch.dingtalkClientSecret = form.dingtalkClientSecret
         const ok = await updateDingTalkBinding(form.id, patch)
@@ -99,6 +116,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
           description: form.description || undefined,
           loopatProfiles: form.profiles,
           loopatVault: form.vault || undefined,
+          loopatRepo: form.repos.join(",") || undefined,
         })
         if (res.binding) {
           setNotice(i18nT("auto.components.settings.DingTalkBindingSection.created"))
@@ -128,6 +146,7 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
       dingtalkClientSecret: "",   // masked/hidden; leave blank = unchanged
       description: b.description ?? "",
       profiles: parseProfiles(b.loopatProfiles),
+      repos: parseRepos(b.loopatRepo),
       vault: b.loopatVault ?? "",
     })
     setNotice(null)
@@ -205,6 +224,9 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
                 {parseProfiles(b.loopatProfiles).length > 0 && (
                   <span>{i18nT("auto.components.settings.DingTalkBindingSection.profiles_label")} {parseProfiles(b.loopatProfiles).join(", ")}</span>
                 )}
+                {parseRepos(b.loopatRepo).length > 0 && (
+                  <span>{i18nT("auto.components.settings.DingTalkBindingSection.repos_label")} {parseRepos(b.loopatRepo).join(", ")}</span>
+                )}
                 {b.loopatVault && <span>{i18nT("auto.components.settings.DingTalkBindingSection.vault_label")} {b.loopatVault}</span>}
               </div>
               <div className="flex flex-wrap gap-1.5 pt-1">
@@ -247,6 +269,22 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
                 <button key={p} onClick={() => toggleProfile(p)}
                   className={`text-[11px] px-2 h-6 rounded border ${form.profiles.includes(p) ? "bg-gray-900 text-white border-gray-900" : "bg-white text-gray-600 border-gray-300 hover:bg-gray-50"}`}>
                   {p}
+                </button>
+              ))}
+            </div>
+          )}
+        </div>
+
+        <div className="space-y-1">
+          <div className="text-[11px] text-gray-500">{i18nT("auto.components.settings.DingTalkBindingSection.repos")}</div>
+          {repoOptions.length === 0 ? (
+            <div className="text-[11px] text-gray-400 italic">{i18nT("auto.components.settings.DingTalkBindingSection.no_repos_configured")}</div>
+          ) : (
+            <div className="flex flex-wrap gap-1.5">
+              {repoOptions.map((repo) => (
+                <button key={repo} onClick={() => toggleRepo(repo)}
+                  className={`text-[11px] px-2 h-6 rounded border ${form.repos.includes(repo) ? "bg-gray-900 text-white border-gray-900" : "bg-white text-gray-600 border-gray-300 hover:bg-gray-50"}`}>
+                  {repo}{!availRepos.includes(repo) ? ` (${i18nT("auto.components.settings.DingTalkBindingSection.repo_unavailable")})` : ""}
                 </button>
               ))}
             </div>
