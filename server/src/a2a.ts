@@ -45,7 +45,7 @@ const ctxToLoop = new Map<string, string>()
 // client poll `tasks/get`; the turn keeps running in the background. Short turns
 // still complete synchronously within the budget — no behavior change.
 // In-memory: a server restart drops in-flight tasks (acceptable for v1).
-type A2ATaskRecord = { state: "working" | "completed" | "failed"; contextId: string; artifacts: any[]; updatedAt: number }
+type A2ATaskRecord = { state: "working" | "completed" | "failed"; contextId: string; loopId: string; artifacts: any[]; updatedAt: number }
 const taskStore = new Map<string, A2ATaskRecord>()
 const TASK_TTL_MS = 30 * 60 * 1000
 // Block message/send up to this long before returning a "working" task. Kept
@@ -70,6 +70,11 @@ function a2aMetadata(contextId: string, cfg: A2AUserConfig): Record<string, unkn
     a2a_restricted: shouldRestrictSlsTools(cfg),
     a2a_redact_sensitive_output: shouldRedactSensitiveOutput(cfg),
   }
+}
+
+/** A2A response metadata for the Loopat loop backing this task. */
+function loopMeta(loopId: string): Record<string, unknown> {
+  return { loopMeta: { loopId } }
 }
 
 /** Truncate raw caller metadata to stay under loop metadata's 16KB server
@@ -771,7 +776,7 @@ type ArtifactUpdateOptions = {
   errorMsg?: string
 }
 
-function artifactUpdate(reqId: unknown, taskId: string, contextId: string, artifactId: string, text: string, append: boolean, lastChunk: boolean, options: ArtifactUpdateOptions = {}) {
+function artifactUpdate(reqId: unknown, loopId: string, taskId: string, contextId: string, artifactId: string, text: string, append: boolean, lastChunk: boolean, options: ArtifactUpdateOptions = {}) {
   const { fromAoneAi = false, index = 1, errorMsg } = options
   const artifact: Record<string, unknown> = fromAoneAi
     ? {
@@ -780,9 +785,9 @@ function artifactUpdate(reqId: unknown, taskId: string, contextId: string, artif
         parts: [{ kind: "data", data: { message: text } }],
       }
     : { artifactId, name: "response", parts: [{ kind: "text", text }] }
-  return { jsonrpc: "2.0", id: reqId, result: { kind: "artifact-update", taskId, contextId, append, lastChunk, artifact } }
+  return { jsonrpc: "2.0", id: reqId, result: { kind: "artifact-update", taskId, contextId, append, lastChunk, metadata: loopMeta(loopId), artifact } }
 }
-function statusUpdate(reqId: unknown, taskId: string, contextId: string, state: "working" | "completed" | "failed", final: boolean, errorText?: string) {
+function statusUpdate(reqId: unknown, loopId: string | undefined, taskId: string, contextId: string, state: "working" | "completed" | "failed", final: boolean, errorText?: string) {
   const status: Record<string, unknown> = { state }
   if (errorText) {
     status.message = {
@@ -790,12 +795,12 @@ function statusUpdate(reqId: unknown, taskId: string, contextId: string, state: 
       parts: [{ kind: "text", text: errorText }], taskId, contextId,
     }
   }
-  return { jsonrpc: "2.0", id: reqId, result: { kind: "status-update", taskId, contextId, status, final } }
+  return { jsonrpc: "2.0", id: reqId, result: { kind: "status-update", taskId, contextId, status, final, ...(loopId ? { metadata: loopMeta(loopId) } : {}) } }
 }
 
 // First streaming event for SDK clients to establish the task.
-function taskEvent(reqId: unknown, taskId: string, contextId: string, state: "working" | "completed" | "failed") {
-  return { jsonrpc: "2.0", id: reqId, result: { kind: "task", id: taskId, contextId, status: { state }, history: [], artifacts: [] } }
+function taskEvent(reqId: unknown, loopId: string, taskId: string, contextId: string, state: "working" | "completed" | "failed") {
+  return { jsonrpc: "2.0", id: reqId, result: { kind: "task", id: taskId, contextId, status: { state }, history: [], artifacts: [], metadata: loopMeta(loopId) } }
 }
 
 // Short ack sent as the first artifact chunk of a streaming A2A turn, so a
@@ -813,10 +818,14 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     const semanticProgress = fromAoneAi ? new A2AProgressTracker(!!prepared.route) : null
     let keepAlive: ReturnType<typeof setInterval> | undefined
     let lastActivity = Date.now()
+    let createdLoopId: string | undefined
+    let resolvedContextId = parsed.contextId ?? ""
     try {
       const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg, tokenId)
+      createdLoopId = loopId
+      resolvedContextId = contextId
       // First stream event = Task: SDK clients establish the task context from this.
-      await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, taskId, contextId, "working")) })
+      await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, loopId, taskId, contextId, "working")) })
       lastActivity = Date.now()
       // Keepalive: while the sandbox cold-starts or the agent works through a
       // long tool-use gap, emit a *real* A2A event (status-update: working,
@@ -828,7 +837,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       keepAlive = setInterval(() => {
         if (Date.now() - lastActivity < 8000) return
         lastActivity = Date.now()
-        void stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "working", false)) }).catch(() => {})
+        void stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "working", false)) }).catch(() => {})
       }, 4000)
       let gotDelta = false
       // `started` = the artifact has emitted its initial (append=false) chunk.
@@ -841,7 +850,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       const redactOutput = shouldRedactSensitiveOutput(cfg)
       const emitProgress = async (text: string | null) => {
         if (!text) return
-        await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, text, true, false, { fromAoneAi })) })
+        await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, text, true, false, { fromAoneAi })) })
         lastActivity = Date.now()
       }
       const emitAnswerStart = async () => {
@@ -855,33 +864,33 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       // ack as the first artifact chunk right away (<1s); the real answer
       // streams in (append) after it.
       const startText = semanticProgress ? buildA2AStartProgress(prepared.route) : A2A_ACK_TEXT
-      await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, startText, false, false, { fromAoneAi })) })
+      await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, startText, false, false, { fromAoneAi })) })
       started = true
       lastActivity = Date.now()
       const finish = async () => {
         if (errMsg) {
           const safeErr = maybeSanitizeA2AOutput(errMsg, cfg, outputPolicy)
           if (fromAoneAi) {
-            await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, safeErr, started, true, { fromAoneAi, errorMsg: safeErr })) })
-            await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
+            await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, safeErr, started, true, { fromAoneAi, errorMsg: safeErr })) })
+            await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "completed", true)) })
           } else {
-            await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "failed", true, safeErr)) })
+            await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "failed", true, safeErr)) })
           }
           return
         }
         if (redactOutput) {
           const finalText = maybeSanitizeA2AOutput(bufferedText || fallbackText || "", cfg, outputPolicy)
           await emitAnswerStart()
-          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, finalText, started, true, { fromAoneAi })) })
-          await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
+          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, finalText, started, true, { fromAoneAi })) })
+          await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "completed", true)) })
           return
         }
         if (!gotDelta && fallbackText) {
           await emitAnswerStart()
-          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, fallbackText, started, false, { fromAoneAi })) })
+          await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, fallbackText, started, false, { fromAoneAi })) })
         }
-        await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, "", true, true, { fromAoneAi })) })
-        await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskId, contextId, "completed", true)) })
+        await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, "", true, true, { fromAoneAi })) })
+        await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "completed", true)) })
       }
       for await (const ev of loopbackTurn(
         loopId,
@@ -895,7 +904,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
             bufferedText += ev.data.text
           } else {
             await emitAnswerStart()
-            await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, taskId, contextId, artifactId, ev.data.text, started, false, { fromAoneAi })) })
+            await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, ev.data.text, started, false, { fromAoneAi })) })
             gotDelta = true
             started = true
             lastActivity = Date.now()
@@ -920,7 +929,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       await finish()
     } catch (e: any) {
       const taskIdSafe = taskId
-      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, taskIdSafe, parsed.contextId ?? "", "failed", true, maybeSanitizeA2AOutput(e?.message ?? String(e), cfg, outputPolicy))) })
+      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, createdLoopId, taskIdSafe, resolvedContextId, "failed", true, maybeSanitizeA2AOutput(e?.message ?? String(e), cfg, outputPolicy))) })
     } finally {
       if (keepAlive) clearInterval(keepAlive)
     }
@@ -1011,6 +1020,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
             id: taskId,
             contextId,
             status: { state: "failed" },
+            metadata: loopMeta(loopId),
             artifacts: [{
               artifactId,
               name: "import_result",
@@ -1031,6 +1041,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
           id: taskId,
           contextId,
           status: { state: "completed" },
+          metadata: loopMeta(loopId),
           artifacts: [{
             artifactId,
             name: "import_result",
@@ -1047,7 +1058,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
     // return "working" and keep running in the background; the client retrieves
     // the result via tasks/get(taskId).
     sweepTasks()
-    const rec: A2ATaskRecord = { state: "working", contextId, artifacts: [], updatedAt: Date.now() }
+    const rec: A2ATaskRecord = { state: "working", contextId, loopId, artifacts: [], updatedAt: Date.now() }
     taskStore.set(taskId, rec)
     const exec = runSendTurnIntoStore(taskId, loopId, contextId, prepared, cfg, callerAuth, fromAoneAi, importResults)
       .catch(() => { rec.state = "failed"; rec.updatedAt = Date.now() })
@@ -1065,6 +1076,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
         contextId,
         status: { state: finishedInBudget ? cur.state : "working" },
         artifacts: cur.artifacts,
+        metadata: loopMeta(loopId),
       },
     })
   } catch (e: any) {
@@ -1135,7 +1147,7 @@ export function buildA2A() {
       const id = (rpc.params && (rpc.params.id || rpc.params.taskId)) as string | undefined
       const rec = id ? taskStore.get(id) : undefined
       if (!rec) return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32001, message: "task not found" } }, 404)
-      return c.json({ jsonrpc: "2.0", id: reqId, result: { kind: "task", id, contextId: rec.contextId, status: { state: rec.state }, artifacts: rec.artifacts } })
+      return c.json({ jsonrpc: "2.0", id: reqId, result: { kind: "task", id, contextId: rec.contextId, status: { state: rec.state }, artifacts: rec.artifacts, metadata: loopMeta(rec.loopId) } })
     }
     const parsed = parseMessage(rpc.params)
     // Allow import-only messages (no text, only import data parts).
