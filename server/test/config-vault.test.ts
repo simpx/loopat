@@ -21,6 +21,7 @@ const {
   deleteVaultMount,
   listVaultMounts,
   loadPersonalConfig,
+  invalidatePersonalConfigForLoop,
   clearPersonalCache,
 } = await import("../src/config")
 const {
@@ -263,7 +264,7 @@ describe("loadPersonalConfig — ${VAR} resolution in provider.apiKey", () => {
     expect(cfg.vaultEnvs.ANTHROPIC_API_KEY).toBe("sk-secret-xyz")
   })
 
-  test("direct personal-repo edit of an existing env file refreshes the cached config", async () => {
+  test("direct env edits stay cached until the next loop refresh", async () => {
     await writeVaultEnv(USER, "default", "ANTHROPIC_API_KEY", "sk-old")
     await writeConfig({
       providers: {
@@ -278,6 +279,9 @@ describe("loadPersonalConfig — ${VAR} resolution in provider.apiKey", () => {
     // bypassing writeVaultEnv() and its explicit cache invalidation.
     await writeFile(personalVaultEnvPath(USER, "default", "ANTHROPIC_API_KEY"), "sk-new\n")
 
+    expect((await loadPersonalConfig(USER)).vaultEnvs.ANTHROPIC_API_KEY).toBe("sk-old")
+
+    invalidatePersonalConfigForLoop(USER)
     const refreshed = await loadPersonalConfig(USER)
     expect(refreshed.vaultEnvs.ANTHROPIC_API_KEY).toBe("sk-new")
     expect(refreshed.providers.anthropic.apiKey).toBe("sk-new")

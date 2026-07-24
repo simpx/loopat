@@ -480,12 +480,10 @@ export async function loadConfig(): Promise<WorkspaceConfig> {
 const personalCache = new Map<string, {
   cfg: PersonalConfig
   configMtimeMs: number
-  /**
-   * Content fingerprint of the active vault envs. We deliberately derive this
-   * from the files rather than the envs directory mtime: replacing the
-   * contents of an existing env file does not update its parent directory.
-   */
-  envsSignature: string
+  /** Snapshot of the vault envs dir mtime; if the dir changes (file added /
+   *  removed / value edited) we re-resolve. We don't track per-file mtimes
+   *  because vault envs are small enough to re-walk cheaply on miss. */
+  envsDirMtimeMs: number
 }>()
 
 export function clearPersonalCache(user: string): void {
@@ -495,10 +493,6 @@ export function clearPersonalCache(user: string): void {
 }
 
 const VAR_REF_RE = /\$\{([A-Za-z_][A-Za-z0-9_]*)\}/g
-
-function vaultEnvsSignature(envs: Record<string, string>): string {
-  return JSON.stringify(Object.entries(envs).sort(([a], [b]) => a.localeCompare(b)))
-}
 
 /** Substitute every `${VAR}` in a template against the env map. Unknown
  *  vars resolve to empty string. Literal strings (no $) pass through. */
@@ -523,17 +517,14 @@ export async function loadPersonalConfig(
     return JSON.parse(JSON.stringify(PERSONAL_TEMPLATE)) as PersonalConfig
   }
   const configMtimeMs = statSync(path).mtimeMs
-  // Read the small envs directory on every lookup. A direct personal-repo
-  // edit changes an existing file's contents but not the parent directory's
-  // mtime, so directory-mtime caching would otherwise retain a stale secret.
-  const vaultEnvs = await loadVaultEnvs(user, vault)
-  const envsSignature = vaultEnvsSignature(vaultEnvs)
+  const envsDir = personalVaultEnvsDir(user, vault)
+  const envsDirMtimeMs = existsSync(envsDir) ? statSync(envsDir).mtimeMs : 0
   const cacheKey = `${user}|${vault}`
   const cached = personalCache.get(cacheKey)
   if (
     cached &&
     cached.configMtimeMs === configMtimeMs &&
-    cached.envsSignature === envsSignature
+    cached.envsDirMtimeMs === envsDirMtimeMs
   ) {
     return cached.cfg
   }
@@ -552,6 +543,7 @@ export async function loadPersonalConfig(
   }
 
   // Vault envs feed both the spawn env and ${VAR} substitution in apiKey.
+  const vaultEnvs = await loadVaultEnvs(user, vault)
 
   // Split the heterogeneous providers map: pull out the special "default"
   // string key, leave the rest as provider entries.
@@ -599,8 +591,19 @@ export async function loadPersonalConfig(
     ...(disk.knowledge ? { knowledge: disk.knowledge } : {}),
     ...(disk.onboarding ? { onboarding: disk.onboarding } : {}),
   }
-  personalCache.set(cacheKey, { cfg, configMtimeMs, envsSignature })
+  personalCache.set(cacheKey, { cfg, configMtimeMs, envsDirMtimeMs })
   return cfg
+}
+
+/**
+ * Invalidate the selected personal config at the loop-creation boundary so
+ * the existing load path sees direct edits to an existing env file.
+ */
+export function invalidatePersonalConfigForLoop(
+  user: string,
+  vault: string = DEFAULT_VAULT,
+): void {
+  personalCache.delete(`${user}|${vault}`)
 }
 
 // ── Per-user A2A config ───────────────────────────────────────────────────
