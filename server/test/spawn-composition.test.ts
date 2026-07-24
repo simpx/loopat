@@ -18,7 +18,7 @@ import { join } from "node:path"
 
 process.env.LOOPAT_HOME ??= `/tmp/loopat-spawn-comp-${process.pid}`
 
-const { buildPodmanCreateArgs, V_LOOP_CLAUDE, V_HOME } = await import("../src/podman")
+const { buildLoopEnv, buildPodmanCreateArgs, V_LOOP_CLAUDE, V_HOME } = await import("../src/podman")
 const { loadPersonalConfig, clearPersonalCache } = await import("../src/config")
 const {
   LOOPAT_HOME,
@@ -51,6 +51,10 @@ async function setup() {
   await writeFile(join(TEST_HOME, "config.json"), "{}")
   // Vault envs: provider key + an MCP token + a generic env
   await writeFile(personalVaultEnvPath(USER, "default", "ANTHROPIC_API_KEY"), "sk-anthropic-test\n")
+  await writeFile(
+    personalVaultEnvPath(USER, "default", "ANTHROPIC_DEFAULT_SONNET_MODEL"),
+    "claude-sonnet-custom\n",
+  )
   await writeFile(personalVaultEnvPath(USER, "default", "MCP_COOP_TOKEN"), "mcpa_coop_xxx\n")
   await writeFile(personalVaultEnvPath(USER, "default", "GENERIC_VAR"), "generic-value\n")
   // Personal config — provider uses ${VAR}
@@ -106,6 +110,14 @@ describe("spawn-time composition — vault envs reach sandbox via podman --env",
       MCP_COOP_TOKEN: "mcpa_coop_xxx",
       GENERIC_VAR: "generic-value",
     })
+  })
+
+  test("tier model envs prefer vault overrides and otherwise use the selected model", async () => {
+    const env = await buildLoopEnv({ loopId: LOOP_ID, driver: USER, vault: "default" })
+    expect(env.ANTHROPIC_DEFAULT_SONNET_MODEL).toBe("claude-sonnet-custom")
+    expect(env.ANTHROPIC_DEFAULT_OPUS_MODEL).toBe("claude-opus-4-7")
+    expect(env.ANTHROPIC_DEFAULT_HAIKU_MODEL).toBe("claude-opus-4-7")
+    expect(env.CLAUDE_CODE_SUBAGENT_MODEL).toBe("claude-opus-4-7")
   })
 
   test("podman argv carries every vault env as --env (the actual session.ts pattern)", async () => {
