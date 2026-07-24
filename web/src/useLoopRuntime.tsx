@@ -1408,8 +1408,12 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
             if (u && typeof u.input_tokens === "number" && typeof u.output_tokens === "number") {
               tokenUsageRef.current += u.input_tokens + u.output_tokens
               setTokenUsageVersion((v) => v + 1)
-              // input_tokens is the context-window usage for this request.
-              contextTokensRef.current = u.input_tokens
+              // Context-window usage = input + cache tokens. Under prompt
+              // caching, input_tokens is only the uncached delta; the bulk of
+              // the context lives in cache_read/cache_creation. Sum all three
+              // to match TokenUsagePage's totalInput formula.
+              contextTokensRef.current =
+                u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
               setContextTokensVersion((v) => v + 1)
               // Request precise context usage from SDK after each main-model turn.
               try { wsRef.current?.send(JSON.stringify({ type: "get_context_usage" })) } catch {}
@@ -1508,9 +1512,13 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
           const ev = m?.event
           if (ev?.type === "message_start") {
             if (!loadingHistoryRef.current) setRunning(true)
-            streamingInputRef.current = ev?.message?.usage?.input_tokens ?? 0
+            const usage = ev?.message?.usage
+            streamingInputRef.current = usage?.input_tokens ?? 0
             streamingTokensRef.current = streamingInputRef.current
-            contextTokensRef.current = streamingInputRef.current
+            // Pie chart needs the full context window; input_tokens alone
+            // collapses to the uncached delta when prompt caching is hot.
+            contextTokensRef.current =
+              (usage?.input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0)
             waitingForResponseRef.current = true
             setStreamingTokensVersion((v) => v + 1)
             setContextTokensVersion((v) => v + 1)
