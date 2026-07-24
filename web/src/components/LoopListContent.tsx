@@ -71,27 +71,33 @@ export function LoopListContent({ currentId, onSelect }: LoopListContentProps) {
               key={s}
               type="button"
               onClick={() => setScope(s)}
+              title={s === "rfd" ? i18nT("auto.components.LoopListContent.rfd") : undefined}
               className={
                 scope === s
                   ? s === "rfd"
-                    ? "px-2 h-6 rounded text-[11px] flex items-center gap-1 bg-amber-600 text-white"
-                    : "px-2 h-6 rounded text-[11px] bg-gray-900 text-white"
+                    ? "px-2 h-6 shrink-0 whitespace-nowrap rounded text-[11px] flex items-center gap-1 bg-amber-600 text-white"
+                    : "px-2 h-6 shrink-0 whitespace-nowrap rounded text-[11px] bg-gray-900 text-white"
                   : s === "rfd"
-                    ? "px-2 h-6 rounded text-[11px] flex items-center gap-1 text-amber-700 hover:bg-amber-50"
-                    : "px-2 h-6 rounded text-[11px] text-gray-500 hover:bg-gray-100"
+                    ? "px-2 h-6 shrink-0 whitespace-nowrap rounded text-[11px] flex items-center gap-1 text-amber-700 hover:bg-amber-50"
+                    : "px-2 h-6 shrink-0 whitespace-nowrap rounded text-[11px] text-gray-500 hover:bg-gray-100"
               }
             >
-              {s === "mine" ? "mine" : s === "all" ? "all" : i18nT("auto.components.LoopListContent.rfd")}
+              {s === "mine" ? "mine" : s === "all" ? "all" : "RFD"}
             </button>
           ))}
-          <span className="text-[11px] text-gray-400 ml-auto pr-1">{filtered.length}</span>
+          <span
+            className="min-w-0 truncate text-[11px] text-gray-400 ml-auto pr-1"
+            title={String(filtered.length)}
+          >
+            {filtered.length}
+          </span>
           <button
             type="button"
             onClick={() => ws.setShowArchived(!ws.showArchived)}
             className={
               ws.showArchived
-                ? "w-6 h-6 flex items-center justify-center text-gray-700 bg-gray-100 rounded"
-                : "w-6 h-6 flex items-center justify-center text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded"
+                ? "w-6 h-6 shrink-0 flex items-center justify-center text-gray-700 bg-gray-100 rounded"
+                : "w-6 h-6 shrink-0 flex items-center justify-center text-gray-400 hover:text-gray-700 hover:bg-gray-100 rounded"
             }
             title={ws.showArchived ? i18nT("auto.components.LoopListContent.hide_archived") : i18nT("auto.components.LoopListContent.show_archived")}
           >
