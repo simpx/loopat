@@ -1204,6 +1204,7 @@
           "no_profiles_in_your_knowledge_repo": "你的 knowledge 仓库中暂无 profile",
           "repos": "Repos 配置",
           "no_repos_configured": "暂无已配置的 repo",
+          "repo_unavailable": "已不可用",
           "vault": "Vault",
           "save": "保存",
           "create": "创建",

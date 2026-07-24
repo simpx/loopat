@@ -1204,6 +1204,7 @@
           "no_profiles_in_your_knowledge_repo": "no profiles in your knowledge repo",
           "repos": "Repositories",
           "no_repos_configured": "no repositories configured",
+          "repo_unavailable": "unavailable",
           "vault": "Vault",
           "save": "Save",
           "create": "Create",

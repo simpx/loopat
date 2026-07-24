@@ -618,6 +618,11 @@ async function ensureRepoMirror(user: string, name: string, sshCommand?: string)
   }) // end withSpan
 }
 
+function repoNotFoundError(names: string[]): Error {
+  const formattedNames = names.map((name) => JSON.stringify(name)).join(", ")
+  return new Error(`repo ${formattedNames} not found / clone failed`)
+}
+
 export async function ensureWorkspaceDirs() {
   await mkdir(workspaceDir(), { recursive: true })
   await mkdir(loopsDir(), { recursive: true })
@@ -2665,19 +2670,36 @@ export async function createLoop(opts: {
     await writeLoopSettings(id)
 
     const repoList = opts.repo
-      ? opts.repo.split(",").map(s => s.trim()).filter(Boolean)
+      ? [...new Set(opts.repo.split(",").map(s => s.trim()).filter(Boolean))]
       : []
+
+    // Resolve every requested repo before creating any worktree so single- and
+    // multi-repo requests fail consistently when one or more repos are invalid.
+    const repoMirrors = new Map<string, string>()
+    let userSsh = ""
+    if (repoList.length > 0) {
+      const pcfg = await loadPersonalConfig(opts.createdBy)
+      const rosterRepoNames = new Set(
+        (pcfg.repos ?? [])
+          .filter((spec) => spec?.name && spec?.git)
+          .map((spec) => spec.name),
+      )
+      const missingRepoNames = repoList.filter((name) => !rosterRepoNames.has(name))
+      if (missingRepoNames.length > 0) throw repoNotFoundError(missingRepoNames)
+
+      userSsh = sshCommandForUser(opts.createdBy, opts.vault ?? "default")
+      const failedRepoNames: string[] = []
+      for (const repoName of repoList) {
+        const repoPath = await ensureRepoMirror(opts.createdBy, repoName, userSsh)
+        if (repoPath) repoMirrors.set(repoName, repoPath)
+        else failedRepoNames.push(repoName)
+      }
+      if (failedRepoNames.length > 0) throw repoNotFoundError(failedRepoNames)
+    }
 
     if (repoList.length === 1) {
       const repoName = repoList[0]
-      const userSsh = sshCommandForUser(opts.createdBy, opts.vault ?? "default")
-      const repoPath = await ensureRepoMirror(opts.createdBy, repoName, userSsh)
-      if (!repoPath) {
-        if (!userHasSshKey(opts.createdBy, opts.vault ?? "default")) {
-          throw new Error(`repo "${repoName}": no SSH key configured for your account — set up your Personal Repo in Settings (loopat generates + registers an SSH key), then retry`)
-        }
-        throw new Error(`repo "${repoName}" not found / clone failed`)
-      }
+      const repoPath = repoMirrors.get(repoName)!
       const branch = `loop/${(await shortBranchSlug(meta.title))}-${id.slice(0, 6)}`
       try {
         const start = await remoteStartPoint(repoPath, userSsh)
@@ -2694,15 +2716,10 @@ export async function createLoop(opts: {
       }
     } else if (repoList.length > 1) {
       await mkdir(loopWorkdir(id), { recursive: true })
-      const userSsh = sshCommandForUser(opts.createdBy, opts.vault ?? "default")
       const branches: string[] = []
       const succeeded: string[] = []
       for (const repoName of repoList) {
-        const repoPath = await ensureRepoMirror(opts.createdBy, repoName, userSsh)
-        if (!repoPath) {
-          console.warn(`[loopat] repo "${repoName}" mirror failed, skipping`)
-          continue
-        }
+        const repoPath = repoMirrors.get(repoName)!
         const branch = `loop/${(await shortBranchSlug(meta.title))}-${id.slice(0, 6)}-${await shortBranchSlug(repoName)}`
         const checkoutDir = join(loopWorkdir(id), repoName)
         try {

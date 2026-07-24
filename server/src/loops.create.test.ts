@@ -68,4 +68,50 @@ describe("createLoop", () => {
     const settings = JSON.parse(await readFile(join(loopsDir, loopIds[0], ".claude", "settings.json"), "utf8"))
     expect(settings.mcpServers["test-mcp"].url).toBe("https://example.invalid/mcp")
   })
+
+  test("rejects single and multi-repo requests when any repo is missing from the roster", async () => {
+    const root = await mkdtemp(join(tmpdir(), "loopat-create-repos-"))
+    const home = join(root, "home")
+    const user = "alice"
+
+    await mkdir(join(home, "personal", user, ".loopat"), { recursive: true })
+    await writeFile(
+      join(home, "personal", user, ".loopat", "config.json"),
+      JSON.stringify({
+        providers: { default: "" },
+        knowledge: { git: "" },
+        repos: [{ name: "current", git: "/unused/current.git" }],
+      }, null, 2),
+    )
+
+    const script = `
+      const { createLoop } = await import(${JSON.stringify(join(import.meta.dir, "loops.ts"))});
+      const cases = [
+        {
+          repo: "removed",
+          error: 'repo "removed" not found / clone failed',
+        },
+        {
+          repo: "current,removed",
+          error: 'repo "removed" not found / clone failed',
+        },
+        {
+          repo: "removed-a,removed-b",
+          error: 'repo "removed-a", "removed-b" not found / clone failed',
+        },
+      ];
+      for (const testCase of cases) {
+        let actual = "";
+        try {
+          await createLoop({ title: "missing repo", createdBy: ${JSON.stringify(user)}, repo: testCase.repo });
+        } catch (error) {
+          actual = error instanceof Error ? error.message : String(error);
+        }
+        if (actual !== testCase.error) {
+          throw new Error(\`expected "\${testCase.error}", got "\${actual}"\`);
+        }
+      }
+    `
+    await run([process.execPath, "--eval", script], undefined, { LOOPAT_HOME: home })
+  })
 })

@@ -30,6 +30,10 @@ function parseRepos(raw: string | null | undefined): string[] {
   return raw?.split(",").map((repo) => repo.trim()).filter(Boolean) ?? []
 }
 
+export function mergeRepoOptions(available: string[], selected: string[]): string[] {
+  return [...new Set([...available, ...selected])]
+}
+
 type FormState = {
   id: number | null            // null = creating
   name: string
@@ -79,6 +83,8 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
 
   const toggleRepo = (repo: string) =>
     setForm((f) => ({ ...f, repos: f.repos.includes(repo) ? f.repos.filter((x) => x !== repo) : [...f.repos, repo] }))
+
+  const repoOptions = mergeRepoOptions(availRepos, form.repos)
 
   const submit = async () => {
     // Create: name/AppKey/AppSecret all required.
@@ -271,14 +277,14 @@ export function DingTalkBindingSection({ onTokensChanged }: { onTokensChanged?: 
 
         <div className="space-y-1">
           <div className="text-[11px] text-gray-500">{i18nT("auto.components.settings.DingTalkBindingSection.repos")}</div>
-          {availRepos.length === 0 ? (
+          {repoOptions.length === 0 ? (
             <div className="text-[11px] text-gray-400 italic">{i18nT("auto.components.settings.DingTalkBindingSection.no_repos_configured")}</div>
           ) : (
             <div className="flex flex-wrap gap-1.5">
-              {availRepos.map((repo) => (
+              {repoOptions.map((repo) => (
                 <button key={repo} onClick={() => toggleRepo(repo)}
                   className={`text-[11px] px-2 h-6 rounded border ${form.repos.includes(repo) ? "bg-gray-900 text-white border-gray-900" : "bg-white text-gray-600 border-gray-300 hover:bg-gray-50"}`}>
-                  {repo}
+                  {repo}{!availRepos.includes(repo) ? ` (${i18nT("auto.components.settings.DingTalkBindingSection.repo_unavailable")})` : ""}
                 </button>
               ))}
             </div>
