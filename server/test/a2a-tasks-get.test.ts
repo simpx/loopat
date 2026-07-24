@@ -49,3 +49,49 @@ test("tasks/get with a token belonging to another user → 403", async () => {
   })
   expect(res.status).toBe(403)
 })
+
+test("A2A Task and streaming updates return loopMeta.loopId", async () => {
+  const { token } = await createApiToken(USER, "loop-meta")
+  const app = buildA2A()
+  const originalFetch = globalThis.fetch
+  const loopId = "loop_a2a_meta_test"
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.endsWith("/api/v1/loops") && init?.method === "POST") {
+      return new Response(JSON.stringify({ id: loopId }), { status: 200, headers: { "content-type": "application/json" } })
+    }
+    if (url.endsWith(`/api/v1/loops/${loopId}/messages`) && init?.method === "POST") {
+      return new Response("event: done\ndata: {}\n\n", { status: 200, headers: { "content-type": "text/event-stream" } })
+    }
+    throw new Error(`unexpected fetch: ${url}`)
+  }) as typeof globalThis.fetch
+
+  const request = (method: string, contextId: string, taskId: string) => app.request(`/a2a/${USER}`, {
+    method: "POST",
+    headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+    body: rpc(method, { message: { role: "user", messageId: `msg_${taskId}`, contextId, taskId, parts: [{ kind: "text", text: "hello" }] } }),
+  })
+
+  try {
+    const send = await request("message/send", "ctx-loop-meta-send", "task-loop-meta-send")
+    const sendBody: any = await send.json()
+    expect(sendBody.result.metadata).toEqual({ loopMeta: { loopId } })
+
+    const get = await app.request(`/a2a/${USER}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: rpc("tasks/get", { id: "task-loop-meta-send" }),
+    })
+    const getBody: any = await get.json()
+    expect(getBody.result.metadata).toEqual({ loopMeta: { loopId } })
+
+    const stream = await request("message/stream", "ctx-loop-meta-stream", "task-loop-meta-stream")
+    const events = (await stream.text()).split("\n\n")
+      .filter((event) => event.startsWith("data: "))
+      .map((event) => JSON.parse(event.slice(6)))
+    expect(events.length).toBeGreaterThan(2)
+    for (const event of events) expect(event.result.metadata).toEqual({ loopMeta: { loopId } })
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})
