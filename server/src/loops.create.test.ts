@@ -22,6 +22,67 @@ async function run(command: string[], cwd?: string, env?: Record<string, string>
 }
 
 describe("createLoop", () => {
+  test("refreshes a remotely updated vault env before composing a new loop", async () => {
+    const root = await mkdtemp(join(tmpdir(), "loopat-create-vault-refresh-"))
+    const home = join(root, "home")
+    const origin = join(root, "personal-origin.git")
+    const seed = join(root, "seed")
+    const personal = join(home, "personal", "alice")
+    const envRel = join(".loopat", "vaults", "default", "envs", "ASDF_API_KEY")
+
+    await mkdir(join(seed, ".loopat", "vaults", "default", "envs"), { recursive: true })
+    await writeFile(
+      join(seed, ".loopat", "config.json"),
+      JSON.stringify({ providers: { default: "" }, knowledge: { git: "" }, repos: [] }, null, 2),
+    )
+    await writeFile(join(seed, envRel), "before\n")
+    await run(["git", "init", "-b", "main"], seed)
+    await run(["git", "add", "."], seed)
+    await run(
+      ["git", "-c", "user.name=Loopat Test", "-c", "user.email=loopat-test@example.com", "commit", "-m", "seed personal"],
+      seed,
+    )
+    await run(["git", "init", "--bare", origin])
+    await run(["git", "remote", "add", "origin", origin], seed)
+    await run(["git", "push", "-u", "origin", "main"], seed)
+    await run(["git", "symbolic-ref", "HEAD", "refs/heads/main"], origin)
+
+    await mkdir(join(home, "personal"), { recursive: true })
+    await run(["git", "clone", origin, personal])
+
+    await writeFile(join(seed, envRel), "after-value\n")
+    await run(["git", "add", envRel], seed)
+    await run(
+      ["git", "-c", "user.name=Loopat Test", "-c", "user.email=loopat-test@example.com", "commit", "-m", "update env"],
+      seed,
+    )
+    await run(["git", "push", "origin", "main"], seed)
+    const updated = (await run(["git", "rev-parse", "--short", "HEAD"], seed)).stdout.trim()
+
+    const script = `
+      const { loadPersonalConfig } = await import(${JSON.stringify(join(import.meta.dir, "config.ts"))});
+      const { createLoop } = await import(${JSON.stringify(join(import.meta.dir, "loops.ts"))});
+      const { buildLoopEnv } = await import(${JSON.stringify(join(import.meta.dir, "podman.ts"))});
+      const before = await loadPersonalConfig("alice", "default");
+      if (before.vaultEnvs.ASDF_API_KEY !== "before") {
+        throw new Error("expected the local checkout to start with the cached old env");
+      }
+      const meta = await createLoop({
+        title: "vault refresh",
+        createdBy: "alice",
+        context: { personal: ${JSON.stringify(updated)} },
+      });
+      if (meta.versions?.personal !== ${JSON.stringify(updated)}) {
+        throw new Error(\`expected personal version ${updated}, got \${meta.versions?.personal}\`);
+      }
+      const env = await buildLoopEnv({ loopId: meta.id, driver: "alice", vault: "default" });
+      if (env.ASDF_API_KEY !== "after-value") {
+        throw new Error(\`expected refreshed env, got length \${env.ASDF_API_KEY?.length ?? -1}\`);
+      }
+    `
+    await run([process.execPath, "--eval", script], undefined, { LOOPAT_HOME: home })
+  }, 20_000)
+
   test("composes loop .claude after per-user knowledge context is ready", async () => {
     const root = await mkdtemp(join(tmpdir(), "loopat-create-order-"))
     const home = join(root, "home")

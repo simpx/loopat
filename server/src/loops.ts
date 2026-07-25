@@ -44,13 +44,7 @@ import {
 } from "./paths"
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
-import {
-  loadConfig,
-  loadPersonalConfig,
-  loadKnowledgeConfig,
-  invalidatePersonalConfigForLoop,
-  writeVaultEnv,
-} from "./config"
+import { clearPersonalCache, loadConfig, loadPersonalConfig, loadKnowledgeConfig, writeVaultEnv } from "./config"
 import { findUser, setInitialPassword } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
@@ -1826,7 +1820,87 @@ export async function pullPersonalFromRemote(
   userId: string,
   opts?: { force?: boolean },
 ): Promise<PersonalPullResult> {
-  return withPersonalRepoLock(userId, () => pullPersonalFromRemoteUnlocked(userId, opts))
+  return withPersonalRepoLock(userId, async () => {
+    const result = await pullPersonalFromRemoteUnlocked(userId, opts)
+    if (result.ok) clearPersonalCache(userId)
+    return result
+  })
+}
+
+/**
+ * Refresh the unlocked personal checkout before creating a loop.
+ *
+ * Settings writes are pushed to the personal remote, but a different Loopat
+ * process may still have an older checkout and an older in-memory config.
+ * Fast-forward only: local edits and divergent history are never discarded.
+ */
+async function refreshPersonalForLoop(userId: string): Promise<string | null> {
+  return withPersonalRepoLock(userId, async () => {
+    const dir = personalDir(userId)
+    try {
+      if (!existsSyncBase(join(dir, ".git"))) return null
+
+      let branch = "main"
+      try {
+        const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
+        if (stdout.trim()) branch = stdout.trim()
+      } catch {}
+
+      try {
+        await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
+      } catch {
+        return null
+      }
+
+      const gitEnv = {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+        GCM_INTERACTIVE: "never",
+        GIT_SSH_COMMAND: personalSshCommand(userId),
+      }
+      try {
+        await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"], {
+          env: gitEnv,
+          timeout: 30_000,
+        })
+      } catch (e: any) {
+        return `personal refresh failed: ${e?.stderr ?? e?.message ?? e}`
+      }
+
+      try {
+        await execFileP("git", ["-C", dir, "rev-parse", "--verify", "--quiet", `origin/${branch}^{commit}`])
+      } catch {
+        return null
+      }
+
+      const { stdout: status } = await execFileP("git", ["-C", dir, "status", "--porcelain"])
+      if (status.trim()) {
+        // Preserve direct local edits. Cache invalidation below makes their
+        // latest contents visible even though a remote fast-forward is unsafe.
+        const localHead = await execFileP("git", ["-C", dir, "rev-parse", "HEAD"])
+          .then(({ stdout }) => stdout.trim())
+          .catch(() => "")
+        const remoteHead = await execFileP("git", ["-C", dir, "rev-parse", `origin/${branch}`])
+          .then(({ stdout }) => stdout.trim())
+          .catch(() => "")
+        return localHead && localHead === remoteHead
+          ? null
+          : "personal refresh skipped because the local checkout has uncommitted changes"
+      }
+
+      try {
+        await execFileP("git", ["-C", dir, "merge", "--ff-only", `origin/${branch}`], {
+          env: gitEnv,
+          timeout: 30_000,
+        })
+      } catch (e: any) {
+        return `personal refresh could not fast-forward: ${e?.stderr ?? e?.message ?? e}`
+      }
+      return null
+    } finally {
+      clearPersonalCache(userId)
+    }
+  })
 }
 
 /**
@@ -2632,7 +2706,9 @@ export async function createLoop(opts: {
     notes: opts.context?.notes ?? "HEAD",
   }
   await ensureWorkspaceDirs()
-  invalidatePersonalConfigForLoop(opts.createdBy, opts.vault ?? "default")
+  const personalRefreshWarning = await refreshPersonalForLoop(opts.createdBy).catch(
+    (e: any) => `personal refresh failed: ${e?.message ?? e}`,
+  )
   const id = randomUUID()
   const createdAt = new Date().toISOString()
   const meta: LoopMeta = {
@@ -2671,6 +2747,7 @@ export async function createLoop(opts: {
     const ctxWarnings = await ensureUserContext(opts.createdBy, opts.vault ?? "default", refs).catch(
       (e: any) => { console.warn(`[loopat] ensureUserContext(${opts.createdBy}): ${e?.message ?? e}`); return [`context init failed: ${e?.message ?? e}`] },
     )
+    if (personalRefreshWarning) ctxWarnings.unshift(personalRefreshWarning)
     if (ctxWarnings.length) meta.contextWarnings = ctxWarnings
 
     await composeLoopClaudeConfig(id, opts.createdBy, opts.profiles)
