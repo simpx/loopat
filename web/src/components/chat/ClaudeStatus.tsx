@@ -35,7 +35,7 @@ interface ClaudeStatusProps {
 }
 
 export default function ClaudeStatus({ isLoading, getTokenCount, getWaitingForResponse }: ClaudeStatusProps) {
-  const { thinkingBudget, turnGeneration, turnStartedAt } = useLoopRuntimeExtra();
+  const { thinkingBudget, turnGeneration, turnStartedAt, sdkStatus } = useLoopRuntimeExtra();
   const [elapsedTime, setElapsedTime] = useState(0);
   const [displayTokens, setDisplayTokens] = useState(0);
   const [ellipsis, setEllipsis] = useState("");
@@ -87,8 +87,13 @@ export default function ClaudeStatus({ isLoading, getTokenCount, getWaitingForRe
 
   if (!isLoading) return null;
 
-  const statusText =
-    ACTION_WORDS[Math.floor(elapsedTime / 3) % ACTION_WORDS.length];
+  // Compaction can take minutes with no visible tool activity — pin an
+  // explicit label instead of cycling generic action words, otherwise the
+  // loop looks frozen on whatever it was doing before the compact started.
+  const compacting = sdkStatus === "compacting";
+  const statusText = compacting
+    ? "Compacting context"
+    : ACTION_WORDS[Math.floor(elapsedTime / 3) % ACTION_WORDS.length];
 
   // ↑ uploading (LLM request in-flight, no tokens yet), ↓ streaming.
   // Uses the getter directly so it switches immediately on message_start
@@ -113,7 +118,7 @@ export default function ClaudeStatus({ isLoading, getTokenCount, getWaitingForRe
       {/* Content */}
       <div className="flex items-center gap-2 md:gap-3 text-xs text-gray-500 py-1">
         {/* Status text + ellipsis */}
-        <span className="font-medium text-gray-600">
+        <span className={`font-medium ${compacting ? "text-amber-600" : "text-gray-600"}`}>
           {statusText}<span className="inline-block w-4 tabular-nums">{ellipsis}</span>
         </span>
 

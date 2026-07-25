@@ -400,6 +400,20 @@ class LoopSession {
   private childPid: number | null = null
   /** Configured context window from provider/model maxContextTokens (set during ensureStarted). */
   private configuredContextWindow: number | null = null
+  /** Last non-null context usage from the SDK. The SDK's query is torn down
+   *  after each turn (this.q = null), so getContextUsage would otherwise return
+   *  null whenever the loop is idle — leaving the UI to fall back to a rougher
+   *  estimate. Cache the last good value and serve it between turns. */
+  private lastContextUsage: Awaited<ReturnType<NonNullable<typeof this.q>["getContextUsage"]>> | null = null
+  /** Model id resolved during ensureStarted — labels synthesized context_usage pushes. */
+  private activeModelId: string | null = null
+  /** Latest per-call context size from this turn's message_delta stream events
+   *  (input + cache read/creation of the most recent API call). This is the
+   *  real context size. result.usage must NOT be used for multi-call turns:
+   *  it is the turn's cumulative billing ledger — each call's input tokens
+   *  summed across num_turns calls — so a 7-call turn reports ~350k against
+   *  a 200k window and the pie pins at 100%. Reset after each result. */
+  private lastDeltaContextTokens: number | null = null
   /** Last time this session did observable work (message persisted / client
    *  attached). Read by the stale-session sweeper — see startStaleSessionSweeper. */
   private lastActivityAt = Date.now()
@@ -533,6 +547,13 @@ class LoopSession {
       this.gateway = null
       this.gatewayUpstream = null
     }
+    // The cached context snapshot belongs to the dying spawn: after a
+    // provider/model/window switch its maxTokens (and totalTokens) would be
+    // stale — e.g. keep reporting a 1M window after the config dropped to
+    // 190k. Drop it so the next settled measurement re-seeds from the new
+    // spawn's real window.
+    this.lastContextUsage = null
+    this.lastDeltaContextTokens = null
   }
 
   private async loadHistoryFromDisk() {
@@ -702,6 +723,7 @@ class LoopSession {
       ? activeModel.maxContextTokens
       : (provider.maxContextTokens && provider.maxContextTokens > 0 ? provider.maxContextTokens : undefined)
     this.configuredContextWindow = autoCompactWindow ?? null
+    this.activeModelId = activeModel?.id ?? null
     // Non-Claude models are reached via an OpenAI-compatible gateway whose
     // Anthropic→OpenAI conversion rejects images carried in a tool_result
     // (image_url is only valid on a role:user message → "Unexpected item type
@@ -1144,6 +1166,30 @@ class LoopSession {
         ) {
           endTurnReceived = true
         }
+        // Per-call settled context, for free: when an API call finishes
+        // generating, the gateway reports that call's real usage on the
+        // message_delta stream event (input = uncached delta, cache_read =
+        // cached prefix). This is the ONLY trustworthy live measurement —
+        // assistant messages carry zeroed usage on some gateways (bailian
+        // glm), and result.usage is a cumulative billing ledger across all
+        // calls of the turn. Capturing it here refreshes the UI between tool
+        // rounds and makes the climb toward the auto-compact threshold (and
+        // the post-compaction drop) visible. Main conversation only:
+        // subagent stream events carry parent_tool_use_id.
+        if (
+          msg.type === "stream_event" &&
+          !(msg as any).parent_tool_use_id &&
+          (msg as any).event?.type === "message_delta"
+        ) {
+          const du = (msg as any).event?.usage
+          const settled = du
+            ? (du.input_tokens ?? 0) + (du.cache_read_input_tokens ?? 0) + (du.cache_creation_input_tokens ?? 0)
+            : 0
+          if (settled > 0) {
+            this.lastDeltaContextTokens = settled
+            this.pushContextUsage(settled)
+          }
+        }
         // Track generating state: init → true, result → false.
         // End TTFB span on first assistant content.
         if (msg.type === "assistant" && this.ttfbSpan) {
@@ -1206,6 +1252,25 @@ class LoopSession {
           this.markSdkExitExpected?.()
           killSdkClaudeInContainer(this.id, "SIGKILL", this.sdkPidfile ?? undefined).catch(() => {})
           resultReceived = true
+          // Final settled context for the turn. Prefer the last per-call
+          // measurement captured from message_delta above — result.usage is
+          // the turn's cumulative billing ledger (per-call inputs summed
+          // across num_turns calls), so on a multi-tool turn it can read
+          // ~350k against a 200k window and pin the pie at 100%. Only for
+          // single-call turns (num_turns <= 1) does the ledger equal the
+          // real context, so it may serve as fallback when no delta usage
+          // arrived. All-zero usage (local-command turns like /context make
+          // no API call) never pushes, so it can't wipe the last real value.
+          {
+            const ru = (msg as any).usage
+            const billing = ru
+              ? (ru.input_tokens ?? 0) + (ru.cache_read_input_tokens ?? 0) + (ru.cache_creation_input_tokens ?? 0)
+              : 0
+            const numTurns = typeof (msg as any).num_turns === "number" ? (msg as any).num_turns : 0
+            const settled = this.lastDeltaContextTokens ?? (numTurns <= 1 ? billing : 0)
+            if (settled > 0) this.pushContextUsage(settled)
+            this.lastDeltaContextTokens = null
+          }
           this.turnSpan?.end()
           this.turnSpan = null
           // Trace: close the turn (turn_end) with duration + ok.
@@ -1240,7 +1305,13 @@ class LoopSession {
 
         // ephemeral live-feed events: don't persist or replay; just broadcast
         // so already-attached clients see the streaming.
-        const ephemeral = msg.type === "stream_event" || msg.type === "tool_progress"
+        // system/status is transient spinner state ("compacting"/"requesting"/
+        // null) — persisting it would replay stale statuses on reconnect and
+        // bloat messages.jsonl for zero replay value.
+        const ephemeral =
+          msg.type === "stream_event" ||
+          msg.type === "tool_progress" ||
+          (msg.type === "system" && (msg as any).subtype === "status")
         if (!ephemeral) {
           const persistedMsg = persistedTurnId
             ? { ...(msg as any), turn_id: persistedTurnId }
@@ -1938,28 +2009,67 @@ class LoopSession {
   }
 
   async getContextUsage() {
-    if (!this.q) return null
+    // The SDK query is torn down after each turn (this.q = null). Serve the
+    // last cached usage while idle so the UI keeps the authoritative number
+    // between turns instead of falling back to a rougher estimate.
+    if (!this.q) return this.lastContextUsage
     try {
       const usage = await this.q.getContextUsage()
-      if (!usage) return null
-      // Guard: if the SDK is still initializing (e.g. a new query just started
-      // via processNextInQueue before the conversation is loaded), totalTokens
-      // can be nonsensically small. Even a bare system prompt is thousands of
-      // tokens, so anything under 100 is transitional noise — suppress it.
-      if (usage.totalTokens < 100) return null
-      // The SDK's maxTokens comes from the CLI's hardcoded model table, which
-      // defaults to 200k for models it doesn't explicitly know. Override with
-      // the user-configured context window when available.
-      if (this.configuredContextWindow && this.configuredContextWindow > 0) {
-        usage.maxTokens = this.configuredContextWindow
-        if (usage.maxTokens > 0) {
-          usage.percentage = Math.round((usage.totalTokens / usage.maxTokens) * 100)
-        }
-      }
+      // Guard: right after a query starts, before the conversation loads,
+      // totalTokens can be nonsensically small (a bare system prompt is already
+      // thousands of tokens). Treat anything under 100 as transitional noise and
+      // keep serving the last good value.
+      if (!usage || usage.totalTokens < 100) return this.lastContextUsage
+      // Guard: reject bailian's inflated stream-start estimate. Mid-stream, the
+      // gateway's message_start reports the whole context as uncached input
+      // (input ≈ 170k, output_tokens === 0, cache_read === 0) and keeps doing so
+      // for the entire streaming call. A real settled measurement always has
+      // output_tokens > 0 (the model has produced tokens), with input as the
+      // small uncached delta and cache_read as the cached prefix (~124k). Any
+      // reading with output_tokens === 0 is a pre-generation snapshot, never a
+      // valid context measurement — keep the last settled value instead so the
+      // cache is never poisoned by the estimate. The formula itself is correct;
+      // we only refuse to trust a record captured before generation began.
+      if (usage.apiUsage && usage.apiUsage.output_tokens === 0) return this.lastContextUsage
+      // Mirror the SDK's native usage — this is exactly what /context reports.
+      // We intentionally do NOT override maxTokens with the configured window:
+      // the CLI ignores it for glm-family models (rawMaxTokens stays 200k) and
+      // auto-compact runs against the SDK window, so overriding only desyncs the
+      // pie from what actually governs compaction.
+      this.lastContextUsage = usage
       return usage
     } catch {
-      return null
+      return this.lastContextUsage
     }
+  }
+
+  /** Update the cached context usage with a settled per-call measurement and
+   *  broadcast it. `settled` = input + cache_read + cache_creation of ONE API
+   *  call — the model's own report of its current context. Called from the
+   *  consume loop on every main-conversation message_delta (so the UI refreshes
+   *  between tool rounds and the climb toward the auto-compact threshold is
+   *  visible) and at result time as the turn's final value. Costs nothing
+   *  upstream: the numbers already ride the stream. */
+  private pushContextUsage(settled: number) {
+    const maxTokens = this.lastContextUsage?.maxTokens
+      ?? (this.configuredContextWindow && this.configuredContextWindow > 0 ? this.configuredContextWindow : 200000)
+    const percentage = maxTokens > 0 ? Math.round((settled / maxTokens) * 100) : 0
+    const model = this.lastContextUsage?.model ?? this.activeModelId ?? ""
+    if (this.lastContextUsage) {
+      this.lastContextUsage = { ...this.lastContextUsage, totalTokens: settled, percentage }
+    } else {
+      // Fresh session (e.g. after server restart): seed the cache with a
+      // minimal record so reconnect-time get_context_usage serves the settled
+      // totals instead of null. Categories stay empty — the UI only consumes
+      // totalTokens/maxTokens/percentage/model.
+      this.lastContextUsage = {
+        categories: [], totalTokens: settled, maxTokens, rawMaxTokens: maxTokens,
+        percentage, gridRows: [], model, memoryFiles: [], mcpTools: [], agents: [],
+        isAutoCompactEnabled: true,
+        apiUsage: null,
+      }
+    }
+    this.broadcast({ type: "context_usage", totalTokens: settled, maxTokens, percentage, model } as any)
   }
 
   async interrupt() {

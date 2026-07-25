@@ -219,12 +219,15 @@ function aggregateToolResults(raw: RawMsg[]): RawMsg[] {
         return b
       })
       // skip assistant entries that render to nothing (e.g. a freshly-allocated
-      // partial message with no text yet) — otherwise they show as empty bubbles
+      // partial message with no text yet) — otherwise they show as empty bubbles.
+      // The clear-divider block is a synthetic single-block message and must
+      // survive this filter or the /clear banner silently disappears.
       const visible = enriched.some(
         (b: any) =>
           (b?.type === "text" && (b.text ?? "").length > 0) ||
           b?.type === "tool_use" ||
-          b?.type === "thinking",
+          b?.type === "thinking" ||
+          b?.type === "clear-divider",
       )
       if (!visible) continue
       out.push({ ...m, content: enriched })
@@ -409,6 +412,11 @@ export interface LoopRuntimeExtra {
   getContextUsage: () => void
   contextUsage: ContextUsage | null
   thinkingBudget: number | null
+  /** Transient SDK spinner state from system/status events. "compacting"
+   *  while the SDK runs the (minutes-long) compaction call — ClaudeStatus
+   *  overrides its action word with a compaction label so the loop doesn't
+   *  look frozen. */
+  sdkStatus: "compacting" | "requesting" | null
   provider: ProviderInfo | null
   selectProvider: (name: string, source?: "personal" | "workspace", model?: string) => void
   /** Drop SDK context (like CC's /clear); next message starts with 0 history. */
@@ -526,6 +534,7 @@ const LoopRuntimeCtx = createContext<LoopRuntimeExtra>({
   getContextUsage: () => {},
   contextUsage: null,
   thinkingBudget: null,
+  sdkStatus: null,
   provider: null,
   selectProvider: () => {},
   clearContext: () => {},
@@ -730,6 +739,11 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
 
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null)
   const [thinkingBudget, setThinkingBudget] = useState<number | null>(null)
+  // Transient SDK spinner state from system/status events. "compacting" means
+  // the SDK is running an auto/manual compaction LLM call (can take minutes) —
+  // without surfacing it the UI shows a stale "Using <tool>..." line and the
+  // loop looks frozen. SDK sends status:null when the phase ends.
+  const [sdkStatus, setSdkStatus] = useState<"compacting" | "requesting" | null>(null)
 
   const setMaxThinkingTokens = useCallback((tokens: number | null) => {
     const ws = wsRef.current
@@ -1141,8 +1155,8 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
   }, [])
 
   const extra = useMemo<LoopRuntimeExtra>(
-    () => ({ toolProgressMap, taskMap, questions: questionsReadonlyMap, sendAnswers, thinkingOpen, setThinkingOpen, permissionMode, setPermissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, provider, selectProvider, clearContext, thinkingBlockCount, loopId: loopId ?? "", loadingHistory, agentToolUseIds, childMessagesByAgentId, isRunning: running, enqueueMessage, queue, clearQueue: onClearQueue, removeFromQueue: onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, availableAgents, suppressSlashRef, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, turnGeneration, turnStartedAt, getStreamingTokenCount, getWaitingForResponse, contextTokens, cumulativeTokens, openFile, goal, goalSetAt, goalStatus, setGoal: setGoalFn, completeGoal, retryLastUser, backgroundTasks, turnStatsByMessageId }),
-    [toolProgressMap, taskMap, questionsReadonlyMap, sendAnswers, thinkingOpen, permissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, provider, selectProvider, clearContext, thinkingBlockCount, loopId, loadingHistory, agentToolUseIds, childMessagesByAgentId, running, enqueueMessage, queue, onClearQueue, onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, availableAgents, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, turnGeneration, turnStartedAt, contextTokens, cumulativeTokens, openFile, retryLastUser, backgroundTasks, turnStatsByMessageId],
+    () => ({ toolProgressMap, taskMap, questions: questionsReadonlyMap, sendAnswers, thinkingOpen, setThinkingOpen, permissionMode, setPermissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, sdkStatus, provider, selectProvider, clearContext, thinkingBlockCount, loopId: loopId ?? "", loadingHistory, agentToolUseIds, childMessagesByAgentId, isRunning: running, enqueueMessage, queue, clearQueue: onClearQueue, removeFromQueue: onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, availableAgents, suppressSlashRef, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, turnGeneration, turnStartedAt, getStreamingTokenCount, getWaitingForResponse, contextTokens, cumulativeTokens, openFile, goal, goalSetAt, goalStatus, setGoal: setGoalFn, completeGoal, retryLastUser, backgroundTasks, turnStatsByMessageId }),
+    [toolProgressMap, taskMap, questionsReadonlyMap, sendAnswers, thinkingOpen, permissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, sdkStatus, provider, selectProvider, clearContext, thinkingBlockCount, loopId, loadingHistory, agentToolUseIds, childMessagesByAgentId, running, enqueueMessage, queue, onClearQueue, onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, availableAgents, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, turnGeneration, turnStartedAt, contextTokens, cumulativeTokens, openFile, retryLastUser, backgroundTasks, turnStatsByMessageId],
   )
 
   useEffect(() => {
@@ -1383,6 +1397,19 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
             setTaskVersion((v) => v + 1)
             return
           }
+          // Transient spinner state ("compacting" | "requesting" | null).
+          // Surfaced so ClaudeStatus can show "Compacting context…" instead of
+          // a stale tool line during the multi-minute compaction call. The SDK
+          // clears it with status:null; ignore during history replay (old
+          // loops may have persisted status events from before they became
+          // ephemeral server-side).
+          if (subtype === "status") {
+            if (!loadingHistoryRef.current) {
+              const s = m.status
+              setSdkStatus(s === "compacting" || s === "requesting" ? s : null)
+            }
+            return
+          }
           // system/init — start running; also cache the slash-command catalog
           // advertised by CC (built-ins + skills + plugin commands like
           // "loopat:onboarding").
@@ -1400,7 +1427,12 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
         }
 
         if (m?.type === "result") {
-          if (!loadingHistoryRef.current) setRunning(false)
+          if (!loadingHistoryRef.current) {
+            setRunning(false)
+            // Turn ended — any transient compacting/requesting status is over
+            // even if the SDK's trailing status:null event was lost.
+            setSdkStatus(null)
+          }
           // Only accumulate main-model results; agent tokens are tracked via
           // task_notification messages and counted from taskRef.
           if (!m.parent_tool_use_id) {
@@ -1408,15 +1440,25 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
             if (u && typeof u.input_tokens === "number" && typeof u.output_tokens === "number") {
               tokenUsageRef.current += u.input_tokens + u.output_tokens
               setTokenUsageVersion((v) => v + 1)
-              // Context-window usage = input + cache tokens. Under prompt
-              // caching, input_tokens is only the uncached delta; the bulk of
-              // the context lives in cache_read/cache_creation. Sum all three
-              // to match TokenUsagePage's totalInput formula.
-              contextTokensRef.current =
+              // Context-window usage = input + cache tokens — but ONLY for
+              // single-call turns. result.usage is the turn's cumulative
+              // billing ledger: on a multi-tool turn each call's input is
+              // summed (e.g. 2 calls × ~121k cache_read → 242k against a
+              // 200k window), which pinned the pie at 100%. Multi-call turns
+              // already captured the real per-call value from the last
+              // message_delta stream event above.
+              // Local-command turns (e.g. /context) report all-zero usage —
+              // they made no API call, so 0 is not a context measurement.
+              // Never let them wipe the last real value.
+              const numTurns = typeof m.num_turns === "number" ? m.num_turns : 0
+              const settled =
                 u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
-              setContextTokensVersion((v) => v + 1)
-              // Request precise context usage from SDK after each main-model turn.
-              try { wsRef.current?.send(JSON.stringify({ type: "get_context_usage" })) } catch {}
+              if (settled > 0 && numTurns <= 1) {
+                contextTokensRef.current = settled
+                setContextTokensVersion((v) => v + 1)
+              }
+              // No get_context_usage poll here: the server pushes a settled
+              // context_usage broadcast alongside every result.
             }
             // Reset live streaming counters — the turn is complete.
             streamingInputRef.current = 0
@@ -1454,6 +1496,11 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
               return [...prev, { id: uuid, role: "user", content: asContentArray(content), parent_tool_use_id: parentId }]
             })
           } catch {}
+          // No mid-turn get_context_usage polling: each poll runs the SDK's
+          // full /context analysis, which fires count_tokens + fallback probes
+          // upstream (404/429 storms on gateways without count_tokens). The
+          // pie updates once per turn via the server's settled context_usage
+          // push at result time; live growth is tracked by streaming counters.
         } else if (m?.type === "assistant" && m.message?.content) {
           // upsert by uuid so the streaming partial gets replaced cleanly.
           // Fallback: if the full message uuid doesn't match the stream_event
@@ -1515,13 +1562,17 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
             const usage = ev?.message?.usage
             streamingInputRef.current = usage?.input_tokens ?? 0
             streamingTokensRef.current = streamingInputRef.current
-            // Pie chart needs the full context window; input_tokens alone
-            // collapses to the uncached delta when prompt caching is hot.
-            contextTokensRef.current =
-              (usage?.input_tokens ?? 0) + (usage?.cache_read_input_tokens ?? 0) + (usage?.cache_creation_input_tokens ?? 0)
             waitingForResponseRef.current = true
             setStreamingTokensVersion((v) => v + 1)
-            setContextTokensVersion((v) => v + 1)
+            // NOTE: we deliberately do NOT sample context usage here, nor seed
+            // the pie's contextTokensRef from message_start.usage. On the bailian
+            // gateway, message_start carries an inflated stream-start estimate of
+            // input_tokens (measured ~168-178k vs the real ~119k reported at
+            // completion), so sampling here made the pie flicker up to ~84% for a
+            // single frame before settling back to ~60%. The SDK formula
+            // (input + cache_read + cache_creation) is correct; the problem was
+            // reading it mid-stream. The pie is refreshed only at settled points:
+            // main-model tool_result and result (below).
           } else if (ev?.type === "message_delta") {
             const u = ev?.usage
             if (u && typeof u.output_tokens === "number") {
@@ -1529,6 +1580,19 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
               streamingTokensRef.current = streamingInputRef.current + u.output_tokens
               streamingOutputRef.current = cumulativeOutputTokensRef.current
               setStreamingTokensVersion((v) => v + 1)
+            }
+            // Per-call settled context: message_delta carries the finished
+            // call's real usage (input = uncached delta + cache tokens =
+            // cached prefix). Update the pie's fallback source so it climbs
+            // between tool rounds. The authoritative value still arrives via
+            // the server's context_usage push.
+            if (u && typeof u.input_tokens === "number") {
+              const settled =
+                u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+              if (settled > 0) {
+                contextTokensRef.current = settled
+                setContextTokensVersion((v) => v + 1)
+              }
             }
           } else if (ev?.type === "content_block_delta") {
             waitingForResponseRef.current = false
