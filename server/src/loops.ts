@@ -44,13 +44,7 @@ import {
 } from "./paths"
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
-import {
-  loadConfig,
-  loadPersonalConfig,
-  loadKnowledgeConfig,
-  invalidatePersonalConfigForLoop,
-  writeVaultEnv,
-} from "./config"
+import { loadConfig, loadPersonalConfig, loadKnowledgeConfig, writeVaultEnv } from "./config"
 import { findUser, setInitialPassword } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
@@ -2632,7 +2626,6 @@ export async function createLoop(opts: {
     notes: opts.context?.notes ?? "HEAD",
   }
   await ensureWorkspaceDirs()
-  invalidatePersonalConfigForLoop(opts.createdBy, opts.vault ?? "default")
   const id = randomUUID()
   const createdAt = new Date().toISOString()
   const meta: LoopMeta = {

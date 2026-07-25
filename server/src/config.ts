@@ -595,17 +595,6 @@ export async function loadPersonalConfig(
   return cfg
 }
 
-/**
- * Invalidate the selected personal config at the loop-creation boundary so
- * the existing load path sees direct edits to an existing env file.
- */
-export function invalidatePersonalConfigForLoop(
-  user: string,
-  vault: string = DEFAULT_VAULT,
-): void {
-  personalCache.delete(`${user}|${vault}`)
-}
-
 // ── Per-user A2A config ───────────────────────────────────────────────────
 // The user's A2A agent: editable card fields + which profiles/vault loops
 // created by A2A use. No secrets (the credential is the user's API token), so
