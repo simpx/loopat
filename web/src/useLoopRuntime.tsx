@@ -219,15 +219,12 @@ function aggregateToolResults(raw: RawMsg[]): RawMsg[] {
         return b
       })
       // skip assistant entries that render to nothing (e.g. a freshly-allocated
-      // partial message with no text yet) — otherwise they show as empty bubbles.
-      // The clear-divider block is a synthetic single-block message and must
-      // survive this filter or the /clear banner silently disappears.
+      // partial message with no text yet) — otherwise they show as empty bubbles
       const visible = enriched.some(
         (b: any) =>
           (b?.type === "text" && (b.text ?? "").length > 0) ||
           b?.type === "tool_use" ||
-          b?.type === "thinking" ||
-          b?.type === "clear-divider",
+          b?.type === "thinking",
       )
       if (!visible) continue
       out.push({ ...m, content: enriched })
@@ -412,11 +409,6 @@ export interface LoopRuntimeExtra {
   getContextUsage: () => void
   contextUsage: ContextUsage | null
   thinkingBudget: number | null
-  /** Transient SDK spinner state from system/status events. "compacting"
-   *  while the SDK runs the (minutes-long) compaction call — ClaudeStatus
-   *  overrides its action word with a compaction label so the loop doesn't
-   *  look frozen. */
-  sdkStatus: "compacting" | "requesting" | null
   provider: ProviderInfo | null
   selectProvider: (name: string, source?: "personal" | "workspace", model?: string) => void
   /** Drop SDK context (like CC's /clear); next message starts with 0 history. */
@@ -534,7 +526,6 @@ const LoopRuntimeCtx = createContext<LoopRuntimeExtra>({
   getContextUsage: () => {},
   contextUsage: null,
   thinkingBudget: null,
-  sdkStatus: null,
   provider: null,
   selectProvider: () => {},
   clearContext: () => {},
@@ -739,11 +730,6 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
 
   const [contextUsage, setContextUsage] = useState<ContextUsage | null>(null)
   const [thinkingBudget, setThinkingBudget] = useState<number | null>(null)
-  // Transient SDK spinner state from system/status events. "compacting" means
-  // the SDK is running an auto/manual compaction LLM call (can take minutes) —
-  // without surfacing it the UI shows a stale "Using <tool>..." line and the
-  // loop looks frozen. SDK sends status:null when the phase ends.
-  const [sdkStatus, setSdkStatus] = useState<"compacting" | "requesting" | null>(null)
 
   const setMaxThinkingTokens = useCallback((tokens: number | null) => {
     const ws = wsRef.current
@@ -1155,8 +1141,8 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
   }, [])
 
   const extra = useMemo<LoopRuntimeExtra>(
-    () => ({ toolProgressMap, taskMap, questions: questionsReadonlyMap, sendAnswers, thinkingOpen, setThinkingOpen, permissionMode, setPermissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, sdkStatus, provider, selectProvider, clearContext, thinkingBlockCount, loopId: loopId ?? "", loadingHistory, agentToolUseIds, childMessagesByAgentId, isRunning: running, enqueueMessage, queue, clearQueue: onClearQueue, removeFromQueue: onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, availableAgents, suppressSlashRef, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, turnGeneration, turnStartedAt, getStreamingTokenCount, getWaitingForResponse, contextTokens, cumulativeTokens, openFile, goal, goalSetAt, goalStatus, setGoal: setGoalFn, completeGoal, retryLastUser, backgroundTasks, turnStatsByMessageId }),
-    [toolProgressMap, taskMap, questionsReadonlyMap, sendAnswers, thinkingOpen, permissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, sdkStatus, provider, selectProvider, clearContext, thinkingBlockCount, loopId, loadingHistory, agentToolUseIds, childMessagesByAgentId, running, enqueueMessage, queue, onClearQueue, onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, availableAgents, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, turnGeneration, turnStartedAt, contextTokens, cumulativeTokens, openFile, retryLastUser, backgroundTasks, turnStatsByMessageId],
+    () => ({ toolProgressMap, taskMap, questions: questionsReadonlyMap, sendAnswers, thinkingOpen, setThinkingOpen, permissionMode, setPermissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, provider, selectProvider, clearContext, thinkingBlockCount, loopId: loopId ?? "", loadingHistory, agentToolUseIds, childMessagesByAgentId, isRunning: running, enqueueMessage, queue, clearQueue: onClearQueue, removeFromQueue: onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, availableAgents, suppressSlashRef, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, turnGeneration, turnStartedAt, getStreamingTokenCount, getWaitingForResponse, contextTokens, cumulativeTokens, openFile, goal, goalSetAt, goalStatus, setGoal: setGoalFn, completeGoal, retryLastUser, backgroundTasks, turnStatsByMessageId }),
+    [toolProgressMap, taskMap, questionsReadonlyMap, sendAnswers, thinkingOpen, permissionMode, permissionPrompt, answerPermission, setMaxThinkingTokens, getContextUsage, contextUsage, thinkingBudget, provider, selectProvider, clearContext, thinkingBlockCount, loopId, loadingHistory, agentToolUseIds, childMessagesByAgentId, running, enqueueMessage, queue, onClearQueue, onRemoveFromQueue, hasHistory, showHistory, toggleShowHistory, availableSlashCommands, availableAgents, hasOlderMessages, loadMoreMessages, renderCount, userMessages, expandToMessage, turnGeneration, turnStartedAt, contextTokens, cumulativeTokens, openFile, retryLastUser, backgroundTasks, turnStatsByMessageId],
   )
 
   useEffect(() => {
@@ -1397,19 +1383,6 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
             setTaskVersion((v) => v + 1)
             return
           }
-          // Transient spinner state ("compacting" | "requesting" | null).
-          // Surfaced so ClaudeStatus can show "Compacting context…" instead of
-          // a stale tool line during the multi-minute compaction call. The SDK
-          // clears it with status:null; ignore during history replay (old
-          // loops may have persisted status events from before they became
-          // ephemeral server-side).
-          if (subtype === "status") {
-            if (!loadingHistoryRef.current) {
-              const s = m.status
-              setSdkStatus(s === "compacting" || s === "requesting" ? s : null)
-            }
-            return
-          }
           // system/init — start running; also cache the slash-command catalog
           // advertised by CC (built-ins + skills + plugin commands like
           // "loopat:onboarding").
@@ -1427,12 +1400,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
         }
 
         if (m?.type === "result") {
-          if (!loadingHistoryRef.current) {
-            setRunning(false)
-            // Turn ended — any transient compacting/requesting status is over
-            // even if the SDK's trailing status:null event was lost.
-            setSdkStatus(null)
-          }
+          if (!loadingHistoryRef.current) setRunning(false)
           // Only accumulate main-model results; agent tokens are tracked via
           // task_notification messages and counted from taskRef.
           if (!m.parent_tool_use_id) {

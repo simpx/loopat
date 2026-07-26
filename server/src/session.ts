@@ -1305,13 +1305,7 @@ class LoopSession {
 
         // ephemeral live-feed events: don't persist or replay; just broadcast
         // so already-attached clients see the streaming.
-        // system/status is transient spinner state ("compacting"/"requesting"/
-        // null) — persisting it would replay stale statuses on reconnect and
-        // bloat messages.jsonl for zero replay value.
-        const ephemeral =
-          msg.type === "stream_event" ||
-          msg.type === "tool_progress" ||
-          (msg.type === "system" && (msg as any).subtype === "status")
+        const ephemeral = msg.type === "stream_event" || msg.type === "tool_progress"
         if (!ephemeral) {
           const persistedMsg = persistedTurnId
             ? { ...(msg as any), turn_id: persistedTurnId }
