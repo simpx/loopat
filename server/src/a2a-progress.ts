@@ -10,6 +10,7 @@ const TOOL_LABELS: Array<[RegExp, string]> = [
   [/(?:deployment_(?:traffic|latency|errors)|inference_metrics|metrics)$/i, "运行指标"],
   [/(?:user_request_history)$/i, "请求历史"],
   [/(?:sls_query)$/i, "日志"],
+  [/(?:WebSearch|WebFetch|documentation|docs?)/i, "官方产品资料"],
 ]
 
 function diagnosisSubject(route?: A2AExecutionRoute): string {
@@ -23,6 +24,12 @@ function diagnosisSubject(route?: A2AExecutionRoute): string {
       return "模型响应时延分析"
     case "throttling_analysis":
       return "限流与配额分析"
+    case "product_behavior":
+      return "产品行为核查"
+    case "integration_config":
+      return "接入与配置核查"
+    case "mixed":
+      return "请求链路与产品行为联合核查"
     default:
       return "答疑请求"
   }
@@ -38,6 +45,12 @@ function initialDirection(route?: A2AExecutionRoute): string {
       return "属于响应时延分析，将对比首 Token 时延及关键执行阶段。"
     case "throttling_analysis":
       return "属于限流与配额分析，将核查流量、限流类型和生效阈值。"
+    case "product_behavior":
+      return "属于产品行为核查，将以版本匹配的官方规则或可复现实验作为判断依据。"
+    case "integration_config":
+      return "属于接入配置核查，将验证当前 API、模型和版本对应的参数契约。"
+    case "mixed":
+      return "同时涉及运行链路和产品行为，将分别核查 Trace 与官方规则，避免用执行成功推断模型行为。"
     default:
       return "正在识别问题类型并整理相关信息。"
   }

@@ -3,6 +3,9 @@ export type A2AExecutionIntent =
   | "request_diagnosis"
   | "ttft_comparison"
   | "throttling_analysis"
+  | "product_behavior"
+  | "integration_config"
+  | "mixed"
   | "general"
 
 export type A2AExecutionAudience = "internal" | "customer" | "default"
@@ -32,6 +35,11 @@ export type A2AExecutionRoute = {
     allowedMcpPrefixes: string[]
     toolResultReadOnly: boolean
     maxToolResultReadCalls: number
+    knowledgeReadOnly: boolean
+    maxKnowledgeReadCalls: number
+    requiredInitialToolCapability?: string
+    requiredInitialToolInput?: Record<string, unknown>
+    stopDocumentationLookupAfterMiss: boolean
     effort: "low" | "medium" | "high"
     label: string
   }
@@ -158,8 +166,8 @@ const SKILL_INTENTS: Record<string, A2AExecutionIntent | "classify"> = {
   sls_log_query: "classify",
   incident_triage: "classify",
   quota_throttling_diagnose: "throttling_analysis",
-  model_behavior_help: "classify",
-  access_config_help: "general",
+  model_behavior_help: "product_behavior",
+  access_config_help: "integration_config",
   platform_concept_qa: "general",
   ops_knowledge: "general",
   pipeline_diagnose: "general",
@@ -325,6 +333,35 @@ function classify(text: string, requestIds: string[], skillId: string | undefine
 
   const lower = text.toLowerCase()
   const has = (...terms: string[]) => terms.some((term) => lower.includes(term))
+  const productBehavior = has(
+    "模型行为",
+    "输出内容",
+    "生成结果",
+    "效果异常",
+    "断句",
+    "合句",
+    "黑屏",
+    "有声音",
+    "vad",
+    "标点模型",
+    "双声道",
+    "说话人",
+  )
+
+  // Card skills carry stronger semantics than broad request-id keywords.
+  // A behavior question with a request id needs both runtime and product-rule
+  // evidence, rather than being treated as a pure request failure.
+  if (skillIntent === "product_behavior") {
+    return requestIds.length > 0
+      ? { intent: "mixed", confidence: 0.99 }
+      : { intent: "product_behavior", confidence: 0.99 }
+  }
+  if (skillIntent === "integration_config") {
+    return { intent: "integration_config", confidence: 0.99 }
+  }
+  if (requestIds.length > 0 && productBehavior) {
+    return { intent: "mixed", confidence: 0.96 }
+  }
 
   // Strong request semantics beat coarse Agent Card skill ids. Customer-facing
   // cards intentionally keep skills broad, so a service_status_check turn may
@@ -390,7 +427,23 @@ function audienceBoundary(audience: A2AExecutionAudience): string {
   return "Audience boundary: default A2A answer. Keep internal evidence minimal and redact secrets."
 }
 
-function toolAccessGuidance(audience: A2AExecutionAudience): string {
+function toolAccessGuidance(audience: A2AExecutionAudience, intent: A2AExecutionIntent): string {
+  if (intent === "product_behavior" || intent === "integration_config") {
+    return [
+      "Use WebSearch/WebFetch only for official, version-matched Alibaba Cloud or DashScope documentation. Do not use community posts, search snippets or memory as authoritative evidence.",
+      "A product behavior statement requires an official rule or a reproducible single-variable experiment. A parameter statement requires the exact API/model/version contract. If neither is available, state the evidence gap and stop.",
+    ].join("\n")
+  }
+  if (intent === "mixed") {
+    const runtimeGuidance = audience === "customer"
+      ? "Use customer-safe trace_request/trace_query for runtime facts; raw SLS is forbidden."
+      : "Use trace_request/trace_query first for runtime facts; raw SLS is only a targeted fallback."
+    return [
+      runtimeGuidance,
+      "Use WebSearch/WebFetch only for official, version-matched Alibaba Cloud or DashScope documentation needed to verify product behavior or parameter semantics.",
+      "Keep runtime evidence and product-rule evidence separate. Trace success does not prove why a model produced particular content or formatting.",
+    ].join("\n")
+  }
   if (audience === "customer") {
     return [
       "Use only customer-safe spectrum diagnostic tools. Raw SLS is not allowed: do not call mcp__spectrum-mcp__sls_query, do not ask for project/logstore/query, and do not fall back to raw SLS if a safe wrapper is unavailable.",
@@ -429,7 +482,9 @@ Execution template: request diagnosis
 4. When a matching trace or exact row exists, capture the fields needed by the question, such as model, region, status_code, status_name, retry_count, fallback_retry_count and phase timings. Treat full-text references inside context/prompt fields as non-matches unless the row's request_id or documented trace field equals the target id.
 5. For TTFT or latency questions, identify the longest pre-first-token phase from returned timing evidence. If the compact trace lacks phase timing and no targeted capability can supply it, say that the phase-level root cause is not verifiable; do not replace it with generic causes.
 6. For retry questions, compare attempts and prompt/input evidence explicitly; do not infer retry content without logs. If evidence is absent, answer "cannot confirm" rather than describing generic retry behavior as fact.
-7. Stop when the current question is answered or when the trace-first plus exact-row absence condition is established. Separate facts from inference.
+7. If the runtime evidence involves an authentication/permission error, request header, signature, region-scoped token, configuration or parameter and the answer will recommend a remediation, search the mounted curated knowledge before answering. Run one exact Grep for the returned error/header/parameter under /loopat/context/knowledge, then Read at most one exact matching file. This separate knowledge budget is two calls total. Runtime tools establish what happened; knowledge may support the remediation but must not override the observed runtime facts.
+8. If no matching knowledge entry is found, report the confirmed runtime error but mark the specific remediation as unverified. Do not infer that a permission must be opened, a header removed, a token replaced or a region changed.
+9. Stop when the current question is answered or when the trace-first plus exact-row absence condition is established. Separate facts from inference.
 ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `,
   ttft_comparison: `
@@ -448,6 +503,32 @@ Execution template: throttling analysis
 5. Stop after at most three successful queries when active limit types, effective thresholds, region distribution and the operational recommendation are available.
 6. Report observed rates without calling them normal, low or acceptable unless a baseline or SLO was queried. retry_count/retry_delay in a rejected row does not prove that a retry succeeded.
 7. Every causal or comparative conclusion must be supported by returned rows. Do not compare regional rates without total traffic by region, do not treat estimate_* fields as proof that a longer quota window was unsaturated, and describe retry_* only as logged metadata unless the retry attempt was traced.
+`,
+  product_behavior: `
+Execution template: product behavior
+1. Identify the exact API, model and version involved. Search only official Alibaba Cloud or DashScope documentation for the documented behavior.
+2. Treat search snippets as discovery only. Open the official page and verify the statement in the page content before citing it.
+3. A 404 page, documentation index, or page that lacks the requested parameter is a completed negative lookup. Do not retry guessed URL variants or broaden to a different API; report the evidence gap.
+4. If official documentation does not define the observed behavior, require a reproducible single-variable experiment. Do not infer VAD, punctuation, model internals, client compatibility or product defaults from a successful request.
+5. Do not recommend an exact parameter or value unless the same API/model/version documentation defines it and supports the intended effect.
+6. Return verified behavior, unknowns and one verification step. If no authoritative evidence is available, say that the behavior root cause cannot be confirmed.
+`,
+  integration_config: `
+Execution template: integration and configuration
+1. Identify the exact API, model, SDK and version. Open the version-matched official parameter contract.
+2. Verify the parameter name, type, allowed values, default, scope and incompatible options. Do not reuse a similarly named parameter from another API or model.
+3. Recommend at most one configuration change at a time and include a single-variable verification request.
+4. If the official contract cannot be found or the caller did not identify the applicable API/model/version, state the missing evidence instead of guessing.
+`,
+  mixed: `
+Execution template: runtime plus product behavior
+1. Split the case into two independent questions: runtime execution status and product behavior/configuration.
+2. For each request_id, call trace_request first with fast_mode=true and merge_log=true. Use Trace only for directly observed runtime status, errors and timings.
+3. Verify any model behavior, output semantics or parameter claim against version-matched official Alibaba Cloud or DashScope documentation, or a reproducible single-variable experiment.
+4. A 404 page, documentation index, or page that lacks the requested parameter is a completed negative lookup. Do not retry guessed URL variants or broaden to a different API; leave the behavior conclusion unconfirmed.
+5. Never turn a successful Trace into proof of why the model produced specific text, segmentation, audio, video or formatting. Never turn a product hypothesis into platform/caller responsibility.
+6. Return separate runtime and behavior conclusions. When only runtime evidence exists, explicitly leave the behavior root cause unconfirmed.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `,
 }
 
@@ -468,6 +549,8 @@ Execution template: customer-safe request diagnosis
 4. If the wrapper returns no trace, stop and answer that no platform trace was found for this request_id in the checked window. Do not continue with full-text/raw SLS variants.
 5. If trace_request/trace_query is unavailable, stop and report that customer-safe trace diagnosis is unavailable; ask for a valid request_id and time window if needed.
 6. Separate facts from inference. For retry questions, only discuss retry/fallback if the safe wrapper summary includes it.
+7. If the wrapper reports an authentication/permission error, request header, signature, region-scoped token, configuration or parameter and the customer answer will recommend a remediation, run one exact Grep for the returned error/header/parameter under /loopat/context/knowledge, then Read at most one exact matching file. This separate knowledge budget is two calls total. The Trace establishes the runtime failure; curated knowledge may support only the remediation.
+8. If no matching knowledge entry is found, report the confirmed runtime error but say that the specific remediation is unverified. Do not guess that a permission must be opened, a header removed, a token replaced or a region changed.
 ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `,
   ttft_comparison: `
@@ -485,6 +568,30 @@ Execution template: customer-safe throttling analysis
 4. If the safe wrapper is unavailable, stop and say customer-safe throttling diagnosis is unavailable rather than falling back to raw SLS.
 5. Report observed impact and next actions without calling rates normal/low/acceptable unless the safe wrapper includes a baseline or SLO.
 `,
+  product_behavior: `
+Execution template: customer-safe product behavior
+1. Use only version-matched official Alibaba Cloud or DashScope documentation. Search snippets and prior answers are not evidence.
+2. A successful request only proves execution status; it does not prove why the model produced particular content, segmentation or formatting.
+3. Treat a 404, documentation index, or page without the requested parameter as a completed negative lookup. Do not retry guessed URL variants or switch to a different API contract.
+4. If the official rule does not define the observed behavior, say it cannot be confirmed and propose one reproducible single-variable experiment.
+5. Do not recommend an exact parameter/value unless the official contract for the same API/model/version supports it.
+`,
+  integration_config: `
+Execution template: customer-safe integration and configuration
+1. Verify the exact API, model, SDK and version against the version-matched official parameter contract in Alibaba Cloud or DashScope documentation.
+2. Confirm parameter name, type, allowed values, default and scope before recommending a change.
+3. Never reuse parameters across APIs/models based on naming similarity. If version-matched documentation is unavailable, state the evidence gap.
+4. Give at most one configuration change and one single-variable verification request.
+`,
+  mixed: `
+Execution template: customer-safe runtime plus product behavior
+1. Use trace_request/trace_query for runtime status and errors. Do not call raw sls_query.
+2. Use only version-matched official Alibaba Cloud or DashScope documentation for product behavior and parameter semantics.
+3. Treat a 404, documentation index, or page without the requested parameter as a completed negative lookup. Do not retry guessed URL variants or switch to another API contract.
+4. Keep conclusions separate: Trace success cannot establish why the model produced particular content or formatting.
+5. If runtime evidence exists but product evidence does not, report the runtime fact and explicitly leave the behavior root cause unconfirmed.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
+`,
 }
 
 function templateFor(intent: Exclude<A2AExecutionIntent, "general">, audience: A2AExecutionAudience): string {
@@ -500,7 +607,7 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
   const resolvedRelativeRange = resolveRelativeRange(route.params.timeRange, now)
   const resolvedAbsoluteRange = resolveAbsoluteTimestamp(route.params.timeRange)
   const execution = templateFor(route.intent, route.audience)
-  const toolGuidance = toolAccessGuidance(route.audience)
+  const toolGuidance = toolAccessGuidance(route.audience, route.intent)
   const audience = audienceBoundary(route.audience)
   const missing = route.missingParams.length
     ? `Missing parameters: ${route.missingParams.join(", ")}. Infer them only when the user supplied an unambiguous relative value; otherwise use the safest documented default and disclose it.`
@@ -518,7 +625,7 @@ Do not use AskUserQuestion: the A2A caller cannot answer interactively.
 ${toolGuidance}
 If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
 Treat ClientDisconnect and LastPacketFailure as downstream observations, not root causes. Do not assign responsibility to the caller, client, network, proxy or platform unless the trace includes the upstream caller/root span with explicit timeout, cancellation or connection-close evidence. Successful inference nodes alone do not prove that the platform is healthy or that the initiating root cause is outside the platform. When caller/root evidence is absent, state only that the downstream disconnect is confirmed but the initiating root cause is not verifiable from the current trace.
-The tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. Make that second and final query return the selected node's status, app, model, span, ops and first 10 raw log entries in one projection; do not guess log field names and never query keys afterward. After the second Bash/Read/Grep/Glob call, stop using tools and answer immediately even if some projected fields are null or the result is denied. Attempting another read only adds latency.
+The current-loop tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. Make that second and final query return the selected node's status, app, model, span, ops and first 10 raw log entries in one projection; do not guess log field names and never query keys afterward. After the second current-loop tool-result Bash/Read/Grep/Glob call, stop inspecting Trace files even if some projected fields are null or the result is denied. The separate two-call /loopat/context/knowledge budget remains available only when the routed execution template requires remediation evidence; otherwise answer immediately. Attempting another Trace-result read only adds latency.
 Keep the final answer concise: at most 300 Chinese characters, with one conclusion, at most three short evidence bullets and one next action. Do not repeat a full topology table or dump infrastructure identifiers. If the caller/root span is absent and the observed terminal status is ClientDisconnect or LastPacketFailure, the conclusion must say: "下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的根因无法验证。" In that case, do not later claim "平台无故障", "非平台问题", "客户端侧根因" or equivalent responsibility language. The next action must request the upstream caller/root span's timeout, cancellation or connection-close evidence rather than assuming a client-side cause.
 Do not run shell commands merely to announce, plan or prepare another tool call. Call the diagnostic capability directly.
 For a single request_id, diagnose it in the current agent. A helper agent adds no independent evidence and must not be started.
@@ -536,17 +643,29 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
   if (intent === "general") return undefined
   const profile = diagnosticProfileFor(audience)
   const customer = audience === "customer"
+  const productOnly = intent === "product_behavior" || intent === "integration_config"
+  const mixed = intent === "mixed"
+  const allowedTools = productOnly
+    ? ["WebSearch", "WebFetch"]
+    : mixed
+      ? ["Bash", "Read", "Grep", "Glob", "WebSearch", "WebFetch"]
+      : ["Bash", "Read", "Grep", "Glob"]
+  const allowedToolCapabilities = productOnly
+    ? ["documentation_search"]
+    : (customer ? CUSTOMER_SAFE_DIAGNOSTIC_CAPABILITIES : INTERNAL_DIAGNOSTIC_CAPABILITIES)
   return {
     allowedSkills: [],
-    allowedTools: ["Bash", "Read", "Grep", "Glob"],
-    allowedToolCapabilities: customer ? CUSTOMER_SAFE_DIAGNOSTIC_CAPABILITIES : INTERNAL_DIAGNOSTIC_CAPABILITIES,
+    allowedTools,
+    allowedToolCapabilities,
     deniedToolCapabilities: customer ? RAW_SLS_CAPABILITIES : [],
     deniedTools: [
       "AskUserQuestion",
       "Agent",
+      "Task",
+      "TaskOutput",
+      "SendMessage",
       "Skill",
-      "WebSearch",
-      "WebFetch",
+      ...(productOnly || mixed ? [] : ["WebSearch", "WebFetch"]),
       "Write",
       "Edit",
       "NotebookEdit",
@@ -554,6 +673,15 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
     allowedMcpPrefixes: [],
     toolResultReadOnly: true,
     maxToolResultReadCalls: 2,
+    knowledgeReadOnly: intent === "request_diagnosis" || mixed,
+    maxKnowledgeReadCalls: intent === "request_diagnosis" || mixed ? 2 : 0,
+    ...(intent === "request_diagnosis"
+      ? {
+          requiredInitialToolCapability: "trace_request",
+          requiredInitialToolInput: { fast_mode: true, merge_log: true },
+        }
+      : {}),
+    stopDocumentationLookupAfterMiss: productOnly || mixed,
     effort: "low",
     label: `a2a-route:${profile}:${intent}`,
   }

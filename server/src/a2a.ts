@@ -21,6 +21,7 @@ import { getLoop, patchLoopMeta } from "./loops"
 import { routeA2ATurn, type A2AExecutionAudience, type A2AExecutionRoute } from "./a2a-execution-router"
 import { sanitizeResponseText, type ResponseRedactionPolicy } from "./a2a-redaction"
 import { A2AProgressTracker, buildA2AStartProgress } from "./a2a-progress"
+import { A2AEvidenceCollector, applyA2AAnswerEvidenceGate } from "./a2a-evidence-gate"
 export { sanitizeResponseText as sanitizeA2AOutput } from "./a2a-redaction"
 import {
   createImport as importsCreate,
@@ -414,6 +415,22 @@ function redactionPolicyFor(cfg: A2AUserConfig, prepared?: PreparedA2ATurn): Res
 
 function maybeSanitizeA2AOutput(text: string, cfg: A2AUserConfig, policy?: ResponseRedactionPolicy): string {
   return shouldRedactSensitiveOutput(cfg) ? sanitizeResponseText(text, policy) : text
+}
+
+function applyEvidenceGate(
+  text: string,
+  prepared: PreparedA2ATurn,
+  collector: A2AEvidenceCollector,
+): string {
+  const result = applyA2AAnswerEvidenceGate(text, prepared.route, collector)
+  if (result.action === "downgrade") {
+    console.warn(
+      `[a2a:evidence-gate] intent=${prepared.route?.intent ?? "none"} action=downgrade`
+      + ` reasons=${result.reasons.join(",")}`
+      + ` evidence=${JSON.stringify(result.evidence)}`,
+    )
+  }
+  return result.text
 }
 
 // ── Import handling (runs before dev_turn) ────────────────────────────
@@ -812,6 +829,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
   const prepared = prepareA2ATurn(parsed, cfg)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   return streamSSE(c, async (stream) => {
+    const evidenceCollector = new A2AEvidenceCollector()
     const artifactId = `artifact_${randomBytes(8).toString("hex")}`
     const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
     const fromAoneAi = parsed.source === "aone-ai"
@@ -848,6 +866,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       let fallbackText: string | null = null
       let errMsg: string | undefined
       const redactOutput = shouldRedactSensitiveOutput(cfg)
+      const bufferFinalAnswer = redactOutput || !!prepared.route
       const emitProgress = async (text: string | null) => {
         if (!text) return
         await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, text, true, false, { fromAoneAi })) })
@@ -878,8 +897,9 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           }
           return
         }
-        if (redactOutput) {
-          const finalText = maybeSanitizeA2AOutput(bufferedText || fallbackText || "", cfg, outputPolicy)
+        if (bufferFinalAnswer) {
+          const sanitized = maybeSanitizeA2AOutput(bufferedText || fallbackText || "", cfg, outputPolicy)
+          const finalText = applyEvidenceGate(sanitized, prepared, evidenceCollector)
           await emitAnswerStart()
           await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, finalText, started, true, { fromAoneAi })) })
           await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "completed", true)) })
@@ -900,7 +920,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         prepared.route?.executionPolicy,
       )) {
         if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") {
-          if (redactOutput) {
+          if (bufferFinalAnswer) {
             bufferedText += ev.data.text
           } else {
             await emitAnswerStart()
@@ -911,8 +931,10 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           }
         } else if (ev.event === "tool_call") {
           semanticProgress?.onToolCall(ev.data)
+          evidenceCollector.onToolCall(ev.data)
         } else if (ev.event === "tool_result") {
           semanticProgress?.onToolResult(ev.data)
+          evidenceCollector.onToolResult(ev.data)
           await emitProgress(semanticProgress?.takeEvidenceProgress() ?? null)
         } else if (ev.event === "sdk_message") {
           const t = extractAssistantText(ev.data); if (t) fallbackText = t
@@ -954,6 +976,7 @@ async function runSendTurnIntoStore(
   if (!rec) return
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
   const outputPolicy = redactionPolicyFor(cfg, prepared)
+  const evidenceCollector = new A2AEvidenceCollector()
   let full = ""
   let fallbackText: string | null = null
   let errMsg: string | undefined
@@ -966,6 +989,8 @@ async function runSendTurnIntoStore(
       prepared.route?.executionPolicy,
     )) {
       if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
+      else if (ev.event === "tool_call") evidenceCollector.onToolCall(ev.data)
+      else if (ev.event === "tool_result") evidenceCollector.onToolResult(ev.data)
       else if (ev.event === "sdk_message") {
         const t = extractAssistantText(ev.data); if (t) fallbackText = t
         const e = resultError(ev.data); if (e) errMsg = e
@@ -980,6 +1005,7 @@ async function runSendTurnIntoStore(
   if (!full && fallbackText) full = fallbackText
   if (errMsg && !full) full = errMsg
   full = maybeSanitizeA2AOutput(full, cfg, outputPolicy)
+  if (!errMsg) full = applyEvidenceGate(full, prepared, evidenceCollector)
   if (errMsg) errMsg = maybeSanitizeA2AOutput(errMsg, cfg, outputPolicy)
   const success = !errMsg
   const artifacts: any[] = []

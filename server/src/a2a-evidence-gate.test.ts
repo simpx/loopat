@@ -1,0 +1,409 @@
+import { describe, expect, test } from "bun:test"
+import type { A2AExecutionIntent, A2AExecutionRoute } from "./a2a-execution-router"
+import { A2AEvidenceCollector, applyA2AAnswerEvidenceGate } from "./a2a-evidence-gate"
+import { CURATED_KNOWLEDGE_MARKER } from "./a2a-knowledge-evidence"
+
+function route(intent: A2AExecutionIntent): A2AExecutionRoute {
+  return {
+    profile: "customer-support-diagnostics",
+    audience: "customer",
+    intent,
+    mode: "fast_path",
+    confidence: 0.99,
+    params: { models: [], requestIds: [], regions: [] },
+    missingParams: [],
+    prompt: "",
+  }
+}
+
+function addTool(
+  collector: A2AEvidenceCollector,
+  id: string,
+  tool: string,
+  input: unknown,
+  output: unknown,
+  ok = true,
+) {
+  collector.onToolCall({ tool_use_id: id, tool, input })
+  collector.onToolResult({ tool_use_id: id, ok, output })
+}
+
+describe("A2A answer evidence gate", () => {
+  test("downgrades a guessed behavior cause and unsupported parameter after success-only Trace", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-1",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-1", fast_mode: true, merge_log: true },
+      { status: "Success", task_status: "SUCCEEDED", parameters: { format: "dual-channel" } },
+    )
+
+    const answer = "最可能的原因是短停顿触发 VAD，造成双声道内容合句。建议开启 **disfluency_removal_enabled=true**。"
+    const result = applyA2AAnswerEvidenceGate(answer, route("mixed"), collector)
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("trace_success_only")
+    expect(result.reasons).toContain("missing_authoritative_product_evidence")
+    expect(result.reasons).toContain("unsupported_parameter_advice")
+    expect(result.text).toContain("无法确认")
+    expect(result.text).not.toContain("disfluency_removal_enabled")
+  })
+
+  test("passes a diagnosis supported by a structured failure signal", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-2",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-2" },
+      { status: "Failed", status_name: "RateQuota", error_code: "429", reject_reason: "token_window" },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "根因是 RateQuota 限流，Trace 返回 status_name=RateQuota、error_code=429。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.hasDirectFailureSignal).toBe(true)
+  })
+
+  test("downgrades request remediation that is not backed by matching knowledge", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-auth",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-auth" },
+      {
+        status: "Failed",
+        error_code: "Header.AccessDenied",
+        error_message: 'Header "x-dashscope-datainspection" authentication failed.',
+      },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "根因是 Header.AccessDenied。建议开通 Token Plan 权限并移除 x-dashscope-datainspection 请求头。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("missing_remediation_knowledge")
+    expect(result.text).toContain("具体处置方式")
+  })
+
+  test("passes request remediation backed by relevant curated knowledge", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-auth-kb",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-auth-kb" },
+      {
+        status: "Failed",
+        error_code: "Header.AccessDenied",
+        error_message: 'Header "x-dashscope-datainspection" authentication failed.',
+      },
+    )
+    addTool(
+      collector,
+      "grep-auth-kb",
+      "Grep",
+      { path: "/loopat/context/knowledge", pattern: "x-dashscope-datainspection" },
+      "/loopat/context/knowledge/docs/troubleshoot/data-inspection-routing.md: Header.AccessDenied and x-dashscope-datainspection indicate a region-scoped signature token mismatch.",
+    )
+    addTool(
+      collector,
+      "read-auth-kb",
+      "Read",
+      { file_path: "/loopat/context/knowledge/docs/troubleshoot/data-inspection-routing.md" },
+      "For Header.AccessDenied on x-dashscope-datainspection, first verify whether a region-scoped signature token was reused across regions. Do not assume that workspace permission is missing.",
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "根因是 Header.AccessDenied；建议检查 x-dashscope-datainspection 是否使用了跨地域复用的签名令牌，不应直接判定为工作空间权限未开通。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.hasAuthoritativeKnowledgeEvidence).toBe(true)
+    expect(result.evidence.knowledgeIdentifiers).toContain("x-dashscope-datainspection")
+  })
+
+  test("accepts matching server-injected remediation evidence on the Trace result", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-auth-injected-kb",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-auth-injected-kb" },
+      [
+        CURATED_KNOWLEDGE_MARKER,
+        "runtime_failure: status_code=403; error_code=accessdenied; error_code=x-dashscope-datainspection",
+        "matched_identifiers: accessdenied, x-dashscope-datainspection",
+        "For Header.AccessDenied on x-dashscope-datainspection, check whether a region-scoped signature token was reused across regions.",
+        "[/Loopat curated remediation evidence]",
+      ].join("\n"),
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "已确认 x-dashscope-datainspection 鉴权失败；建议优先核对 region-scoped 签名令牌是否被跨地域复用，当前 Trace 尚不能证明具体地域或代理责任。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.hasDirectFailureSignal).toBe(true)
+    expect(result.evidence.hasAuthoritativeKnowledgeEvidence).toBe(true)
+  })
+
+  test("rejects remediation actions that are absent from matching knowledge", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-auth-unsupported-action",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-auth-unsupported-action" },
+      [
+        CURATED_KNOWLEDGE_MARKER,
+        "runtime_failure: status_code=403; error_code=accessdenied; error_code=x-dashscope-datainspection",
+        "For Header.AccessDenied on x-dashscope-datainspection, re-sign the region-scoped token in the target region.",
+        "[/Loopat curated remediation evidence]",
+      ].join("\n"),
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "根因是 workspace 未授权；建议申请 datainspection disable 权限并移除 x-dashscope-datainspection Header。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("remediation_not_present_in_knowledge")
+  })
+
+  test("does not accept unrelated curated knowledge for request remediation", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-auth-unrelated",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-auth-unrelated" },
+      {
+        status: "Failed",
+        error_code: "Header.AccessDenied",
+        error_message: 'Header "x-dashscope-datainspection" authentication failed.',
+      },
+    )
+    addTool(
+      collector,
+      "read-unrelated-kb",
+      "Read",
+      { file_path: "/loopat/context/knowledge/docs/troubleshoot/model-timeout.md" },
+      "For Model.Timeout failures, inspect max_tokens and model-side generation duration before changing a client timeout.",
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "根因是 Header.AccessDenied。建议移除 x-dashscope-datainspection 请求头。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("missing_remediation_knowledge")
+  })
+
+  test("passes an objective success observation without inventing a cause", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-3",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-3" },
+      { status: "Success", http_status: 200 },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "Trace 显示该请求执行成功，HTTP 状态为 200；现有证据不能确认用户观察到的内容异常原因。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.traceSuccessOnly).toBe(true)
+  })
+
+  test("downgrades a definite product rule without an official source", () => {
+    const result = applyA2AAnswerEvidenceGate(
+      "双声道模型默认会把短停顿合并成一句。",
+      route("product_behavior"),
+      new A2AEvidenceCollector(),
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("missing_authoritative_product_evidence")
+  })
+
+  test("passes a product rule backed by opened official documentation", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "docs-1",
+      "WebFetch",
+      { url: "https://help.aliyun.com/zh/model-studio/developer-reference/funasr" },
+      "Official DashScope documentation for the named API and model version.",
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "官方文档说明该模型默认会启用端点检测。",
+      route("product_behavior"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.hasAuthoritativeProductEvidence).toBe(true)
+  })
+
+  test("does not treat a fetched official 404 page as product evidence", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "docs-404",
+      "WebFetch",
+      { url: "https://help.aliyun.com/zh/model-studio/missing" },
+      "This is a 404 error page. It does not contain API parameter documentation.",
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "断句问题属于 VAD 产品行为。",
+      route("product_behavior"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.evidence.hasAuthoritativeProductEvidence).toBe(false)
+  })
+
+  test("does not treat an official-domain search snippet as opened evidence", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "search-1",
+      "WebSearch",
+      { query: "site:help.aliyun.com FunASR VAD" },
+      "Result: https://help.aliyun.com/zh/model-studio/developer-reference/funasr",
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "双声道模型默认会把短停顿合并成一句。",
+      route("product_behavior"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.evidence.hasAuthoritativeProductEvidence).toBe(false)
+  })
+
+  test("downgrades exact configuration advice without versioned documentation", () => {
+    const result = applyA2AAnswerEvidenceGate(
+      "建议将 disfluency_removal_enabled 设置为 true。",
+      route("integration_config"),
+      new A2AEvidenceCollector(),
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("missing_versioned_parameter_evidence")
+  })
+
+  test("downgrades parameters absent from otherwise authoritative documentation", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "docs-params",
+      "WebFetch",
+      { url: "https://help.aliyun.com/zh/model-studio/developer-reference/paraformer" },
+      "The official contract defines disfluency_removal_enabled as filtering filler words.",
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "建议开启 enable_semantic_sentence_detection，并调低 max_sentence_silence。",
+      route("integration_config"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("parameter_not_present_in_authoritative_evidence")
+  })
+
+  test("downgrades the real FunASR replay answer despite unrelated official parameter evidence", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-replay",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "3598e9c8-1e6f-4aae-8a1e-1a1e3f10d74e" },
+      { status: "Success", model: "fun-asr", parameters: { channel_id: [0, 1] } },
+    )
+    addTool(
+      collector,
+      "docs-replay",
+      "WebFetch",
+      { url: "https://help.aliyun.com/zh/model-studio/developer-reference/paraformer" },
+      "The official contract defines disfluency_removal_enabled as filtering filler words.",
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      [
+        "断句合并问题属于 FunASR 模型标点恢复/VAD 断句的产品行为层面。",
+        "建议启用 enable_semantic_sentence_detection，调低 max_sentence_silence，",
+        "并开启 disfluency_removal_enabled 提升断句准确率。",
+      ].join(""),
+      route("mixed"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("trace_success_only")
+    expect(result.reasons).toContain("parameter_not_present_in_authoritative_evidence")
+    expect(result.text).not.toContain("enable_semantic_sentence_detection")
+  })
+
+  test("does not affect turns that were not routed", () => {
+    const answer = "根因是测试输入。"
+    const result = applyA2AAnswerEvidenceGate(answer, undefined, new A2AEvidenceCollector())
+    expect(result).toMatchObject({ action: "pass", text: answer })
+  })
+
+  test("counts a current-loop tool-result read as Trace-derived evidence", () => {
+    const collector = new A2AEvidenceCollector()
+    collector.onToolCall({
+      tool_use_id: "trace-saved",
+      tool: "mcp__spectrum-mcp__trace_request",
+      input: { request_id: "request-4" },
+    })
+    collector.onToolResult({
+      tool_use_id: "trace-saved",
+      ok: true,
+      output: "Result saved to /current-loop/loop_1/tool-results/trace.json",
+    })
+    addTool(
+      collector,
+      "read-1",
+      "Bash",
+      { command: "jq '.' /current-loop/loop_1/tool-results/trace.json" },
+      { status: "Failed", error_code: "503", failure_reason: "upstream unavailable" },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "根因是上游服务返回 503。",
+      route("request_diagnosis"),
+      collector,
+    )
+    expect(result.action).toBe("pass")
+    expect(result.evidence.hasDirectFailureSignal).toBe(true)
+  })
+})

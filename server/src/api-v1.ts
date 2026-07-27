@@ -73,6 +73,8 @@ const EXECUTION_POLICY_TOOL_CALLS_MIN = 1
 const EXECUTION_POLICY_TOOL_CALLS_MAX = 100
 const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN = 1
 const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MAX = 10
+const EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MIN = 1
+const EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MAX = 10
 const EXECUTION_POLICY_LABEL_MAX_BYTES = 100
 
 // ── ID prefixing ─────────────────────────────────────────────────────────
@@ -103,9 +105,23 @@ function boundedStringArray(value: unknown, limit: number): string[] | undefined
     : undefined
 }
 
-function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | undefined {
+export function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | undefined {
   if (!value || typeof value !== "object" || Array.isArray(value)) return undefined
   const raw = value as Record<string, unknown>
+  const requiredInitialToolCapability = typeof raw.requiredInitialToolCapability === "string"
+    && /^[A-Za-z0-9_.-]{1,64}$/.test(raw.requiredInitialToolCapability)
+    ? raw.requiredInitialToolCapability
+    : undefined
+  const requiredInitialToolInput = raw.requiredInitialToolInput
+    && typeof raw.requiredInitialToolInput === "object"
+    && !Array.isArray(raw.requiredInitialToolInput)
+    ? Object.fromEntries(
+      Object.entries(raw.requiredInitialToolInput as Record<string, unknown>)
+        .filter(([key, item]) => /^[A-Za-z0-9_.-]{1,64}$/.test(key)
+          && (typeof item === "string" || typeof item === "number" || typeof item === "boolean"))
+        .slice(0, 10),
+    )
+    : undefined
   return {
     allowedSkills: boundedStringArray(raw.allowedSkills, EXECUTION_POLICY_SKILLS_MAX),
     allowedTools: boundedStringArray(raw.allowedTools, EXECUTION_POLICY_TOOLS_MAX),
@@ -114,12 +130,22 @@ function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | undefined {
     deniedToolCapabilities: boundedStringArray(raw.deniedToolCapabilities, EXECUTION_POLICY_CAPABILITIES_MAX),
     allowedMcpPrefixes: boundedStringArray(raw.allowedMcpPrefixes, EXECUTION_POLICY_MCP_PREFIXES_MAX),
     toolResultReadOnly: raw.toolResultReadOnly === true,
+    knowledgeReadOnly: raw.knowledgeReadOnly === true,
+    stopDocumentationLookupAfterMiss: raw.stopDocumentationLookupAfterMiss === true,
     maxToolResultReadCalls: Number.isInteger(raw.maxToolResultReadCalls)
       ? Math.max(
         EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN,
         Math.min(EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MAX, raw.maxToolResultReadCalls as number),
       )
       : undefined,
+    maxKnowledgeReadCalls: Number.isInteger(raw.maxKnowledgeReadCalls)
+      ? Math.max(
+        EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MIN,
+        Math.min(EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MAX, raw.maxKnowledgeReadCalls as number),
+      )
+      : undefined,
+    requiredInitialToolCapability,
+    requiredInitialToolInput,
     maxToolCalls: Number.isInteger(raw.maxToolCalls)
       ? Math.max(EXECUTION_POLICY_TOOL_CALLS_MIN, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, raw.maxToolCalls as number))
       : undefined,

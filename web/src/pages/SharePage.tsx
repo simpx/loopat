@@ -14,6 +14,7 @@ import ChatInterface from "@/components/chat/ChatInterface"
 import { useLoopRuntime, LoopRuntimeProvider } from "../useLoopRuntime"
 import { getLoopMeta, type LoopMeta } from "../api"
 import { useTranslation } from "react-i18next"
+import { AuthPage } from "./AuthPage"
 
 export function SharePage() {
   const { id } = useParams<{ id: string }>()
@@ -88,11 +89,20 @@ function Loading() {
 
 function Unavailable({ reason }: { reason: string }) {
   const { t: i18nT } = useTranslation()
+  const [loginOpen, setLoginOpen] = useState(false)
   return (
     <div className="h-full w-full flex flex-col items-center justify-center text-gray-500 gap-2 px-4 text-center">
       <span className="text-lg">🧶</span>
       <div className="text-sm">{i18nT("auto.pages.SharePage.loop_unavailable")}</div>
       <div className="text-xs text-gray-400">{reason}</div>
+      <button
+        type="button"
+        onClick={() => setLoginOpen(true)}
+        className="mt-2 px-3 h-8 rounded bg-gray-900 text-white text-sm hover:bg-gray-700"
+      >
+        {i18nT("auto.pages.AuthPage.login")}
+      </button>
+      {loginOpen && <AuthPage onClose={() => setLoginOpen(false)} />}
     </div>
   )
 }

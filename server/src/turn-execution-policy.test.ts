@@ -1,5 +1,10 @@
 import { describe, expect, test } from "bun:test"
-import { executionPolicyDenial, type TurnExecutionPolicy } from "./turn-execution-policy"
+import {
+  executionPolicyDenial,
+  isDocumentationLookupMiss,
+  requiresRemediationKnowledgeLookup,
+  type TurnExecutionPolicy,
+} from "./turn-execution-policy"
 
 const policy: TurnExecutionPolicy = {
   allowedSkills: ["sls-logs"],
@@ -9,6 +14,44 @@ const policy: TurnExecutionPolicy = {
 }
 
 describe("executionPolicyDenial", () => {
+  test("classifies failed official document fetches and empty search discovery", () => {
+    expect(isDocumentationLookupMiss("WebFetch", "This is a 404 error page.")).toBe(true)
+    expect(isDocumentationLookupMiss("WebFetch", "The page does not contain the requested parameter.")).toBe(true)
+    expect(isDocumentationLookupMiss("WebSearch", "I will perform that search now.")).toBe(true)
+    expect(isDocumentationLookupMiss(
+      "WebSearch",
+      "Result: https://help.aliyun.com/zh/model-studio/developer-reference/paraformer",
+    )).toBe(false)
+  })
+
+  test("detects trace results that require curated remediation evidence", () => {
+    expect(requiresRemediationKnowledgeLookup(
+      "mcp__spectrum-mcp__trace_request",
+      { status_name: "AccessDenied", message: 'Header "x-dashscope-datainspection" authentication failed.' },
+    )).toBe(true)
+    expect(requiresRemediationKnowledgeLookup(
+      "mcp__spectrum-mcp__trace_request",
+      { status: "Success", http_status: 200 },
+    )).toBe(false)
+    expect(requiresRemediationKnowledgeLookup(
+      "Read",
+      "Header.AccessDenied x-dashscope-datainspection",
+    )).toBe(false)
+  })
+
+  test("stops guessed documentation paths after a completed negative lookup", () => {
+    const policy: TurnExecutionPolicy = {
+      allowedTools: ["WebSearch", "WebFetch"],
+      stopDocumentationLookupAfterMiss: true,
+    }
+    expect(executionPolicyDenial(policy, "WebFetch", { url: "https://help.aliyun.com/next" }, 2, {
+      documentationLookupMisses: 1,
+    })).toContain("Stop guessing alternate URLs")
+    expect(executionPolicyDenial(policy, "WebFetch", { url: "https://help.aliyun.com/first" }, 1, {
+      documentationLookupMisses: 0,
+    })).toBeNull()
+  })
+
   const loopId = "612a2e55-2b3b-411e-b0b2-5170c3fca40a"
   const toolResultsDir = `/loopat/loop/${loopId}/.claude/projects/-loopat-loop-workdir/session/tool-results`
   const traceFile = `${toolResultsDir}/mcp-spectrum-mcp-trace_request-123.txt`
@@ -64,6 +107,44 @@ describe("executionPolicyDenial", () => {
     }
     expect(executionPolicyDenial(customerPolicy, "mcp__spectrum-ops-mcp-server__trace_request", {}, 1)).toBeNull()
     expect(executionPolicyDenial(customerPolicy, "mcp__spectrum-ops-mcp-server__sls_query", {}, 2)).toContain("not allowed")
+  })
+
+  test("requires a compact trace call before any result or knowledge read", () => {
+    const traceFirst: TurnExecutionPolicy = {
+      allowedTools: ["Bash", "Read", "Grep"],
+      allowedToolCapabilities: ["trace_request"],
+      requiredInitialToolCapability: "trace_request",
+      requiredInitialToolInput: { fast_mode: true, merge_log: true },
+    }
+    expect(executionPolicyDenial(traceFirst, "Bash", {
+      command: `jq '.' '${traceFile}'`,
+    }, 1, {
+      loopId,
+      acceptedToolCapabilities: [],
+    })).toContain("Call trace_request before any other tool")
+    expect(executionPolicyDenial(traceFirst, "mcp__spectrum-mcp__trace_request", {
+      request_id: loopId,
+      fast_mode: false,
+      merge_log: false,
+    }, 2, {
+      loopId,
+      acceptedToolCapabilities: [],
+    })).toContain("fast_mode=true")
+    expect(executionPolicyDenial(traceFirst, "mcp__spectrum-mcp__trace_request", {
+      request_id: loopId,
+      fast_mode: true,
+      merge_log: true,
+    }, 3, {
+      loopId,
+      acceptedToolCapabilities: [],
+    })).toBeNull()
+    expect(executionPolicyDenial(traceFirst, "Grep", {
+      path: "/loopat/context/knowledge",
+      pattern: "AccessDenied",
+    }, 4, {
+      loopId,
+      acceptedToolCapabilities: ["trace_request"],
+    })).toBeNull()
   })
 
   test("allows read-only inspection of current-loop tool results", () => {
@@ -140,6 +221,56 @@ describe("executionPolicyDenial", () => {
     expect(executionPolicyDenial(readOnly, "Bash", {
       command: `cat '/current-loop/00000000-0000-0000-0000-000000000000/tool-results/result.json' | jq '.'`,
     }, 11, scope)).toContain("exactly")
+  })
+
+  test("allows bounded read-only access to mounted knowledge", () => {
+    const readOnly: TurnExecutionPolicy = {
+      allowedTools: ["Bash", "Read", "Grep", "Glob"],
+      toolResultReadOnly: true,
+      knowledgeReadOnly: true,
+      maxKnowledgeReadCalls: 2,
+    }
+    const scope = { loopId, knowledgeReadCallNumber: 1 }
+
+    expect(executionPolicyDenial(readOnly, "Grep", {
+      path: "/loopat/context/knowledge",
+      pattern: "Header.AccessDenied|x-dashscope-datainspection",
+    }, 1, scope)).toBeNull()
+    expect(executionPolicyDenial(readOnly, "Read", {
+      file_path: "/loopat/context/knowledge/docs/troubleshoot/data-inspection-routing.md",
+    }, 2, { ...scope, knowledgeReadCallNumber: 2 })).toBeNull()
+    expect(executionPolicyDenial(readOnly, "Read", {
+      file_path: "/loopat/context/knowledge/../personal/.loopat/config.json",
+    }, 3, scope)).toContain("non-traversing")
+    expect(executionPolicyDenial(readOnly, "Grep", {
+      path: "/loopat/context/personal",
+      pattern: "token",
+    }, 4, scope)).toContain("current loop")
+    expect(executionPolicyDenial(readOnly, "Bash", {
+      command: "rg datainspection /loopat/context/knowledge",
+    }, 5, scope)).toContain("Use Read, Grep or Glob")
+  })
+
+  test("enforces a separate knowledge read budget", () => {
+    const readOnly: TurnExecutionPolicy = {
+      allowedTools: ["Read", "Grep"],
+      toolResultReadOnly: true,
+      knowledgeReadOnly: true,
+      maxKnowledgeReadCalls: 2,
+    }
+    const input = {
+      path: "/loopat/context/knowledge",
+      pattern: "AccessDenied",
+    }
+
+    expect(executionPolicyDenial(readOnly, "Grep", input, 2, {
+      loopId,
+      knowledgeReadCallNumber: 2,
+    })).toBeNull()
+    expect(executionPolicyDenial(readOnly, "Grep", input, 3, {
+      loopId,
+      knowledgeReadCallNumber: 3,
+    })).toContain("Knowledge read budget exceeded")
   })
 
   test("removes the invalid calls observed in slow diagnostic loops", () => {
