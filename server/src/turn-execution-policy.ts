@@ -7,6 +7,11 @@ export type TurnExecutionPolicy = {
   allowedMcpPrefixes?: string[]
   toolResultReadOnly?: boolean
   maxToolResultReadCalls?: number
+  knowledgeReadOnly?: boolean
+  maxKnowledgeReadCalls?: number
+  requiredInitialToolCapability?: string
+  requiredInitialToolInput?: Record<string, unknown>
+  stopDocumentationLookupAfterMiss?: boolean
   maxToolCalls?: number
   effort?: "low" | "medium" | "high"
   label?: string
@@ -15,9 +20,16 @@ export type TurnExecutionPolicy = {
 type ExecutionPolicyScope = {
   loopId?: string
   toolResultReadCallNumber?: number
+  knowledgeReadCallNumber?: number
+  documentationLookupMisses?: number
+  acceptedToolCapabilities?: readonly string[]
 }
 
 const TOOL_RESULT_READERS = new Set(["Bash", "Read", "Grep", "Glob"])
+const DOCUMENTATION_TOOLS = new Set(["WebSearch", "WebFetch"])
+const DOCUMENTATION_MISS_RE = /(?:\b404\b|not found|notfound|cannot find|unable to find|does not contain|do not contain|no (?:technical )?documentation|no (?:api-level )?parameter|parameters? (?:are|is) not (?:listed|present|available|found)|index\/landing page|navigation\/index page)/i
+const OFFICIAL_DOCUMENT_LINK_RE = /(?:https?:\/\/)?(?:help\.aliyun\.com|www\.alibabacloud\.com\/help)\//i
+const REMEDIATION_KNOWLEDGE_TRIGGER_RE = /(?:access\s*denied|accessdenied|authentication failed|permission denied|signature|签名|鉴权|权限|请求头|header|region-scoped|地域|x-[a-z0-9]+(?:-[a-z0-9]+)+)/i
 const SAFE_JQ_OPTIONS = new Set([
   "-c",
   "-e",
@@ -33,13 +45,49 @@ const SAFE_JQ_OPTIONS = new Set([
   "--sort-keys",
 ])
 
-function toolCapability(toolName: string): string {
+export function toolCapability(toolName: string): string {
   if (!toolName.startsWith("mcp__")) return toolName
   return toolName.split("__").at(-1) ?? toolName
 }
 
 export function isToolResultReader(toolName: string): boolean {
   return TOOL_RESULT_READERS.has(toolName)
+}
+
+function knowledgeReadPath(toolName: string, input: unknown): string {
+  if (toolName === "Read") return inputStringField(input, "file_path")
+  if (toolName === "Grep" || toolName === "Glob") return inputStringField(input, "path")
+  return ""
+}
+
+export function isKnowledgeReader(toolName: string, input: unknown): boolean {
+  if (!["Read", "Grep", "Glob"].includes(toolName)) return false
+  const path = knowledgeReadPath(toolName, input)
+  return path === "/loopat/context/knowledge" || path.startsWith("/loopat/context/knowledge/")
+}
+
+function isKnowledgeAccessAttempt(toolName: string, input: unknown): boolean {
+  if (isKnowledgeReader(toolName, input)) return true
+  return toolName === "Bash"
+    && inputStringField(input, "command").includes("/loopat/context/knowledge")
+}
+
+export function isDocumentationLookupMiss(toolName: string, result: unknown): boolean {
+  const text = typeof result === "string" ? result : JSON.stringify(result ?? "")
+  if (toolName === "WebSearch") {
+    // The configured search tool occasionally returns only a narration of a
+    // planned search. Without an official result URL there is nothing valid
+    // for WebFetch to open, so repeating query variants cannot add evidence.
+    return !OFFICIAL_DOCUMENT_LINK_RE.test(text)
+  }
+  if (toolName !== "WebFetch") return false
+  return DOCUMENTATION_MISS_RE.test(text)
+}
+
+export function requiresRemediationKnowledgeLookup(toolName: string, result: unknown): boolean {
+  if (toolCapability(toolName) !== "trace_request" && toolCapability(toolName) !== "trace_query") return false
+  const text = typeof result === "string" ? result : JSON.stringify(result ?? "")
+  return REMEDIATION_KNOWLEDGE_TRIGGER_RE.test(text)
 }
 
 function inputStringField(input: unknown, field: string): string {
@@ -215,6 +263,33 @@ function toolResultReadDenial(toolName: string, input: unknown, loopId?: string)
   return null
 }
 
+function knowledgeReadDenial(toolName: string, input: unknown): string | null {
+  if (!["Read", "Grep", "Glob"].includes(toolName)) {
+    return `${toolName} cannot access the knowledge repository. Use Read, Grep or Glob.`
+  }
+  const path = knowledgeReadPath(toolName, input)
+  if (!path || path.includes("\0") || path.split("/").includes("..")) {
+    return `${toolName} must use a non-traversing path under /loopat/context/knowledge.`
+  }
+  const root = "/loopat/context/knowledge"
+  if (path !== root && !path.startsWith(`${root}/`)) {
+    return `${toolName} may only inspect the mounted knowledge repository.`
+  }
+  if (toolName === "Read" && path === root) {
+    return "Read requires a file inside /loopat/context/knowledge."
+  }
+  if (toolName === "Grep" && !inputStringField(input, "pattern").trim()) {
+    return "Grep requires a non-empty knowledge search pattern."
+  }
+  if (toolName === "Glob") {
+    const pattern = inputStringField(input, "pattern")
+    if (!pattern || pattern.includes("..") || pattern.startsWith("/")) {
+      return "Knowledge Glob patterns must be relative and cannot traverse parent directories."
+    }
+  }
+  return null
+}
+
 /**
  * Returns a denial message when an A2A turn-level execution policy blocks a
  * tool call. `deniedTools` blocks exact tool names, `allowedTools` optionally
@@ -240,14 +315,50 @@ export function executionPolicyDenial(
   if (typeof policy.maxToolCalls === "number" && toolCallNumber > policy.maxToolCalls) {
     return `Turn tool budget exceeded (${policy.maxToolCalls}). Stop exploring and answer from collected evidence.`
   }
+  const capability = toolCapability(toolName)
+  if (
+    policy.requiredInitialToolCapability
+    && !scope.acceptedToolCapabilities?.includes(policy.requiredInitialToolCapability)
+  ) {
+    if (capability !== policy.requiredInitialToolCapability) {
+      return `Call ${policy.requiredInitialToolCapability} before any other tool. Do not invent or inspect a tool-result path before that call returns.`
+    }
+    for (const [key, expected] of Object.entries(policy.requiredInitialToolInput ?? {})) {
+      const actual = input && typeof input === "object" && !Array.isArray(input)
+        ? (input as Record<string, unknown>)[key]
+        : undefined
+      if (actual !== expected) {
+        return `${policy.requiredInitialToolCapability} requires ${key}=${JSON.stringify(expected)} on its initial call. Retry it once with the required input.`
+      }
+    }
+  }
+  if (
+    policy.stopDocumentationLookupAfterMiss
+    && DOCUMENTATION_TOOLS.has(toolName)
+    && (scope.documentationLookupMisses ?? 0) > 0
+  ) {
+    return "An official documentation lookup already returned a 404, index page, or no matching parameter. Stop guessing alternate URLs and answer with the evidence gap."
+  }
   if (policy.deniedTools?.includes(toolName)) {
     return `${toolName} is not allowed by the current A2A execution policy. Use the routed tool and existing evidence.`
   }
-  const capability = toolCapability(toolName)
   if (policy.deniedToolCapabilities?.includes(capability)) {
     return `${capability} is not allowed by the current A2A execution policy. Use a customer-safe diagnostic capability or answer from collected evidence.`
   }
-  if (policy.toolResultReadOnly && isToolResultReader(toolName)) {
+  if (policy.knowledgeReadOnly && isKnowledgeAccessAttempt(toolName, input)) {
+    if (policy.maxKnowledgeReadCalls !== undefined && policy.maxKnowledgeReadCalls <= 0) {
+      return `Invalid maxKnowledgeReadCalls value (${policy.maxKnowledgeReadCalls}). Stop reading knowledge and answer from collected evidence.`
+    }
+    if (
+      typeof policy.maxKnowledgeReadCalls === "number"
+      && typeof scope.knowledgeReadCallNumber === "number"
+      && scope.knowledgeReadCallNumber > policy.maxKnowledgeReadCalls
+    ) {
+      return `Knowledge read budget exceeded (${policy.maxKnowledgeReadCalls}). Stop searching and answer from collected evidence.`
+    }
+    const denial = knowledgeReadDenial(toolName, input)
+    if (denial) return denial
+  } else if (policy.toolResultReadOnly && isToolResultReader(toolName)) {
     if (policy.maxToolResultReadCalls !== undefined && policy.maxToolResultReadCalls <= 0) {
       return `Invalid maxToolResultReadCalls value (${policy.maxToolResultReadCalls}). Stop reading tool results and answer from collected evidence.`
     }

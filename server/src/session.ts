@@ -1,10 +1,10 @@
-import { query, type Query, type SDKMessage, type SDKUserMessage, type PermissionMode as SdkPermissionMode, type PreToolUseHookInput, type StopHookInput } from "@anthropic-ai/claude-agent-sdk"
+import { query, type Query, type SDKMessage, type SDKUserMessage, type PermissionMode as SdkPermissionMode, type PostToolUseHookInput, type PreToolUseHookInput, type StopHookInput } from "@anthropic-ai/claude-agent-sdk"
 import type { WSContext } from "hono/ws"
 import { appendFile, readFile, readdir, rm, writeFile, mkdir } from "node:fs/promises"
 import { createWriteStream, mkdirSync, existsSync } from "node:fs"
 import { randomUUID } from "node:crypto"
 import { join } from "node:path"
-import { loopClaudeDir, loopDir, loopHistoryPath, personalSkillsDir, workspaceTeamSkillsDir } from "./paths"
+import { loopClaudeDir, loopContextKnowledge, loopDir, loopHistoryPath, personalSkillsDir, workspaceTeamSkillsDir } from "./paths"
 import { appendLoopUsage, appendLoopUsageClear, insertUsageDb, type UsageEntry } from "./usage"
 import { resolveSandboxClaudeBinary } from "./claude-binary"
 import { loadConfig, loadPersonalConfig, parseDefault, getModelByTier, pickProvider, type ProviderConfig } from "./config"
@@ -20,7 +20,19 @@ import { tracer, withSpan } from "./tracer"
 import { recordEvent, classifyToolUse, updateToolResult } from "./tool-events"
 import { SpanStatusCode, type Span } from "@opentelemetry/api"
 import { maybeAutoName } from "./auto-name"
-import { executionPolicyDenial, isToolResultReader, type TurnExecutionPolicy } from "./turn-execution-policy"
+import {
+  executionPolicyDenial,
+  isDocumentationLookupMiss,
+  isKnowledgeReader,
+  isToolResultReader,
+  requiresRemediationKnowledgeLookup,
+  toolCapability,
+  type TurnExecutionPolicy,
+} from "./turn-execution-policy"
+import {
+  findCuratedKnowledgeEvidence,
+  prependCuratedKnowledgeEvidence,
+} from "./a2a-knowledge-evidence"
 
 // Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
 // reads stream-json from stdin and writes canned messages back) so we can
@@ -351,6 +363,13 @@ class LoopSession {
   private currentExecutionPolicy: TurnExecutionPolicy | undefined
   private currentToolCalls = 0
   private currentToolResultReadCalls = 0
+  private currentKnowledgeReadCalls = 0
+  private currentDocumentationLookupMisses = 0
+  private currentRemediationKnowledgeRequired = false
+  private currentInjectedKnowledgeEvidence = false
+  private readonly currentInjectedKnowledgeByToolUseId = new Map<string, string>()
+  private readonly currentAcceptedToolCapabilities = new Set<string>()
+  private readonly currentToolNames = new Map<string, string>()
   /** Per-request IP-wait override (ms). Set by sendUserText when the caller
    *  is A2A (short timeout — their client gives up fast); cleared by
    *  ensureStarted after one use so subsequent turns use the default. PTY/SDK
@@ -912,12 +931,16 @@ class LoopSession {
               const pi = input as PreToolUseHookInput
               const policy = this.currentExecutionPolicy
               this.currentToolCalls += 1
-              if (policy?.toolResultReadOnly && isToolResultReader(pi.tool_name)) {
-                this.currentToolResultReadCalls += 1
-              }
+              const knowledgeRead = !!policy?.knowledgeReadOnly && isKnowledgeReader(pi.tool_name, pi.tool_input)
+              const toolResultRead = !knowledgeRead && !!policy?.toolResultReadOnly && isToolResultReader(pi.tool_name)
+              const nextKnowledgeReadCalls = this.currentKnowledgeReadCalls + (knowledgeRead ? 1 : 0)
+              const nextToolResultReadCalls = this.currentToolResultReadCalls + (toolResultRead ? 1 : 0)
               const denial = executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls, {
                 loopId,
-                toolResultReadCallNumber: this.currentToolResultReadCalls,
+                toolResultReadCallNumber: nextToolResultReadCalls,
+                knowledgeReadCallNumber: nextKnowledgeReadCalls,
+                documentationLookupMisses: this.currentDocumentationLookupMisses,
+                acceptedToolCapabilities: [...this.currentAcceptedToolCapabilities],
               })
               if (denial) {
                 return {
@@ -928,6 +951,9 @@ class LoopSession {
                   },
                 }
               }
+              this.currentKnowledgeReadCalls = nextKnowledgeReadCalls
+              this.currentToolResultReadCalls = nextToolResultReadCalls
+              this.currentAcceptedToolCapabilities.add(toolCapability(pi.tool_name))
               if (!policy && a2aRestricted && isA2ARestrictedSlsTool(pi.tool_name)) {
                 return {
                   hookSpecificOutput: {
@@ -938,6 +964,47 @@ class LoopSession {
                 }
               }
               return { continue: true }
+            }],
+          }],
+          PostToolUse: [{
+            hooks: [async (input) => {
+              const pi = input as PostToolUseHookInput
+              const needsRemediationKnowledge = requiresRemediationKnowledgeLookup(pi.tool_name, pi.tool_response)
+              if (this.currentExecutionPolicy?.label?.startsWith("a2a-route:")) {
+                const responseLength = typeof pi.tool_response === "string"
+                  ? pi.tool_response.length
+                  : JSON.stringify(pi.tool_response ?? "").length
+                console.log(
+                  `[a2a-evidence] post-tool loop=${loopId.slice(0, 8)} capability=${toolCapability(pi.tool_name)} response_bytes=${responseLength} remediation=${needsRemediationKnowledge}`,
+                )
+              }
+              if (
+                !this.currentExecutionPolicy?.knowledgeReadOnly
+                || this.currentInjectedKnowledgeEvidence
+                || !["trace_request", "trace_query"].includes(toolCapability(pi.tool_name))
+                || !needsRemediationKnowledge
+              ) {
+                return { continue: true }
+              }
+              const evidence = await findCuratedKnowledgeEvidence(
+                loopContextKnowledge(loopId),
+                pi.tool_response,
+              )
+              if (!evidence) return { continue: true }
+              this.currentInjectedKnowledgeEvidence = true
+              this.currentRemediationKnowledgeRequired = false
+              this.currentInjectedKnowledgeByToolUseId.set(pi.tool_use_id, evidence.context)
+              console.log(
+                `[a2a-evidence] injected loop=${loopId.slice(0, 8)} source=${evidence.source} matches=${evidence.matchedIdentifiers.join(",")}`,
+              )
+              return {
+                hookSpecificOutput: {
+                  hookEventName: "PostToolUse" as const,
+                  additionalContext: evidence.context,
+                  updatedToolOutput: prependCuratedKnowledgeEvidence(pi.tool_response, evidence.context),
+                  updatedMCPToolOutput: prependCuratedKnowledgeEvidence(pi.tool_response, evidence.context),
+                },
+              }
             }],
           }],
           Stop: [{
@@ -1171,6 +1238,7 @@ class LoopSession {
             if (DEBUG) console.error(`[sdk:${tag}] assistant msg timestamp="${(msg as any).timestamp}" _ts="${(msg as any)._ts}" parsed=${_msgTs} safeTs=${safeTs} now=${Date.now()}`)
             for (const b of content) {
               if (b && b.type === "tool_use" && typeof b.name === "string") {
+                if (typeof b.id === "string") this.currentToolNames.set(b.id, b.name)
                 const { bucket, evkey } = classifyToolUse(b.name, b.input)
                 recordEvent({ loopId: this.id, user: this.traceUser, profiles: this.traceProfiles, turnId: this.traceTurnId, seq: this.traceSeq++, type: "tool_use", tool: b.name, bucket, evkey, toolUseId: b.id, ts: safeTs })
               }
@@ -1187,7 +1255,20 @@ class LoopSession {
             if (DEBUG) console.error(`[sdk:${tag}] user msg timestamp="${(msg as any).timestamp}" parsed=${_msgTs} safeTs=${safeTs} now=${Date.now()}`)
             for (const b of content) {
               if (b && b.type === "tool_result" && typeof b.tool_use_id === "string") {
+                const injectedKnowledge = this.currentInjectedKnowledgeByToolUseId.get(b.tool_use_id)
+                if (injectedKnowledge) {
+                  b.content = prependCuratedKnowledgeEvidence(b.content, injectedKnowledge)
+                  this.currentInjectedKnowledgeByToolUseId.delete(b.tool_use_id)
+                }
                 const rc = typeof b.content === "string" ? b.content : JSON.stringify(b.content ?? "")
+                const resultToolName = this.currentToolNames.get(b.tool_use_id) ?? ""
+                if (isDocumentationLookupMiss(resultToolName, rc)) {
+                  this.currentDocumentationLookupMisses += 1
+                }
+                if (requiresRemediationKnowledgeLookup(resultToolName, rc)) {
+                  this.currentRemediationKnowledgeRequired = true
+                }
+                this.currentToolNames.delete(b.tool_use_id)
                 updateToolResult(b.tool_use_id, b.is_error === true, rc.slice(0, 8192), safeTs)
               }
             }
@@ -1828,6 +1909,13 @@ class LoopSession {
     this.currentExecutionPolicy = executionPolicy
     this.currentToolCalls = 0
     this.currentToolResultReadCalls = 0
+    this.currentKnowledgeReadCalls = 0
+    this.currentDocumentationLookupMisses = 0
+    this.currentRemediationKnowledgeRequired = false
+    this.currentInjectedKnowledgeEvidence = false
+    this.currentInjectedKnowledgeByToolUseId.clear()
+    this.currentAcceptedToolCapabilities.clear()
+    this.currentToolNames.clear()
     if (permissionMode && permissionMode !== this.currentPermissionMode) {
       this.currentPermissionMode = permissionMode
       patchLoopMeta(this.id, { config: { permission_mode: permissionMode } }).catch(() => {})

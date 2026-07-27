@@ -32,7 +32,7 @@ describe("prepareA2ATurn", () => {
     expect(prepareA2ATurn({ text, source: "other", importParts: [] }, { a2aRouterEnabled: true }).text).toBe(text)
   })
 
-  test("leaves general routed turns to the baseline A2A boundary", () => {
+  test("routes access configuration through versioned documentation evidence", () => {
     const text = "解释一下 AccessKey 怎么配置"
     const prepared = prepareA2ATurn({
       text,
@@ -45,8 +45,9 @@ describe("prepareA2ATurn", () => {
       a2aRouterRolloutPercent: 100,
     })
 
-    expect(prepared.text).toBe(text)
-    expect(prepared.route).toBeUndefined()
+    expect(prepared.text).toContain(text)
+    expect(prepared.route?.intent).toBe("integration_config")
+    expect(prepared.route?.executionPolicy?.allowedTools).toEqual(["WebSearch", "WebFetch"])
     expect(prepared.audience).toBe("customer")
   })
 })

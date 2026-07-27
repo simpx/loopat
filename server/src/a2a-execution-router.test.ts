@@ -216,12 +216,20 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy?.allowedTools).toEqual(["Bash", "Read", "Grep", "Glob"])
     expect(route.executionPolicy?.toolResultReadOnly).toBe(true)
     expect(route.executionPolicy?.maxToolResultReadCalls).toBe(2)
+    expect(route.executionPolicy?.knowledgeReadOnly).toBe(true)
+    expect(route.executionPolicy?.maxKnowledgeReadCalls).toBe(2)
+    expect(route.executionPolicy?.requiredInitialToolCapability).toBe("trace_request")
+    expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: true, merge_log: true })
     expect(route.executionPolicy?.effort).toBe("low")
+    expect(route.prompt).toContain("one exact Grep")
+    expect(route.prompt).toContain("/loopat/context/knowledge")
+    expect(route.prompt).toContain("specific remediation is unverified")
     expect(route.prompt).toContain("ClientDisconnect and LastPacketFailure as downstream observations")
     expect(route.prompt).toContain("abnormal node with the greatest duration")
     expect(route.prompt).toContain("first 10 raw log entries")
     expect(route.prompt).toContain("never query keys afterward")
-    expect(route.prompt).toContain("After the second Bash/Read/Grep/Glob call")
+    expect(route.prompt).toContain("After the second current-loop tool-result Bash/Read/Grep/Glob call")
+    expect(route.prompt).toContain("separate two-call /loopat/context/knowledge budget remains available")
     expect(route.prompt).toContain("Successful inference nodes alone do not prove")
     expect(route.prompt).toContain("at most 300 Chinese characters")
     expect(route.prompt).toContain("发起断连的根因无法验证")
@@ -292,6 +300,50 @@ describe("routeA2ATurn", () => {
     expect(route.audience).toBe("customer")
     expect(route.profile).toBe("customer-support-diagnostics")
     expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
+  })
+
+  test("routes model behavior help to authoritative product evidence", () => {
+    const route = routeA2ATurn("FunASR 双声道为什么会把两句话合并？", {
+      skillId: "model_behavior_help",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("product_behavior")
+    expect(route.audience).toBe("customer")
+    expect(route.prompt).toContain("Execution template: customer-safe product behavior")
+    expect(route.prompt).toContain("successful request only proves execution status")
+    expect(route.executionPolicy?.allowedTools).toEqual(["WebSearch", "WebFetch"])
+    expect(route.executionPolicy?.deniedTools).not.toContain("WebSearch")
+  })
+
+  test("routes behavior questions with request ids to the mixed evidence path", () => {
+    const id = "46705f9a-4a17-473b-b388-a78e5680032a"
+    const route = routeA2ATurn(`请求 ${id} 执行成功，但 FunASR 双声道断句被合并，是什么原因？`, {
+      skillId: "model_behavior_help",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("mixed")
+    expect(route.params.requestIds).toEqual([id])
+    expect(route.prompt).toContain("runtime plus product behavior")
+    expect(route.prompt).toContain("Trace success cannot establish why")
+    expect(route.executionPolicy?.allowedToolCapabilities).toContain("trace_request")
+    expect(route.executionPolicy?.allowedTools).toContain("WebFetch")
+    expect(route.executionPolicy?.deniedToolCapabilities).toContain("sls_query")
+  })
+
+  test("routes access configuration help to versioned parameter evidence", () => {
+    const route = routeA2ATurn("disfluency_removal_enabled 应该怎么设置？", {
+      skillId: "access_config_help",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("integration_config")
+    expect(route.prompt).toContain("version-matched official parameter contract")
+    expect(route.executionPolicy?.allowedTools).toEqual(["WebSearch", "WebFetch"])
   })
 
   test("falls back when required parameters are missing", () => {
