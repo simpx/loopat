@@ -1252,22 +1252,17 @@ class LoopSession {
           this.markSdkExitExpected?.()
           killSdkClaudeInContainer(this.id, "SIGKILL", this.sdkPidfile ?? undefined).catch(() => {})
           resultReceived = true
-          // Final settled context for the turn. Prefer the last per-call
-          // measurement captured from message_delta above — result.usage is
+          // Final settled context for the turn: use only the last per-call
+          // measurement captured from message_delta above. result.usage is
           // the turn's cumulative billing ledger (per-call inputs summed
-          // across num_turns calls), so on a multi-tool turn it can read
-          // ~350k against a 200k window and pin the pie at 100%. Only for
-          // single-call turns (num_turns <= 1) does the ledger equal the
-          // real context, so it may serve as fallback when no delta usage
-          // arrived. All-zero usage (local-command turns like /context make
-          // no API call) never pushes, so it can't wipe the last real value.
+          // across the turn's calls), never a window snapshot — on a
+          // multi-tool turn it double-counts the shared prefix and would pin
+          // the pie at 100%, so it is not consulted here at all. If no delta
+          // usage was captured this turn (e.g. a local-command turn like
+          // /context that makes no API call), we push nothing and keep the
+          // last real value on screen.
           {
-            const ru = (msg as any).usage
-            const billing = ru
-              ? (ru.input_tokens ?? 0) + (ru.cache_read_input_tokens ?? 0) + (ru.cache_creation_input_tokens ?? 0)
-              : 0
-            const numTurns = typeof (msg as any).num_turns === "number" ? (msg as any).num_turns : 0
-            const settled = this.lastDeltaContextTokens ?? (numTurns <= 1 ? billing : 0)
+            const settled = this.lastDeltaContextTokens ?? 0
             if (settled > 0) this.pushContextUsage(settled)
             this.lastDeltaContextTokens = null
           }
