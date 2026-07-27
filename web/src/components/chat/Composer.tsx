@@ -93,15 +93,14 @@ export default function Composer({ pickedFile, editorSelection }: { pickedFile?:
   const composerText = useAuiState((s) => s.composer.text);
 
   const { provider, permissionMode, setPermissionMode, enqueueMessage, queue, clearQueue, removeFromQueue, loopId, contextUsage, contextTokens, cumulativeTokens, getStreamingTokenCount, getWaitingForResponse, suppressSlashRef, goal, setGoal, goalStatus, completeGoal, backgroundTasks } = useLoopRuntimeExtra();
-  // Provider contextWindow is resolved from user config (per-model > per-provider > 200k default).
-  // SDK contextUsage.maxTokens comes from the CLI's own model table, which defaults to 200k for
-  // models it doesn't explicitly know. Prefer the user-configured value; fall back to SDK only
-  // when provider config is absent or equals the 200k default.
+  // Mirror the SDK/CLI's own context window — exactly what /context shows. The
+  // SDK window is what actually governs auto-compact; the configured provider
+  // window is only a fallback for before the SDK has reported.
   const providerWindow = provider?.contextWindow;
   const sdkWindow = contextUsage?.maxTokens;
   const contextWindow =
-    (providerWindow && providerWindow !== FALLBACK_CONTEXT_WINDOW) ? providerWindow
-    : sdkWindow || providerWindow || FALLBACK_CONTEXT_WINDOW;
+    (sdkWindow && sdkWindow > 0) ? sdkWindow
+    : (providerWindow && providerWindow > 0 ? providerWindow : FALLBACK_CONTEXT_WINDOW);
   // Prefer SDK-precise totalTokens when it looks realistic (>= 100 — even a bare
   // system prompt is thousands of tokens). Fall back to streaming/replay-derived
   // contextTokens when the SDK hasn't reported, reports 0, or returns a tiny

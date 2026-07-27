@@ -1408,11 +1408,18 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
             if (u && typeof u.input_tokens === "number" && typeof u.output_tokens === "number") {
               tokenUsageRef.current += u.input_tokens + u.output_tokens
               setTokenUsageVersion((v) => v + 1)
-              // input_tokens is the context-window usage for this request.
-              contextTokensRef.current = u.input_tokens
-              setContextTokensVersion((v) => v + 1)
-              // Request precise context usage from SDK after each main-model turn.
-              try { wsRef.current?.send(JSON.stringify({ type: "get_context_usage" })) } catch {}
+              // Context-window usage is NOT taken from result.usage: it is the
+              // turn's cumulative billing ledger (per-call inputs summed across
+              // the turn), which double-counts the shared prefix on multi-tool
+              // turns and would pin the pie at 100% — and on error turns some
+              // gateways fabricate an inflated cache_read here. The real
+              // per-call context size is already captured from each main-model
+              // message_delta stream event above, and the authoritative value
+              // also arrives via the server's settled context_usage push. So we
+              // only accumulate the billing counter here and touch contextTokens
+              // nowhere. (Mirrors the server dropping its result.usage fallback.)
+              // No get_context_usage poll here either — the server pushes a
+              // settled context_usage broadcast alongside every result.
             }
             // Reset live streaming counters — the turn is complete.
             streamingInputRef.current = 0
@@ -1450,6 +1457,11 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
               return [...prev, { id: uuid, role: "user", content: asContentArray(content), parent_tool_use_id: parentId }]
             })
           } catch {}
+          // No mid-turn get_context_usage polling: each poll runs the SDK's
+          // full /context analysis, which fires count_tokens + fallback probes
+          // upstream (404/429 storms on gateways without count_tokens). The
+          // pie updates once per turn via the server's settled context_usage
+          // push at result time; live growth is tracked by streaming counters.
         } else if (m?.type === "assistant" && m.message?.content) {
           // upsert by uuid so the streaming partial gets replaced cleanly.
           // Fallback: if the full message uuid doesn't match the stream_event
@@ -1508,12 +1520,20 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
           const ev = m?.event
           if (ev?.type === "message_start") {
             if (!loadingHistoryRef.current) setRunning(true)
-            streamingInputRef.current = ev?.message?.usage?.input_tokens ?? 0
+            const usage = ev?.message?.usage
+            streamingInputRef.current = usage?.input_tokens ?? 0
             streamingTokensRef.current = streamingInputRef.current
-            contextTokensRef.current = streamingInputRef.current
             waitingForResponseRef.current = true
             setStreamingTokensVersion((v) => v + 1)
-            setContextTokensVersion((v) => v + 1)
+            // NOTE: we deliberately do NOT sample context usage here, nor seed
+            // the pie's contextTokensRef from message_start.usage. On the bailian
+            // gateway, message_start carries an inflated stream-start estimate of
+            // input_tokens (measured ~168-178k vs the real ~119k reported at
+            // completion), so sampling here made the pie flicker up to ~84% for a
+            // single frame before settling back to ~60%. The SDK formula
+            // (input + cache_read + cache_creation) is correct; the problem was
+            // reading it mid-stream. The pie is refreshed only at settled points:
+            // main-model tool_result and result (below).
           } else if (ev?.type === "message_delta") {
             const u = ev?.usage
             if (u && typeof u.output_tokens === "number") {
@@ -1521,6 +1541,19 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
               streamingTokensRef.current = streamingInputRef.current + u.output_tokens
               streamingOutputRef.current = cumulativeOutputTokensRef.current
               setStreamingTokensVersion((v) => v + 1)
+            }
+            // Per-call settled context: message_delta carries the finished
+            // call's real usage (input = uncached delta + cache tokens =
+            // cached prefix). Update the pie's fallback source so it climbs
+            // between tool rounds. The authoritative value still arrives via
+            // the server's context_usage push.
+            if (u && typeof u.input_tokens === "number") {
+              const settled =
+                u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
+              if (settled > 0) {
+                contextTokensRef.current = settled
+                setContextTokensVersion((v) => v + 1)
+              }
             }
           } else if (ev?.type === "content_block_delta") {
             waitingForResponseRef.current = false
