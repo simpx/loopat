@@ -1,7 +1,11 @@
 import { describe, expect, test } from "bun:test"
 import type { A2AExecutionIntent, A2AExecutionRoute } from "./a2a-execution-router"
 import { A2AEvidenceCollector, applyA2AAnswerEvidenceGate } from "./a2a-evidence-gate"
-import { CURATED_KNOWLEDGE_MARKER } from "./a2a-knowledge-evidence"
+import {
+  CURATED_KNOWLEDGE_END_MARKER,
+  CURATED_KNOWLEDGE_MARKER,
+  prependCuratedKnowledgeEvidence,
+} from "./a2a-knowledge-evidence"
 
 function route(intent: A2AExecutionIntent): A2AExecutionRoute {
   return {
@@ -68,6 +72,7 @@ describe("A2A answer evidence gate", () => {
 
     expect(result.action).toBe("pass")
     expect(result.evidence.hasDirectFailureSignal).toBe(true)
+    expect(result.evidence.hasCausalEvidence).toBe(true)
   })
 
   test("downgrades request remediation that is not backed by matching knowledge", () => {
@@ -146,7 +151,7 @@ describe("A2A answer evidence gate", () => {
         "runtime_failure: status_code=403; error_code=accessdenied; error_code=x-dashscope-datainspection",
         "matched_identifiers: accessdenied, x-dashscope-datainspection",
         "For Header.AccessDenied on x-dashscope-datainspection, check whether a region-scoped signature token was reused across regions.",
-        "[/Loopat curated remediation evidence]",
+        CURATED_KNOWLEDGE_END_MARKER,
       ].join("\n"),
     )
 
@@ -172,7 +177,7 @@ describe("A2A answer evidence gate", () => {
         CURATED_KNOWLEDGE_MARKER,
         "runtime_failure: status_code=403; error_code=accessdenied; error_code=x-dashscope-datainspection",
         "For Header.AccessDenied on x-dashscope-datainspection, re-sign the region-scoped token in the target region.",
-        "[/Loopat curated remediation evidence]",
+        CURATED_KNOWLEDGE_END_MARKER,
       ].join("\n"),
     )
 
@@ -405,5 +410,128 @@ describe("A2A answer evidence gate", () => {
     )
     expect(result.action).toBe("pass")
     expect(result.evidence.hasDirectFailureSignal).toBe(true)
+  })
+
+  test("downgrades the real LastPacketFailure responsibility overreach", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-last-packet-failure",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "problem-request", fast_mode: true, merge_log: true },
+      prependCuratedKnowledgeEvidence(
+        {
+          status_code: 500,
+          error_code: "InternalError",
+          error_message: "Receive batching backend response failed!",
+          terminal_status: { type: "LastPacketFailure" },
+          output_tokens: 7410,
+          response_chunks: 200,
+        },
+        [
+          CURATED_KNOWLEDGE_MARKER,
+          "matched_identifiers: internalerror, 500",
+          "usage_boundary: remediation only; do not infer unobserved responsibility.",
+          CURATED_KNOWLEDGE_END_MARKER,
+        ].join("\n"),
+      ),
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      [
+        "**根因**：Chat 层与 Decode 层之间的 batching 后端响应接收失败。",
+        "这是一个平台侧问题，与客户端无关。",
+      ].join("\n"),
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("downstream_observation_without_upstream_root")
+    expect(result.reasons).toContain("missing_responsibility_evidence")
+    expect(result.evidence.terminalObservations).toEqual(["LastPacketFailure"])
+    expect(result.evidence.hasUpstreamCallerRootEvidence).toBe(false)
+    expect(result.text).toContain("发起断连的具体根因及责任归属无法验证")
+    expect(result.text).not.toContain("与客户端无关")
+  })
+
+  test("passes a factual downstream observation without assigning a cause", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-observation-only",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-observation-only" },
+      {
+        status_code: 500,
+        status: { type: "ClientDisconnect" },
+      },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "Trace 显示下游终态为 ClientDisconnect；当前没有上游根 Span，无法验证断连发起方。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.terminalObservations).toEqual(["ClientDisconnect"])
+  })
+
+  test("allows attribution when an upstream caller root span proves initiation", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-upstream-root",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-upstream-root" },
+      {
+        terminal_status: { type: "LastPacketFailure" },
+        root_cause: "caller_timeout",
+        responsibility: "upstream caller",
+        spans: [{
+          role: "upstream caller root span",
+          status: "caller_timeout",
+          timeout_ms: 30_000,
+        }],
+      },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "根因是上游调用方超时，责任在调用方；上游调用方根 Span 记录了 caller_timeout。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.hasUpstreamCallerRootEvidence).toBe(true)
+    expect(result.evidence.hasResponsibilityEvidence).toBe(true)
+  })
+
+  test("does not treat identifiers from the raw Trace as curated knowledge", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-curated-boundary",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-curated-boundary" },
+      prependCuratedKnowledgeEvidence(
+        {
+          status: { type: "LastPacketFailure" },
+          component: "batching-backend",
+          model: "qwen3.6-plus",
+        },
+        [
+          CURATED_KNOWLEDGE_MARKER,
+          "matched_identifiers: internalerror, 500",
+          CURATED_KNOWLEDGE_END_MARKER,
+        ].join("\n"),
+      ),
+    )
+
+    const evidence = collector.summarize()
+    expect(evidence.hasAuthoritativeKnowledgeEvidence).toBe(true)
+    expect(evidence.knowledgeIdentifiers).not.toContain("batching-backend")
+    expect(evidence.knowledgeIdentifiers).not.toContain("qwen3.6-plus")
   })
 })

@@ -1,6 +1,6 @@
 import type { A2AExecutionRoute } from "./a2a-execution-router"
 import { isDocumentationLookupMiss, isKnowledgeReader } from "./turn-execution-policy"
-import { CURATED_KNOWLEDGE_MARKER } from "./a2a-knowledge-evidence"
+import { extractCuratedKnowledgeEvidence } from "./a2a-knowledge-evidence"
 
 type ToolEvidence = {
   name: string
@@ -14,8 +14,13 @@ export type A2AEvidenceSummary = {
   successfulTools: number
   hasTraceEvidence: boolean
   hasRuntimeEvidence: boolean
+  hasRuntimeFailureEvidence: boolean
   traceSuccessOnly: boolean
   hasDirectFailureSignal: boolean
+  hasCausalEvidence: boolean
+  hasResponsibilityEvidence: boolean
+  hasUpstreamCallerRootEvidence: boolean
+  terminalObservations: string[]
   hasAuthoritativeProductEvidence: boolean
   hasAuthoritativeKnowledgeEvidence: boolean
   hasRecommendationEvidence: boolean
@@ -37,11 +42,17 @@ const OFFICIAL_SOURCE_RE = /(?:https?:\/\/)?(?:help\.aliyun\.com|www\.alibabaclo
 const SUCCESS_RE = /\b(?:success|succeeded|completed|complete|ok|normal|passed|200|2\d\d)\b/i
 const FAILURE_RE = /\b(?:429|5\d\d|failed|failure|error|timeout|timed[_ -]?out|throttl|ratequota|burst(?:rate)?|allocationquota|reject(?:ed|_reason)?|cancelled|disconnect)\b/i
 const CAUSE_FIELD_RE = /^(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|status_?code|status_?name|diagnosis|responsibility)$/i
+const CAUSAL_FIELD_RE = /^(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|diagnosis)$/i
+const RESPONSIBILITY_FIELD_RE = /^(?:responsibility|responsible_?(?:party|component)|initiated_?by|caused_?by|owner)$/i
 const RECOMMENDATION_FIELD_RE = /^(?:next_?action|recommendation|remediation|suggestion)$/i
 
 const DEFINITE_CAUSE_RE = /(?:根因|直接原因|具体原因)\s*(?:是|为|在于|[:：])|(?:原因是|原因在于)|(?:由于|因为).{0,80}(?:导致|造成)/s
 const UNSUPPORTED_LIKELY_CAUSE_RE = /(?:最可能|大概率|基本可以判断|推测|倾向于).{0,40}(?:原因|根因|导致|造成)|(?:原因|根因).{0,12}(?:可能是|大概率是)/
-const RESPONSIBILITY_RE = /(?:非|不是)(?:平台|服务端)(?:侧)?(?:问题|故障)|(?:平台|服务端)(?:侧)?(?:无|没有)(?:问题|故障)|(?:客户端|客户侧|调用方)(?:问题|根因|导致|造成)/
+const RESPONSIBILITY_RE = /(?:非|不是)(?:平台|服务端|客户端|客户侧|调用方)(?:侧)?(?:问题|故障|责任)|(?:平台|服务端|客户端|客户侧|调用方)(?:侧)?(?:无|没有)(?:问题|故障|责任)|(?:平台|服务端|客户端|客户侧|调用方)(?:侧)?(?:问题|故障|责任|根因|导致|造成)|与(?:平台|服务端|客户端|客户侧|调用方)(?:侧)?无关|责任(?:在于|属于|归于|归属|是|为)/
+const TERMINAL_OBSERVATION_RE = /\b(?:LastPacketFailure|ClientDisconnect)\b/gi
+const UPSTREAM_ROOT_SCOPE_RE = /(?:upstream|caller|调用方|上游).{0,80}(?:root[_ -]?span|根\s*span)|(?:root[_ -]?span|根\s*span).{0,80}(?:upstream|caller|调用方|上游)/i
+const UPSTREAM_INITIATION_RE = /\b(?:upstream|caller)[_-]?(?:timeout|cancel(?:led|ation)?|connection[_-]?(?:close|closed))\b|(?:timeout|cancel(?:led|ation)?|connection[_-]?(?:close|closed))[_-]?(?:by[_-]?)?(?:upstream|caller)\b|(?:上游|调用方).{0,80}(?:超时|取消|关闭连接|连接关闭)|(?:超时|取消|关闭连接|连接关闭).{0,80}(?:上游|调用方)/i
+const MISSING_UPSTREAM_ROOT_RE = /(?:未|没有|缺少|缺失|无|not|without|missing|absent).{0,40}(?:upstream|caller|调用方|上游).{0,40}(?:root[_ -]?span|根\s*span)|(?:upstream|caller|调用方|上游).{0,40}(?:root[_ -]?span|根\s*span).{0,40}(?:未|没有|缺少|缺失|无|not|without|missing|absent)/i
 const PARAMETER_ADVICE_RE = /(?:建议|需要|应当|可以|请)(?:将|把)?\s*(?:开启|启用|关闭|设置|修改|调整|增加|降低|调高|调低)?\s*(?:\*\*|`|["'“”])?[a-z][a-z0-9_.-]{2,}(?:\*\*|`|["'“”])?(?:\s*(?:=|设置为|修改为|调整为|为|到)\s*[^\s，。；]+)?/i
 const PRODUCT_RULE_RE = /(?:产品|模型|VAD|标点模型|端点检测|断句|声纹|双声道).{0,50}(?:一定|默认会|不会|只会|必然|就是|导致|造成)/i
 const CASE_PRODUCT_ATTRIBUTION_RE = /(?:问题|异常|现象|合句|断句).{0,24}(?:属于|归因于|源于|是).{0,30}(?:产品行为|模型行为|VAD|标点|端点检测)|(?:VAD|标点模型|端点检测|双声道).{0,50}(?:导致|造成|归因于|源于)/i
@@ -112,6 +123,15 @@ function parsedValue(value: unknown): unknown {
   }
 }
 
+function normalizeAnswerClaims(text: string): string {
+  return text
+    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
+    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
+    .replace(/<\/?[^>]+>/g, " ")
+    .replace(/[*_~`>#]/g, "")
+    .replace(/[ \t]+/g, " ")
+}
+
 function isFailureValue(value: unknown): boolean {
   if (value === null || value === undefined || value === false || value === 0) return false
   const text = safeString(value).trim()
@@ -119,21 +139,54 @@ function isFailureValue(value: unknown): boolean {
   return FAILURE_RE.test(text) || text.length > 0
 }
 
-function inspectStructuredEvidence(value: unknown): { failure: boolean; recommendation: boolean } {
+type RuntimeSemantics = {
+  failure: boolean
+  recommendation: boolean
+  causal: boolean
+  responsibility: boolean
+  upstreamCallerRoot: boolean
+  terminalObservations: Set<string>
+}
+
+function hasExplicitUpstreamCallerRootEvidence(text: string): boolean {
+  if (MISSING_UPSTREAM_ROOT_RE.test(text)) return false
+  if (!UPSTREAM_ROOT_SCOPE_RE.test(text)) return false
+  return UPSTREAM_INITIATION_RE.test(text)
+}
+
+function inspectStructuredEvidence(value: unknown): RuntimeSemantics {
   const root = parsedValue(value)
   let failure = false
   let recommendation = false
+  let causal = false
+  let responsibility = false
+  let upstreamCallerRoot = false
+  const terminalObservations = new Set<string>()
   const seen = new Set<unknown>()
   const visit = (current: unknown, depth: number) => {
     if (depth > 8 || current === null || current === undefined || seen.has(current)) return
-    if (typeof current !== "object") return
+    if (typeof current !== "object") {
+      const text = safeString(current)
+      for (const match of text.matchAll(TERMINAL_OBSERVATION_RE)) {
+        terminalObservations.add(match[0].toLowerCase() === "clientdisconnect" ? "ClientDisconnect" : "LastPacketFailure")
+      }
+      upstreamCallerRoot ||= hasExplicitUpstreamCallerRootEvidence(text)
+      return
+    }
     seen.add(current)
     if (Array.isArray(current)) {
       current.slice(0, 500).forEach((item) => visit(item, depth + 1))
       return
     }
+    const objectText = safeString(current)
+    for (const match of objectText.matchAll(TERMINAL_OBSERVATION_RE)) {
+      terminalObservations.add(match[0].toLowerCase() === "clientdisconnect" ? "ClientDisconnect" : "LastPacketFailure")
+    }
+    upstreamCallerRoot ||= hasExplicitUpstreamCallerRootEvidence(objectText)
     for (const [key, child] of Object.entries(current as Record<string, unknown>)) {
       if (CAUSE_FIELD_RE.test(key) && isFailureValue(child)) failure = true
+      if (CAUSAL_FIELD_RE.test(key) && isFailureValue(child)) causal = true
+      if (RESPONSIBILITY_FIELD_RE.test(key) && safeString(child).trim()) responsibility = true
       if (key === "status" && child && typeof child === "object" && !Array.isArray(child)) {
         const status = child as Record<string, unknown>
         if (["name", "message", "code"].some((field) => isFailureValue(status[field]))) failure = true
@@ -147,9 +200,21 @@ function inspectStructuredEvidence(value: unknown): { failure: boolean; recommen
   if (typeof root === "string") {
     const labeledFailure = root.match(/(?:root_?cause|error_?code|failure_?reason|reject_?reason|status_?name)\s*[:=]\s*["']?([^"',;\n}]+)/i)
     if (labeledFailure && isFailureValue(labeledFailure[1])) failure = true
+    const labeledCause = root.match(/(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|diagnosis)\s*[:=]\s*["']?([^"',;\n}]+)/i)
+    if (labeledCause && isFailureValue(labeledCause[1])) causal = true
+    const labeledResponsibility = root.match(/(?:responsibility|responsible_?(?:party|component)|initiated_?by|caused_?by|owner)\s*[:=]\s*["']?([^"',;\n}]+)/i)
+    if (labeledResponsibility?.[1]?.trim()) responsibility = true
     if (/(?:next_?action|recommendation|remediation)\s*[:=]/i.test(root)) recommendation = true
   }
-  return { failure, recommendation }
+  responsibility ||= upstreamCallerRoot
+  return {
+    failure,
+    recommendation,
+    causal,
+    responsibility,
+    upstreamCallerRoot,
+    terminalObservations,
+  }
 }
 
 function isDerivedTraceRead(record: ToolEvidence, hasTraceCall: boolean): boolean {
@@ -203,10 +268,18 @@ export class A2AEvidenceCollector {
     const runtimeRecords = successful.filter((record) => RUNTIME_TOOL_RE.test(record.name) || isDerivedTraceRead(record, hasTraceCall))
     let hasDirectFailureSignal = false
     let hasRecommendationEvidence = false
+    let hasCausalEvidence = false
+    let hasResponsibilityEvidence = false
+    let hasUpstreamCallerRootEvidence = false
+    const terminalObservations = new Set<string>()
     for (const record of runtimeRecords) {
       const inspected = inspectStructuredEvidence(record.output)
       hasDirectFailureSignal ||= inspected.failure
       hasRecommendationEvidence ||= inspected.recommendation
+      hasCausalEvidence ||= inspected.causal
+      hasResponsibilityEvidence ||= inspected.responsibility
+      hasUpstreamCallerRootEvidence ||= inspected.upstreamCallerRoot
+      inspected.terminalObservations.forEach((observation) => terminalObservations.add(observation))
     }
     const traceText = traceRecords.map((record) => safeString(record.output)).join("\n")
     const hasTraceEvidence = traceRecords.length > 0
@@ -225,30 +298,37 @@ export class A2AEvidenceCollector {
         && output.trim().length >= 40
         && !isDocumentationLookupMiss("WebFetch", output)
     })
-    const authoritativeKnowledgeRecords = successful.filter((record) => {
+    const authoritativeKnowledgeRecords = successful.flatMap((record) => {
       const output = safeString(record.output).trim()
       const explicitKnowledgeRead = isKnowledgeReader(record.name, record.input)
-      const injectedCuratedEvidence = TRACE_TOOL_RE.test(record.name)
-        && output.includes(CURATED_KNOWLEDGE_MARKER)
-      if (!explicitKnowledgeRead && !injectedCuratedEvidence) return false
-      return output.length >= 40 && !KNOWLEDGE_MISS_RE.test(output)
+      const curatedEvidence = TRACE_TOOL_RE.test(record.name)
+        ? extractCuratedKnowledgeEvidence(output)
+        : ""
+      const evidenceText = explicitKnowledgeRead ? output : curatedEvidence
+      if (!evidenceText || evidenceText.length < 40 || KNOWLEDGE_MISS_RE.test(evidenceText)) return []
+      return [{ evidenceText }]
     })
     const documentedParameters = parameterIdentifiers(
       authoritativeProductRecords.map((record) => safeString(record.output)).join("\n"),
     )
     const knowledgeIdentifiers = technicalIdentifiers(
-      authoritativeKnowledgeRecords.map((record) => safeString(record.output)).join("\n"),
+      authoritativeKnowledgeRecords.map(({ evidenceText }) => evidenceText).join("\n"),
     )
     const knowledgeRemediationSignals = remediationSignals(
-      authoritativeKnowledgeRecords.map((record) => safeString(record.output)).join("\n"),
+      authoritativeKnowledgeRecords.map(({ evidenceText }) => evidenceText).join("\n"),
     )
     return {
       toolCalls: records.length,
       successfulTools: successful.length,
       hasTraceEvidence,
       hasRuntimeEvidence: runtimeRecords.length > 0,
+      hasRuntimeFailureEvidence: hasDirectFailureSignal,
       traceSuccessOnly,
       hasDirectFailureSignal,
+      hasCausalEvidence,
+      hasResponsibilityEvidence,
+      hasUpstreamCallerRootEvidence,
+      terminalObservations: [...terminalObservations],
       hasAuthoritativeProductEvidence: authoritativeProductRecords.length > 0,
       hasAuthoritativeKnowledgeEvidence: authoritativeKnowledgeRecords.length > 0,
       hasRecommendationEvidence,
@@ -264,6 +344,13 @@ function safeFallback(
   evidence: A2AEvidenceSummary,
   reasons: string[],
 ): string {
+  if (reasons.includes("downstream_observation_without_upstream_root")) {
+    return [
+      "当前结论：下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的具体根因及责任归属无法验证。",
+      `已确认：Trace 的下游终态为 ${evidence.terminalObservations.join("、")}，这只能证明断连被观察到，不能证明由平台、客户端、网络或代理发起。`,
+      "下一步：请补充上游调用方根 Span 的超时、取消或连接关闭证据后再确认责任归属。",
+    ].join("\n")
+  }
   if (
     intent === "request_diagnosis"
     && reasons.some((reason) => [
@@ -311,9 +398,10 @@ export function applyA2AAnswerEvidenceGate(
   const evidence = collector.summarize()
   if (!route || !answer.trim()) return { text: answer, action: "pass", reasons: [], evidence }
 
-  const definiteCause = DEFINITE_CAUSE_RE.test(answer)
-  const unsupportedLikelyCause = UNSUPPORTED_LIKELY_CAUSE_RE.test(answer)
-  const responsibility = RESPONSIBILITY_RE.test(answer)
+  const normalizedClaims = normalizeAnswerClaims(answer)
+  const definiteCause = DEFINITE_CAUSE_RE.test(normalizedClaims)
+  const unsupportedLikelyCause = UNSUPPORTED_LIKELY_CAUSE_RE.test(normalizedClaims)
+  const responsibility = RESPONSIBILITY_RE.test(normalizedClaims)
   const parameterAdvice = PARAMETER_ADVICE_RE.test(answer)
   const productRule = PRODUCT_RULE_RE.test(answer)
   const caseProductAttribution = CASE_PRODUCT_ATTRIBUTION_RE.test(answer)
@@ -330,13 +418,36 @@ export function applyA2AAnswerEvidenceGate(
     (parameter) => !evidence.documentedParameters.includes(parameter),
   )
   const reasons: string[] = []
+  const diagnosisIntent = ["request_diagnosis", "model_availability", "ttft_comparison", "throttling_analysis", "mixed"].includes(route.intent)
+  const downstreamObservationWithoutRoot = evidence.terminalObservations.length > 0
+    && !evidence.hasUpstreamCallerRootEvidence
 
   if (
-    ["request_diagnosis", "model_availability", "ttft_comparison", "throttling_analysis", "mixed"].includes(route.intent)
+    diagnosisIntent
     && (definiteCause || unsupportedLikelyCause || responsibility || (route.intent === "mixed" && caseProductAttribution))
     && !evidence.hasDirectFailureSignal
   ) {
     reasons.push(evidence.traceSuccessOnly ? "trace_success_only" : "missing_direct_runtime_cause")
+  }
+
+  if (
+    diagnosisIntent
+    && (definiteCause || unsupportedLikelyCause || (route.intent === "mixed" && caseProductAttribution))
+    && !evidence.hasCausalEvidence
+  ) {
+    reasons.push("missing_causal_evidence")
+  }
+
+  if (diagnosisIntent && responsibility && !evidence.hasResponsibilityEvidence) {
+    reasons.push("missing_responsibility_evidence")
+  }
+
+  if (
+    diagnosisIntent
+    && downstreamObservationWithoutRoot
+    && (definiteCause || unsupportedLikelyCause || responsibility)
+  ) {
+    reasons.push("downstream_observation_without_upstream_root")
   }
 
   if (

@@ -3,7 +3,9 @@ import { mkdtemp, mkdir, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import { join } from "node:path"
 import {
+  CURATED_KNOWLEDGE_END_MARKER,
   CURATED_KNOWLEDGE_MARKER,
+  extractCuratedKnowledgeEvidence,
   findCuratedKnowledgeEvidence,
   prependCuratedKnowledgeEvidence,
   remediationIdentifiers,
@@ -55,10 +57,26 @@ describe("curated A2A remediation knowledge", () => {
   })
 
   test("prepends a bounded evidence marker without dropping the trace", () => {
-    const context = `${CURATED_KNOWLEDGE_MARKER}\nmatched_identifiers: x-test-header`
+    const context = `${CURATED_KNOWLEDGE_MARKER}\nmatched_identifiers: x-test-header\n${CURATED_KNOWLEDGE_END_MARKER}`
     const output = prependCuratedKnowledgeEvidence({ status_code: 403 }, context)
     expect(output.startsWith(CURATED_KNOWLEDGE_MARKER)).toBe(true)
     expect(output).toContain('"status_code":403')
     expect(remediationIdentifiers(output)).toContain("403")
+    expect(extractCuratedKnowledgeEvidence(output)).toBe(context)
+  })
+
+  test("extracts only the curated block from an injected Trace result", () => {
+    const context = [
+      CURATED_KNOWLEDGE_MARKER,
+      "matched_identifiers: internalerror, 500",
+      CURATED_KNOWLEDGE_END_MARKER,
+    ].join("\n")
+    const output = prependCuratedKnowledgeEvidence(
+      { status: "LastPacketFailure", component: "batching-backend" },
+      context,
+    )
+
+    expect(extractCuratedKnowledgeEvidence(output)).toBe(context)
+    expect(extractCuratedKnowledgeEvidence(output)).not.toContain("batching-backend")
   })
 })
