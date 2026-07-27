@@ -1408,25 +1408,18 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
             if (u && typeof u.input_tokens === "number" && typeof u.output_tokens === "number") {
               tokenUsageRef.current += u.input_tokens + u.output_tokens
               setTokenUsageVersion((v) => v + 1)
-              // Context-window usage = input + cache tokens — but ONLY for
-              // single-call turns. result.usage is the turn's cumulative
-              // billing ledger: on a multi-tool turn each call's input is
-              // summed (e.g. 2 calls × ~121k cache_read → 242k against a
-              // 200k window), which pinned the pie at 100%. Multi-call turns
-              // already captured the real per-call value from the last
-              // message_delta stream event above.
-              // Local-command turns (e.g. /context) report all-zero usage —
-              // they made no API call, so 0 is not a context measurement.
-              // Never let them wipe the last real value.
-              const numTurns = typeof m.num_turns === "number" ? m.num_turns : 0
-              const settled =
-                u.input_tokens + (u.cache_read_input_tokens ?? 0) + (u.cache_creation_input_tokens ?? 0)
-              if (settled > 0 && numTurns <= 1) {
-                contextTokensRef.current = settled
-                setContextTokensVersion((v) => v + 1)
-              }
-              // No get_context_usage poll here: the server pushes a settled
-              // context_usage broadcast alongside every result.
+              // Context-window usage is NOT taken from result.usage: it is the
+              // turn's cumulative billing ledger (per-call inputs summed across
+              // the turn), which double-counts the shared prefix on multi-tool
+              // turns and would pin the pie at 100% — and on error turns some
+              // gateways fabricate an inflated cache_read here. The real
+              // per-call context size is already captured from each main-model
+              // message_delta stream event above, and the authoritative value
+              // also arrives via the server's settled context_usage push. So we
+              // only accumulate the billing counter here and touch contextTokens
+              // nowhere. (Mirrors the server dropping its result.usage fallback.)
+              // No get_context_usage poll here either — the server pushes a
+              // settled context_usage broadcast alongside every result.
             }
             // Reset live streaming counters — the turn is complete.
             streamingInputRef.current = 0
