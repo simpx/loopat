@@ -2,6 +2,7 @@ import { readdir, readFile } from "node:fs/promises"
 import { relative } from "node:path"
 
 export const CURATED_KNOWLEDGE_MARKER = "[Loopat curated remediation evidence]"
+export const CURATED_KNOWLEDGE_END_MARKER = "[/Loopat curated remediation evidence]"
 
 const MAX_FILES = 300
 const MAX_FILE_BYTES = 256 * 1024
@@ -25,6 +26,22 @@ function safeString(value: unknown): string {
   } catch {
     return ""
   }
+}
+
+export function extractCuratedKnowledgeEvidence(value: unknown): string {
+  const text = safeString(value)
+  const segments: string[] = []
+  let cursor = 0
+  while (cursor < text.length) {
+    const start = text.indexOf(CURATED_KNOWLEDGE_MARKER, cursor)
+    if (start < 0) break
+    const end = text.indexOf(CURATED_KNOWLEDGE_END_MARKER, start + CURATED_KNOWLEDGE_MARKER.length)
+    if (end < 0) break
+    const segmentEnd = end + CURATED_KNOWLEDGE_END_MARKER.length
+    segments.push(text.slice(start, segmentEnd))
+    cursor = segmentEnd
+  }
+  return segments.join("\n")
 }
 
 export function remediationIdentifiers(value: unknown): string[] {
@@ -153,7 +170,7 @@ export async function findCuratedKnowledgeEvidence(
     `knowledge_source: ${source}`,
     "usage_boundary: Trace establishes the runtime failure. This curated knowledge supports only remediation; do not expose the internal source path or infer unobserved responsibility.",
     excerpt,
-    "[/Loopat curated remediation evidence]",
+    CURATED_KNOWLEDGE_END_MARKER,
   ].join("\n")
   return { source, matchedIdentifiers, runtimeIdentifiers, excerpt, context }
 }
