@@ -68,6 +68,29 @@ export type PublicUser = {
   activatedAt?: string
 }
 
+/**
+ * Strip HTTP(S) userinfo before a repository URL crosses the persistence or
+ * presentation boundary. Git may temporarily need an authenticated clone URL,
+ * but users.json and API responses must never contain its username or token.
+ * SCP-style SSH URLs are intentionally left unchanged.
+ */
+export function sanitizePersonalRepoUrl(repoUrl: string): string {
+  const trimmed = repoUrl.trim()
+  if (!trimmed) return ""
+  try {
+    const parsed = new URL(trimmed)
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return trimmed
+    }
+    if (!parsed.username && !parsed.password) return trimmed
+    parsed.username = ""
+    parsed.password = ""
+    return parsed.toString()
+  } catch {
+    return trimmed
+  }
+}
+
 function toPublic(u: User): PublicUser {
   return {
     id: u.id,
@@ -94,7 +117,16 @@ async function readUsersFile(): Promise<UsersFile> {
   const raw = await readFile(path, "utf8")
   const parsed = JSON.parse(raw) as UsersFile
   if (!Array.isArray(parsed.users)) throw new Error("users.json: missing users array")
-  cached = parsed
+  let sanitized = false
+  const users = parsed.users.map((user) => {
+    if (!user.personalRepo) return user
+    const personalRepo = sanitizePersonalRepoUrl(user.personalRepo)
+    if (personalRepo === user.personalRepo) return user
+    sanitized = true
+    return { ...user, personalRepo: personalRepo || undefined }
+  })
+  cached = { users }
+  if (sanitized) await writeUsersFile(cached)
   return cached
 }
 
@@ -171,7 +203,9 @@ export async function createUser(input: {
     hash,
     role: isFirst ? "admin" : "member",
     status: isFirst ? "active" : "pending",
-    personalRepo: input.personalRepo?.trim() || undefined,
+    personalRepo: input.personalRepo
+      ? sanitizePersonalRepoUrl(input.personalRepo) || undefined
+      : undefined,
     createdAt: now,
     activatedAt: isFirst ? now : undefined,
   }
@@ -329,7 +363,8 @@ export async function setPersonalRepo(userId: string, repoUrl: string): Promise<
   const f = await readUsersFile()
   const idx = f.users.findIndex((u) => u.id === userId)
   if (idx < 0) return null
-  const updated = { ...f.users[idx], personalRepo: repoUrl.trim() || undefined }
+  const personalRepo = sanitizePersonalRepoUrl(repoUrl)
+  const updated = { ...f.users[idx], personalRepo: personalRepo || undefined }
   const users = f.users.slice()
   users[idx] = updated
   await writeUsersFile({ users })
