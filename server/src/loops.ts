@@ -48,7 +48,7 @@ import { clearPersonalCache, loadConfig, loadPersonalConfig, loadKnowledgeConfig
 import { findUser, setInitialPassword } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
-import { getProvider, type OnboardingView } from "./git-host"
+import { getProvider, gitHostErrorMessage, type OnboardingView } from "./git-host"
 import { loadExtensionProviders, resolveProviderId, resolveProvider } from "./providers" // also registers built-in providers
 import { loadVaultEnvs } from "./vaults"
 import { withSpan } from "./tracer"
@@ -784,7 +784,7 @@ export async function setupPersonalViaProvider(opts: {
   try {
     repo = await provider.ensureRepo(cred, opts.repoName, { private: true })
   } catch (e: any) {
-    return { ok: false, error: `ensure repo failed: ${e?.message ?? e}` }
+    return { ok: false, error: gitHostErrorMessage(e, "ensure repo failed") }
   }
 
   // Set up git auth per the provider's mode.
