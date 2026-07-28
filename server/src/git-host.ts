@@ -12,6 +12,54 @@ export type HostCred = { token: string; baseUrl?: string }
 export type RepoRef = { owner: string; name: string }
 
 /**
+ * Optional structured error contract for external providers. Providers should
+ * keep their upstream API message unchanged in `providerMessage`; Loopat uses
+ * the remaining fields only to add verified context without replacing it.
+ */
+export type GitHostProviderError = Error & {
+  providerOperation?: string
+  providerStatus?: number
+  providerMessage?: string
+  providerCode?: string
+  providerTraceId?: string
+  providerUserHint?: string
+  providerCause?: {
+    status: number
+    message: string
+    errorCode?: string
+    traceId?: string
+  }
+}
+
+export function gitHostErrorMessage(error: unknown, fallbackPrefix: string): string {
+  const e = error as GitHostProviderError | null | undefined
+  const raw = typeof e?.providerMessage === "string" && e.providerMessage
+    ? e.providerMessage
+    : null
+  if (!raw) {
+    const message = e?.message ?? String(error)
+    return `${fallbackPrefix}: ${message}`
+  }
+
+  const parts = [raw]
+  if (e?.providerUserHint && e.providerUserHint !== raw) {
+    parts.push(e.providerUserHint)
+  }
+
+  const metadata: string[] = []
+  if (e?.providerCause?.message && e.providerCause.message !== raw) {
+    metadata.push(e.providerCause.message)
+  }
+  if (e?.providerTraceId) {
+    metadata.push(`traceId: ${e.providerTraceId}`)
+  }
+  if (metadata.length > 0) {
+    parts.push(`(${metadata.join("; ")})`)
+  }
+  return parts.join(" ")
+}
+
+/**
  * Onboarding is fully implemented by the provider (see GitHostProvider.onboarding).
  * The provider is a state machine: given the current context it either reports
  * `done`, or returns the next FORM to render. loopat knows nothing about the

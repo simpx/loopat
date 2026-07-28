@@ -1503,7 +1503,8 @@ app.post("/api/personal/import", requireAuth, async (c) => {
   if (!repoUrl) return c.json({ error: "no personalRepo on file and none provided" }, 400)
   const cryptKey = typeof body.cryptKey === "string" && body.cryptKey.trim() ? body.cryptKey.trim() : undefined
   // If the user typed a fresh URL (had none on file, or changed it), persist
-  // before attempting clone — keeps users.json + personal/ consistent.
+  // its credential-free form before attempting clone. The original URL remains
+  // available only to the import operation for Git authentication.
   if (provided && provided !== user.personalRepo) {
     await setPersonalRepo(userId, provided)
   }
