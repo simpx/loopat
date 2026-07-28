@@ -2297,8 +2297,10 @@ export async function listVaultPublicKeys(user: string): Promise<{ vault: string
 
 /**
  * Wipe personal/<user>/ AND the saved git-crypt key. Deploy keypair stays
- * (it's the SSH identity, reusable for the next import). Re-scaffolds an
- * empty git-init'd personal/<user>/ so workspace bind paths still resolve.
+ * (it's the SSH identity, reusable for the next import). The onboarding
+ * dismissal marker is cleared because deleting the repo starts a new
+ * onboarding lifecycle. Re-scaffolds an empty git-init'd personal/<user>/ so
+ * workspace bind paths still resolve.
  */
 export async function deletePersonalVault(userId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const dir = personalDir(userId)
@@ -2322,6 +2324,13 @@ export async function deletePersonalVault(userId: string): Promise<{ ok: true } 
   } catch (e: any) {
     return { ok: false, error: `re-scaffold failed: ${e?.message ?? e}` }
   }
+
+  try {
+    await rmFile(onboardingDismissedPath(userId), { force: true })
+  } catch (e: any) {
+    return { ok: false, error: `reset onboarding failed: ${e?.message ?? e}` }
+  }
+  clearPersonalCache(userId)
   return { ok: true }
 }
 
