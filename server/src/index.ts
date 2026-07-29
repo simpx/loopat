@@ -2239,7 +2239,9 @@ app.post("/api/loops/:id/distill", requireAuth, async (c) => {
     // Fire-and-forget: a kickoff send failure must NOT fail the distill — the
     // child loop already exists and the user can type into it manually.
     getSession(child.id)
-      .sendUserText(DISTILL_KICKOFF, "bypassPermissions")
+      .sendUserText(DISTILL_KICKOFF, "bypassPermissions", undefined, undefined, {
+        authenticatedUserId: userId,
+      })
       .catch((e: any) =>
         console.warn(`[distill] kickoff failed for ${child.id.slice(0, 8)}: ${e?.message ?? e}`),
       )
@@ -3845,7 +3847,13 @@ app.get(
               patchLoopMeta(id, { config: { ...(meta?.config ?? {}), goal, goalSetAt: setAt, goalStatus: "active" } }).catch(() => {})
               msg.text = `My goal is: ${goal}`
             }
-            session.sendUserText(msg.text, permissionMode, images.length > 0 ? images : undefined)
+            session.sendUserText(
+              msg.text,
+              permissionMode,
+              images.length > 0 ? images : undefined,
+              undefined,
+              { authenticatedUserId: userId ?? undefined },
+            )
           } else if (msg?.type === "clear") {
             session.clear(userId ?? "anon")
           } else if (msg?.type === "interrupt") {

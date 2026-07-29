@@ -33,6 +33,10 @@ import {
   findCuratedKnowledgeEvidence,
   prependCuratedKnowledgeEvidence,
 } from "./a2a-knowledge-evidence"
+import {
+  prepareMcpServersForCaller,
+  resolveAuthenticatedCallerId,
+} from "./caller-identity"
 
 // Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
 // reads stream-json from stdin and writes canned messages back) so we can
@@ -284,6 +288,13 @@ type QueuedMessage = {
   images?: ImageInput[]
   executionPolicy?: TurnExecutionPolicy
   traceTurnId?: string
+  authenticatedUserId?: string
+}
+
+export type SendUserTextOptions = {
+  ipWaitMs?: number
+  traceTurnId?: string
+  authenticatedUserId?: string
 }
 
 export type LoopSessionMessageListener = (msg: any) => void
@@ -415,6 +426,8 @@ class LoopSession {
    *  usage from message_start. We persist only the first one per message.id. */
   private persistedUsageMsgIds: Set<string> = new Set()
   private currentDriver: string | null = null
+  private currentMcpCallerId: string | null = null
+  private sdkMcpCallerId: string | null = null
   private gateway: LoopGateway | null = null
   private gatewayUpstream: string | null = null
   private childPid: number | null = null
@@ -562,6 +575,7 @@ class LoopSession {
       this.input = pushIterable<SDKUserMessage>()
       dying.interrupt().catch(() => {})
     }
+    this.sdkMcpCallerId = null
     if (this.gateway) {
       try { this.gateway.stop() } catch {}
       this.gateway = null
@@ -644,16 +658,7 @@ class LoopSession {
     if (existsSync(mergedSettingsPath)) {
       try {
         const merged = JSON.parse(await readFile(mergedSettingsPath, "utf8"))
-        mcpServers = Object.fromEntries(
-          Object.entries((merged.mcpServers ?? {}) as Record<string, any>).map(([name, srv]) => {
-            if (srv && typeof srv === "object") {
-              const clean: Record<string, any> = {}
-              for (const [k, v] of Object.entries(srv)) if (!k.startsWith("x-loopat")) clean[k] = v
-              return [name, clean]
-            }
-            return [name, srv]
-          }),
-        )
+        mcpServers = (merged.mcpServers ?? {}) as Record<string, any>
       } catch (e: any) {
         console.warn(`[session ${loopId.slice(0,8)}] could not read merged mcpServers: ${e?.message ?? e}`)
       }
@@ -672,6 +677,8 @@ class LoopSession {
       Object.entries({ ...process.env, ...extraEnv }).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
     )
     mcpServers = expandMcpServerEnvRefs(mcpServers, sdkEnv) as Record<string, any>
+    mcpServers = prepareMcpServersForCaller(mcpServers, this.currentMcpCallerId) as Record<string, any>
+    this.sdkMcpCallerId = this.currentMcpCallerId
 
     // Per-loop egress gateway: claude → gateway (plaintext over bridge) →
     // provider (https). Records full req/resp to trace.jsonl. Lives with the
@@ -1873,20 +1880,31 @@ class LoopSession {
     permissionMode?: SdkPermissionMode,
     images?: ImageInput[],
     executionPolicy?: TurnExecutionPolicy,
-    ipWaitMs?: number,
-    traceTurnId?: string,
+    optionsOrIpWaitMs: SendUserTextOptions | number = {},
+    legacyTraceTurnId?: string,
   ) {
+    const options: SendUserTextOptions =
+      typeof optionsOrIpWaitMs === "number"
+        ? { ipWaitMs: optionsOrIpWaitMs, traceTurnId: legacyTraceTurnId }
+        : optionsOrIpWaitMs
     // A2A callers pass ipWaitMs (e.g. 60_000) so the sandbox-start IP-wait
     // doesn't outlive their client's timeout. PTY/SDK callers omit it.
     // Picked up by ensureStarted on the next spawn, then cleared.
-    if (ipWaitMs !== undefined) this._ipWaitMsOverride = ipWaitMs
+    if (options.ipWaitMs !== undefined) this._ipWaitMsOverride = options.ipWaitMs
     // User-initiated chat = activity. Refreshes the LRU timestamp even if
     // the message lands in the queue (queued means user is actively using
     // the loop, just hitting it faster than it can drain).
     touchActivity(this.id)
     updateLoopStatus(this.id, `User: ${text.slice(0, 50)}${text.length > 50 ? "..." : ""}`)
     if (this.isBusy()) {
-      this.messageQueue.push({ text, permissionMode, images, executionPolicy, traceTurnId })
+      this.messageQueue.push({
+        text,
+        permissionMode,
+        images,
+        executionPolicy,
+        traceTurnId: options.traceTurnId,
+        authenticatedUserId: options.authenticatedUserId,
+      })
       this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
       return
     }
@@ -1901,7 +1919,14 @@ class LoopSession {
       attributes: { "loop.id": this.id.slice(0, 8) },
     })
     try {
-      await this._pushUserMessage(text, permissionMode, images, executionPolicy, traceTurnId)
+      await this._pushUserMessage(
+        text,
+        permissionMode,
+        images,
+        executionPolicy,
+        options.traceTurnId,
+        options.authenticatedUserId,
+      )
     } catch (e: any) {
       this.generating = false
       const message = e?.message ?? String(e)
@@ -1969,6 +1994,7 @@ class LoopSession {
     images?: ImageInput[],
     executionPolicy?: TurnExecutionPolicy,
     traceTurnId?: string,
+    authenticatedUserId?: string,
   ) {
     // A timer armed while the session sat idle would otherwise survive into
     // this turn's boot (nothing else cancels it before consume() runs) and
@@ -1985,6 +2011,11 @@ class LoopSession {
     this.currentInjectedKnowledgeByToolUseId.clear()
     this.currentAcceptedToolCapabilities.clear()
     this.currentToolNames.clear()
+    const callerId = await resolveAuthenticatedCallerId(authenticatedUserId)
+    if (this.q && this.sdkMcpCallerId !== callerId) {
+      this.restartOnNextMessage()
+    }
+    this.currentMcpCallerId = callerId
     if (permissionMode && permissionMode !== this.currentPermissionMode) {
       this.currentPermissionMode = permissionMode
       patchLoopMeta(this.id, { config: { permission_mode: permissionMode } }).catch(() => {})
@@ -2059,6 +2090,7 @@ class LoopSession {
       next.images,
       next.executionPolicy,
       next.traceTurnId,
+      next.authenticatedUserId,
     ).catch((e) => {
       console.error("[loopat] queued message failed:", e)
       this.queueProcessing = false
