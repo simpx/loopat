@@ -48,7 +48,7 @@ import { clearPersonalCache, loadConfig, loadPersonalConfig, loadKnowledgeConfig
 import { findUser, setInitialPassword } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
-import { getProvider, type OnboardingView } from "./git-host"
+import { getProvider, gitHostErrorMessage, type OnboardingView } from "./git-host"
 import { loadExtensionProviders, resolveProviderId, resolveProvider } from "./providers" // also registers built-in providers
 import { loadVaultEnvs } from "./vaults"
 import { withSpan } from "./tracer"
@@ -784,7 +784,7 @@ export async function setupPersonalViaProvider(opts: {
   try {
     repo = await provider.ensureRepo(cred, opts.repoName, { private: true })
   } catch (e: any) {
-    return { ok: false, error: `ensure repo failed: ${e?.message ?? e}` }
+    return { ok: false, error: gitHostErrorMessage(e, "ensure repo failed") }
   }
 
   // Set up git auth per the provider's mode.
@@ -2306,8 +2306,10 @@ export async function listVaultPublicKeys(user: string): Promise<{ vault: string
 
 /**
  * Wipe personal/<user>/ AND the saved git-crypt key. Deploy keypair stays
- * (it's the SSH identity, reusable for the next import). Re-scaffolds an
- * empty git-init'd personal/<user>/ so workspace bind paths still resolve.
+ * (it's the SSH identity, reusable for the next import). The onboarding
+ * dismissal marker is cleared because deleting the repo starts a new
+ * onboarding lifecycle. Re-scaffolds an empty git-init'd personal/<user>/ so
+ * workspace bind paths still resolve.
  */
 export async function deletePersonalVault(userId: string): Promise<{ ok: true } | { ok: false; error: string }> {
   const dir = personalDir(userId)
@@ -2331,6 +2333,13 @@ export async function deletePersonalVault(userId: string): Promise<{ ok: true } 
   } catch (e: any) {
     return { ok: false, error: `re-scaffold failed: ${e?.message ?? e}` }
   }
+
+  try {
+    await rmFile(onboardingDismissedPath(userId), { force: true })
+  } catch (e: any) {
+    return { ok: false, error: `reset onboarding failed: ${e?.message ?? e}` }
+  }
+  clearPersonalCache(userId)
   return { ok: true }
 }
 
