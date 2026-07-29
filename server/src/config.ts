@@ -132,12 +132,20 @@ export type ProviderConfig = {
    *  resolved apiKey is injected as at spawn time. */
   authScheme?: "bearer"
   /**
-   * Override cli's context-window detection for this model. cli has a
-   * hardcoded list (DP / XV8 / coral_reef_sonnet predicates) of claude
-   * models that get 1M; everything else falls back to DR1=200000. For
-   * gateway-routed / non-claude models with larger windows, set this so
-   * auto-compact (92% × window) fires at the right point. Activated via
-   * env vars DISABLE_COMPACT=1 + CLAUDE_CODE_MAX_CONTEXT_TOKENS=<value>.
+   * Context-window override for NON-Claude models only.
+   *
+   * The CLI has a hardcoded table for Claude models (opus/sonnet/haiku →
+   * 200k or 1M depending on version). For Claude models, do NOT set this —
+   * use [1m] suffix in model ID for extended context (e.g. "claude-opus-4-6[1m]").
+   *
+   * For non-Claude models (glm/qwen/deepseek/kimi/etc.) the CLI falls back
+   * to 200k. This field overrides that fallback via CLAUDE_CODE_MAX_CONTEXT_TOKENS
+   * (applies directly since v2.1.193, no DISABLE_COMPACT needed).
+   *
+   * Auto-compact triggers at ~83% of this value. DISABLE_COMPACT is never set.
+   *
+   * Resolution: activeModel.maxContextTokens → provider.maxContextTokens →
+   * no env injected (CLI's built-in detection stands).
    */
   maxContextTokens?: number
   enabled: boolean

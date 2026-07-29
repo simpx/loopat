@@ -776,6 +776,31 @@ class LoopSession {
       : (provider.maxContextTokens && provider.maxContextTokens > 0 ? provider.maxContextTokens : undefined)
     this.configuredContextWindow = autoCompactWindow ?? null
     this.activeModelId = activeModel?.id ?? null
+    // Context-window override for NON-Claude models only.
+    //
+    // The CLI has a hardcoded table for Claude models (opus/sonnet/haiku →
+    // 200k or 1M depending on version). For Claude models:
+    //   • opus 4.7+ / sonnet 5: CLI natively knows 1M, no env needed.
+    //   • opus 4.6 via relay: use [1m] suffix in model ID → CLI's NCi path
+    //     gives 1M while PRESERVING auto-compact. DT() strips the suffix
+    //     before API calls, so the upstream provider sees the original ID.
+    //
+    // For non-Claude models (glm/qwen/deepseek/kimi/etc.), the CLI doesn't
+    // recognize them and falls back to 200k. CLAUDE_CODE_MAX_CONTEXT_TOKENS
+    // overrides this fallback directly (v2.1.193+, per official docs) without
+    // disabling compression.
+    //
+    // IMPORTANT: We NEVER set DISABLE_COMPACT=1. Auto-compact must remain
+    // active for all models — it's the graceful degradation mechanism that
+    // prevents hard session resets when context fills up.
+    //
+    // Mutate extraEnv (not sdkEnv): the CLI receives its env exclusively via
+    // `podman exec --env` in spawnClaudeCodeProcess below (extraEnv is passed
+    // to buildPodmanExecArgs at line ~1020). sdkEnv only affects the host-side
+    // SDK wrapper, not the claude binary itself.
+    if (autoCompactWindow && autoCompactWindow > 0 && !isClaudeModelId(activeModel?.id)) {
+      extraEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(autoCompactWindow)
+    }
     // Non-Claude models are reached via an OpenAI-compatible gateway whose
     // Anthropic→OpenAI conversion rejects images carried in a tool_result
     // (image_url is only valid on a role:user message → "Unexpected item type
@@ -849,9 +874,11 @@ class LoopSession {
         ...(this.currentExecutionPolicy?.effort
           ? { effort: this.currentExecutionPolicy.effort }
           : {}),
-        settings: {
-          ...(autoCompactWindow && autoCompactWindow > 0 ? { autoCompactWindow } : {}),
-        },
+        // Context-window override is delivered via CLAUDE_CODE_MAX_CONTEXT_TOKENS
+        // (+ DISABLE_COMPACT for Claude IDs) in extraEnv above — the officially
+        // documented env-var path. `settings.autoCompactWindow` was a private SDK
+        // key with unclear semantics and no doc entry; removed to prevent silent
+        // divergence when the SDK renames or repurposes it.
         permissionMode: this.currentPermissionMode,
         // A2A diagnostic routes have a deliberately narrow execution surface.
         // Remove denied built-ins from the model context so it cannot waste

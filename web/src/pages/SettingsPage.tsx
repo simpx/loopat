@@ -44,7 +44,7 @@ import { ToolUsagePanel } from "../components/settings/ToolUsagePanel"
 import { getAdminPresets, normalizePresetModel, type ProviderPreset } from "../api"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
-import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, Bookmark, GripVertical, Clock, ChevronDown, ChevronRight } from "lucide-react"
+import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Info, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, Bookmark, GripVertical, Clock, ChevronDown, ChevronRight } from "lucide-react"
 import { DndContext, closestCenter, PointerSensor, TouchSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
 import { SortableContext, useSortable, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
@@ -434,7 +434,6 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([])
   const [providerOrder, setProviderOrder] = useState<string[]>([])
   const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings | null>(null)
-  const [tierHintOpen, setTierHintOpen] = useState(false)
   const dndSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
@@ -699,36 +698,6 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
           </div>
         </div>
       </div>
-      {/* Per-tier model override notice: collapsible, default collapsed. By
-          default every CC tier follows the composer-selected model; advanced
-          users can pin tiers via env vars. */}
-      <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
-        <button
-          type="button"
-          onClick={() => setTierHintOpen((o) => !o)}
-          className="flex items-center gap-2 w-full text-left"
-        >
-          <AlertCircle size={16} className="text-gray-500 shrink-0" />
-          <span className="text-[13px] font-medium text-gray-700 flex-1">{i18nT("auto.pages.SettingsPage.per_tier_model_overrides")}</span>
-          {tierHintOpen
-            ? <ChevronDown size={15} className="text-gray-400 shrink-0" />
-            : <ChevronRight size={15} className="text-gray-400 shrink-0" />}
-        </button>
-        {tierHintOpen && (
-          <div className="text-[12px] text-gray-600 mt-2 pl-6">
-            {i18nT("auto.pages.SettingsPage.per_tier_model_overrides_desc")}
-            <a
-              href="https://docs.claude.com/en/docs/claude-code/settings#environment-variables"
-              target="_blank"
-              rel="noreferrer"
-              className="underline"
-            >
-              {i18nT("auto.pages.SettingsPage.per_tier_model_overrides_docs")}
-            </a>
-            {i18nT("auto.pages.SettingsPage.per_tier_model_overrides_suffix")}<code className="rounded bg-gray-200/70 px-1 py-0.5 font-mono text-[11px] text-gray-800">ANTHROPIC_DEFAULT_SONNET_MODEL</code>, <code className="rounded bg-gray-200/70 px-1 py-0.5 font-mono text-[11px] text-gray-800">CLAUDE_CODE_SUBAGENT_MODEL</code>{i18nT("auto.pages.SettingsPage.per_tier_model_overrides_suffix2")}
-          </div>
-        )}
-      </div>
       {showWorkspaceProviders && workspaceSettings && workspaceNames.length > 0 && (
         <section className="rounded-lg border border-blue-200 bg-blue-50/40 overflow-hidden">
           <div className="flex items-start gap-2 border-b border-blue-100 bg-blue-50/70 px-4 py-3">
@@ -873,7 +842,7 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
             {/* Fields */}
             <div className="p-4">
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                <Labeled label={i18nT("auto.pages.SettingsPage.base_url")}>
+                <Labeled label={i18nT("auto.pages.SettingsPage.base_url")} className="sm:col-span-2">
                   <input
                     value={p.baseUrl}
                     onChange={(e) => updateProv(name, { baseUrl: e.target.value })}
@@ -886,15 +855,6 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
                       <span>{i18nT("settings.openaiCompatWarn")}</span>
                     </div>
                   )}
-                </Labeled>
-                <Labeled label={i18nT("auto.pages.SettingsPage.max_context_tokens")}>
-                  <input
-                    type="number"
-                    value={p.maxContextTokens}
-                    onChange={(e) => updateProv(name, { maxContextTokens: e.target.value })}
-                    placeholder="auto"
-                    className={inputClass}
-                  />
                 </Labeled>
                 <Labeled label={p.apiKeyStored ? i18nT("auto.pages.SettingsPage.api_key_set_type_to_overwrite") : i18nT("auto.pages.SettingsPage.api_key")} className="sm:col-span-2">
                   <input
@@ -1009,16 +969,36 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
                           <span className="text-[10px] text-gray-300 font-medium shrink-0">off</span>
                         )}
                       </div>
-                      <input
-                        type="number"
-                        value={m.maxContextTokens ?? ""}
-                        onChange={(e) => updateModel(name, m.id, { maxContextTokens: e.target.value ? Number(e.target.value) : undefined })}
-                        placeholder="auto"
-                        className={`w-24 px-1.5 py-0.5 border border-gray-200 rounded text-[10px] outline-none focus:border-gray-400 shrink-0 ${m.maxContextTokens ? "" : "opacity-0 group-hover:opacity-100 transition-opacity"}`}
-                        title={i18nT("auto.pages.SettingsPage.max_context_tokens_empty_auto")}
-                      />
-                      {/* Test button */}
-                      <button
+                      {(m.id.toLowerCase().startsWith("claude") || m.id.endsWith("[1m]")) ? (
+                        <div className="shrink-0 flex items-center gap-1">
+                          <code className="text-[12px] text-gray-400 px-1 py-0.5 bg-gray-50 border border-gray-200 rounded select-none">auto</code>
+                          <div className="relative group/tip shrink-0 flex items-center cursor-help">
+                            <Info size={12} className="text-gray-300" />
+                            <div className="absolute bottom-full right-0 mb-1 hidden group-hover/tip:block w-52 px-2 py-1.5 rounded bg-gray-800 text-white text-[10px] leading-tight z-50 shadow-lg pointer-events-none">
+                              {i18nT("auto.pages.SettingsPage.claude_model_context_auto_hint")}
+                            </div>
+                          </div>
+                        </div>
+                      ) : (
+                        <div className="shrink-0 flex items-center gap-1">
+                          <input
+                            type="text"
+                            value={m.maxContextTokens ?? ""}
+                            onChange={(e) => updateModel(name, m.id, { maxContextTokens: e.target.value ? Number(e.target.value) : undefined })}
+                            placeholder="200000"
+                            className="w-24 px-1 py-0.5 bg-white border border-gray-200 rounded text-[12px] text-gray-700 outline-none focus:border-gray-400"
+                          />
+                          <span className="text-[10px] text-gray-400 select-none">tokens</span>
+                          <div className="relative group/tip shrink-0 flex items-center cursor-help">
+                            <Info size={12} className="text-gray-300" />
+                            <div className="absolute bottom-full right-0 mb-1 hidden group-hover/tip:block w-56 px-2 py-1.5 rounded bg-gray-800 text-white text-[10px] leading-tight z-50 shadow-lg pointer-events-none">
+                              {i18nT("auto.pages.SettingsPage.non_claude_model_context_hint")}
+                            </div>
+                          </div>
+                        </div>
+                      )}
+                      <div className="relative shrink-0">
+                        <button
                         type="button"
                         onClick={async () => {
                           const newKey = p.apiKeyNewValue.trim()
@@ -1066,10 +1046,16 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
                           tmState === "testing" ? "bg-gray-100 text-gray-400 animate-pulse" :
                           "text-gray-400 hover:text-gray-700 opacity-0 group-hover:opacity-100"
                         }`}
-                        title={tmErr || (p.apiKeyNewValue.trim() ? i18nT("auto.pages.SettingsPage.test_connection") : p.apiKeyStored ? i18nT("auto.pages.SettingsPage.test_connection") : i18nT("auto.pages.SettingsPage.enter_an_api_key_first"))}
+                        title={p.apiKeyNewValue.trim() ? i18nT("auto.pages.SettingsPage.test_connection") : p.apiKeyStored ? i18nT("auto.pages.SettingsPage.test_connection") : i18nT("auto.pages.SettingsPage.enter_an_api_key_first")}
                       >
-                        {tmState === "ok" ? i18nT("auto.pages.SettingsPage.ok") : tmState === "error" ? i18nT("auto.pages.SettingsPage.fail") : tmState === "testing" ? "..." : "test"}
+                        {tmState === "ok" ? i18nT("auto.pages.SettingsPage.ok") : tmState === "error" ? i18nT("auto.pages.SettingsPage.fail") : tmState === "testing" ? "..." : i18nT("auto.pages.SettingsPage.test_connection")}
                       </button>
+                      {tmState === "error" && tmErr && (
+                        <div className="absolute bottom-full right-0 mb-1 w-80 max-w-sm px-2 py-1.5 rounded bg-red-50 border border-red-200 text-red-700 text-[11px] leading-tight z-50 shadow-md break-words whitespace-normal">
+                          {tmErr}
+                        </div>
+                      )}
+                      </div>
                       <button
                         type="button"
                         onClick={() => removeModel(name, m.id)}

@@ -118,7 +118,10 @@ export default {
           model: "claude-opus-4-7",
           baseUrl: env("FIXTURE_AI_BASE_URL"),
           apiKey: "${IDEALAB_API_KEY}",
-          maxContextTokens: 1000000,
+          // No maxContextTokens needed: CLI natively knows opus 4.7 = 1M.
+          // For opus 4.6 via relay, use [1m] suffix in model ID instead.
+          // maxContextTokens is only meaningful for non-Claude models where
+          // the CLI can't auto-detect the window size.
           models: [{ id: "claude-opus-4-7", enabled: true }],
           enabled: true,
         },
