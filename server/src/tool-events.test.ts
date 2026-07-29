@@ -23,6 +23,7 @@ const {
   recordEvent,
   aggregateUsageFromDb,
   flushToolEvents,
+  getAnswerQualityTurn,
   getDailyTurnLatency,
   getSlowTurnLatency,
 } = await import("./tool-events")
@@ -264,17 +265,41 @@ describe("tool-events: daily turn latency", () => {
     d.close()
   })
 
+  test("captures default timestamps when the event is recorded, not when the batch flushes", async () => {
+    recordEvent({
+      loopId: "loop_timestamp",
+      turnId: "turn_timestamp",
+      seq: 0,
+      type: "a2a_request_start",
+      user: "tester",
+    })
+    const recordedUpperBound = Date.now()
+    await Bun.sleep(25)
+    flushToolEvents()
+    const d = new Database(toolEventsDbPath())
+    const row = d.prepare(
+      "SELECT ts FROM tool_events WHERE loop_id = ? AND turn_id = ? LIMIT 1",
+    ).get("loop_timestamp", "turn_timestamp") as { ts: number }
+    d.close()
+    expect(row.ts).toBeLessThanOrEqual(recordedUpperBound)
+  })
+
   test("aggregates TTFT and TTLT by Shanghai natural day", () => {
     const firstTurn = Date.parse("2026-07-20T16:10:00.000Z")
     const secondTurn = Date.parse("2026-07-20T17:00:00.000Z")
     const nextDayTurn = Date.parse("2026-07-21T16:00:00.000Z")
     const events = [
+      { ts: firstTurn - 200, loopId: "loop_latency", turnId: "turn_1", seq: -3, type: "a2a_request_start" },
+      { ts: firstTurn - 200, loopId: "loop_latency", turnId: "turn_1", seq: -2, type: "a2a_route", detail: JSON.stringify({ eligible: true, routed: true, rolloutPercent: 80, bucket: 12 }) },
+      { ts: firstTurn - 100, loopId: "loop_latency", turnId: "turn_1", seq: -1, type: "a2a_first_response" },
       { ts: firstTurn, loopId: "loop_latency", turnId: "turn_1", seq: 0, type: "turn_start" },
       { ts: firstTurn + 500, loopId: "loop_latency", turnId: "turn_1", seq: 1, type: "first_token" },
       { ts: firstTurn + 600, loopId: "loop_latency", turnId: "turn_1", seq: 2, type: "tool_use", tool: "Bash", bucket: "cli", evkey: "curl", durationMs: 1_200, ok: 1 },
       { ts: firstTurn + 2_000, loopId: "loop_latency", turnId: "turn_1", seq: 3, type: "turn_end" },
       { ts: secondTurn, loopId: "loop_latency", turnId: "turn_2", seq: 0, type: "turn_start" },
       { ts: secondTurn + 1_000, loopId: "loop_latency", turnId: "turn_2", seq: 1, type: "turn_end" },
+      { ts: nextDayTurn - 500, loopId: "loop_latency", turnId: "turn_3", seq: -3, type: "a2a_request_start" },
+      { ts: nextDayTurn - 250, loopId: "loop_latency", turnId: "turn_3", seq: -1, type: "a2a_first_response" },
       { ts: nextDayTurn, loopId: "loop_latency", turnId: "turn_3", seq: 0, type: "turn_start" },
       { ts: nextDayTurn + 800, loopId: "loop_latency", turnId: "turn_3", seq: 1, type: "first_token" },
       { ts: nextDayTurn + 3_000, loopId: "loop_latency", turnId: "turn_3", seq: 2, type: "turn_end" },
@@ -287,6 +312,10 @@ describe("tool-events: daily turn latency", () => {
       {
         date: "2026-07-21",
         turnCount: 2,
+        a2aFirstResponseCount: 1,
+        a2aFirstResponseAvgMs: 100,
+        a2aFirstResponseP50Ms: 100,
+        a2aFirstResponseP95Ms: 100,
         ttftCount: 1,
         ttftAvgMs: 500,
         ttftP50Ms: 500,
@@ -299,6 +328,10 @@ describe("tool-events: daily turn latency", () => {
       {
         date: "2026-07-22",
         turnCount: 1,
+        a2aFirstResponseCount: 1,
+        a2aFirstResponseAvgMs: 250,
+        a2aFirstResponseP50Ms: 250,
+        a2aFirstResponseP95Ms: 250,
         ttftCount: 1,
         ttftAvgMs: 800,
         ttftP50Ms: 800,
@@ -309,6 +342,13 @@ describe("tool-events: daily turn latency", () => {
         ttltP95Ms: 3_000,
       },
     ])
+    expect(getAnswerQualityTurn("loop_latency", "turn_1")).toMatchObject({
+      a2aFirstResponseMs: 100,
+      a2aRouterEligible: true,
+      a2aRouterRouted: true,
+      a2aRouterRolloutPercent: 80,
+      a2aRouterBucket: 12,
+    })
   })
 
   test("rejects invalid or oversized date ranges", () => {

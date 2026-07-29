@@ -283,6 +283,7 @@ type QueuedMessage = {
   permissionMode?: SdkPermissionMode
   images?: ImageInput[]
   executionPolicy?: TurnExecutionPolicy
+  traceTurnId?: string
 }
 
 export type LoopSessionMessageListener = (msg: any) => void
@@ -1867,7 +1868,14 @@ class LoopSession {
     this.persist(msg)
   }
 
-  async sendUserText(text: string, permissionMode?: SdkPermissionMode, images?: ImageInput[], executionPolicy?: TurnExecutionPolicy, ipWaitMs?: number) {
+  async sendUserText(
+    text: string,
+    permissionMode?: SdkPermissionMode,
+    images?: ImageInput[],
+    executionPolicy?: TurnExecutionPolicy,
+    ipWaitMs?: number,
+    traceTurnId?: string,
+  ) {
     // A2A callers pass ipWaitMs (e.g. 60_000) so the sandbox-start IP-wait
     // doesn't outlive their client's timeout. PTY/SDK callers omit it.
     // Picked up by ensureStarted on the next spawn, then cleared.
@@ -1878,7 +1886,7 @@ class LoopSession {
     touchActivity(this.id)
     updateLoopStatus(this.id, `User: ${text.slice(0, 50)}${text.length > 50 ? "..." : ""}`)
     if (this.isBusy()) {
-      this.messageQueue.push({ text, permissionMode, images, executionPolicy })
+      this.messageQueue.push({ text, permissionMode, images, executionPolicy, traceTurnId })
       this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
       return
     }
@@ -1893,7 +1901,7 @@ class LoopSession {
       attributes: { "loop.id": this.id.slice(0, 8) },
     })
     try {
-      await this._pushUserMessage(text, permissionMode, images, executionPolicy)
+      await this._pushUserMessage(text, permissionMode, images, executionPolicy, traceTurnId)
     } catch (e: any) {
       this.generating = false
       const message = e?.message ?? String(e)
@@ -1960,6 +1968,7 @@ class LoopSession {
     permissionMode?: SdkPermissionMode,
     images?: ImageInput[],
     executionPolicy?: TurnExecutionPolicy,
+    traceTurnId?: string,
   ) {
     // A timer armed while the session sat idle would otherwise survive into
     // this turn's boot (nothing else cancels it before consume() runs) and
@@ -1997,7 +2006,7 @@ class LoopSession {
     await this.ensureStarted()
     // Trace: open a new turn. id + reset seq + capture driver/profiles for the
     // tool_use/turn_end events emitted from consume(). recordEvent is non-blocking.
-    this.traceTurnId = randomUUID()
+    this.traceTurnId = traceTurnId ?? randomUUID()
     this.turnSpan?.setAttribute("turn.id", this.traceTurnId)
     this.traceSeq = 0
     this.traceUser = (meta?.createdBy as string) ?? "unknown"
@@ -2044,7 +2053,13 @@ class LoopSession {
     this.queueProcessing = true
     const next = this.messageQueue.shift()!
     this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
-    this._pushUserMessage(next.text, next.permissionMode, next.images, next.executionPolicy).catch((e) => {
+    this._pushUserMessage(
+      next.text,
+      next.permissionMode,
+      next.images,
+      next.executionPolicy,
+      next.traceTurnId,
+    ).catch((e) => {
       console.error("[loopat] queued message failed:", e)
       this.queueProcessing = false
       if (!this.q) {

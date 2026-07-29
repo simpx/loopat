@@ -102,8 +102,13 @@ function turnView(
     ...loopView(meta, history),
     turn_id: turn.turnId,
     turn_started_at: turn.startedAt,
+    a2a_first_response_ms: turn.a2aFirstResponseMs,
     ttft_ms: turn.ttftMs,
     ttlt_ms: turn.ttltMs,
+    a2a_router_eligible: turn.a2aRouterEligible,
+    a2a_router_routed: turn.a2aRouterRouted,
+    a2a_router_rollout_percent: turn.a2aRouterRolloutPercent,
+    a2a_router_bucket: turn.a2aRouterBucket,
     tool_calls: turn.toolCalls,
     tool_duration_ms: turn.toolDurationMs,
     execution_status: turn.ok === false
