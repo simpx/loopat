@@ -1447,6 +1447,7 @@
         "collapse_sidebar": "折叠侧边栏",
         "expand_sidebar": "展开侧边栏",
         "context_not_fully_loaded": "⚠ 上下文未完全加载。",
+        "context_warning_description": "创建时部分上下文未能刷新，Loop 会保留当时可用的本地上下文。具体原因：",
         "expand_header": "展开头部",
         "collapse_header": "折叠头部",
         "auto_named_click_to_rename": "自动命名 · 点击重命名",

@@ -1832,7 +1832,8 @@ export async function pullPersonalFromRemote(
  *
  * Settings writes are pushed to the personal remote, but a different Loopat
  * process may still have an older checkout and an older in-memory config.
- * Fast-forward only: local edits and divergent history are never discarded.
+ * Clean checkouts fast-forward. Dirty checkouts preserve their edits in a
+ * local commit and rebase onto the remote; real conflicts remain untouched.
  */
 async function refreshPersonalForLoop(userId: string): Promise<string | null> {
   return withPersonalRepoLock(userId, async () => {
@@ -1875,17 +1876,25 @@ async function refreshPersonalForLoop(userId: string): Promise<string | null> {
 
       const { stdout: status } = await execFileP("git", ["-C", dir, "status", "--porcelain"])
       if (status.trim()) {
-        // Preserve direct local edits. Cache invalidation below makes their
-        // latest contents visible even though a remote fast-forward is unsafe.
         const localHead = await execFileP("git", ["-C", dir, "rev-parse", "HEAD"])
           .then(({ stdout }) => stdout.trim())
           .catch(() => "")
         const remoteHead = await execFileP("git", ["-C", dir, "rev-parse", `origin/${branch}`])
           .then(({ stdout }) => stdout.trim())
           .catch(() => "")
-        return localHead && localHead === remoteHead
-          ? null
-          : "personal refresh skipped because the local checkout has uncommitted changes"
+        if (localHead && localHead === remoteHead) return null
+
+        const committed = await commitLocalChanges(dir, "loopat: preserve personal edits before refresh")
+        if (!committed.ok) return `personal refresh failed: ${committed.error}`
+        const rebased = await rebaseOntoOrigin(dir, branch, personalSshCommand(userId))
+        if (!rebased.ok) {
+          if ("conflict" in rebased) {
+            const detail = rebased.files.length ? `: ${rebased.files.join(", ")}` : ""
+            return `personal refresh conflicts with remote${detail}`
+          }
+          return `personal refresh failed: ${rebased.error}`
+        }
+        return null
       }
 
       try {

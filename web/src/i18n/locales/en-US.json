@@ -1447,6 +1447,7 @@
         "collapse_sidebar": "collapse sidebar",
         "expand_sidebar": "expand sidebar",
         "context_not_fully_loaded": "⚠ Context not fully loaded.",
+        "context_warning_description": "Some context could not be refreshed when this loop was created. The loop preserves the local context that was available at that time. Details:",
         "expand_header": "expand header",
         "collapse_header": "collapse header",
         "auto_named_click_to_rename": "auto-named · click to rename",
