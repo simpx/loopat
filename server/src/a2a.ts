@@ -14,7 +14,7 @@
  */
 import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
-import { randomBytes } from "node:crypto"
+import { randomBytes, randomUUID } from "node:crypto"
 import { resolveApiTokenFull, getTokenCardById } from "./api-tokens"
 import { clampA2ARouterRolloutPercent, loadA2AConfig, type A2AUserConfig } from "./config"
 import { getLoop, patchLoopMeta } from "./loops"
@@ -29,6 +29,7 @@ import {
   patchImportManifest as importsPatchManifest,
 } from "./imports"
 import { detectSecretsInText } from "./secret-detector"
+import { recordEvent } from "./tool-events"
 
 const A2A_PROTOCOL_VERSION = "0.3.0"
 const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 10001}`
@@ -329,6 +330,14 @@ type PreparedA2ATurn = {
   text: string
   route?: A2AExecutionRoute
   audience?: A2AExecutionAudience
+  routing: {
+    eligible: boolean
+    routed: boolean
+    rolloutPercent: number
+    bucket: number | null
+    intent: A2AExecutionRoute["intent"] | null
+    reason: "routed" | "rollout_control" | "general" | "disabled" | "unsupported_source" | "empty"
+  }
 }
 
 function routerRolloutPercent(cfg: A2AUserConfig): number {
@@ -368,18 +377,52 @@ export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA
   const enabled = configured
     && process.env.LOOPAT_A2A_ROUTER !== "0"
     && process.env.LOOPAT_A2A_SRE_ROUTER !== "0"
-  if (!enabled || parsed.source !== "aone-ai" || !parsed.text) return { text: parsed.text }
   const percent = routerRolloutPercent(cfg)
+  if (!enabled) {
+    return {
+      text: parsed.text,
+      routing: { eligible: false, routed: false, rolloutPercent: percent, bucket: null, intent: null, reason: "disabled" },
+    }
+  }
+  if (parsed.source !== "aone-ai") {
+    return {
+      text: parsed.text,
+      routing: { eligible: false, routed: false, rolloutPercent: percent, bucket: null, intent: null, reason: "unsupported_source" },
+    }
+  }
+  if (!parsed.text) {
+    return {
+      text: parsed.text,
+      routing: { eligible: false, routed: false, rolloutPercent: percent, bucket: null, intent: null, reason: "empty" },
+    }
+  }
   const bucket = a2aRouterRolloutBucket(rolloutKey(parsed) || parsed.text)
-  if (percent <= 0 || bucket >= percent) return { text: parsed.text }
   const route = routeA2ATurn(parsed.text, {
     skillId: parsed.skillId,
     cardName: parsed.cardName ?? cfg.card?.name,
     profiles: cfg.profiles,
   })
-  if (route.intent === "general") return { text: parsed.text, audience: route.audience }
+  if (route.intent === "general") {
+    return {
+      text: parsed.text,
+      audience: route.audience,
+      routing: { eligible: false, routed: false, rolloutPercent: percent, bucket, intent: route.intent, reason: "general" },
+    }
+  }
+  if (percent <= 0 || bucket >= percent) {
+    return {
+      text: parsed.text,
+      audience: route.audience,
+      routing: { eligible: true, routed: false, rolloutPercent: percent, bucket, intent: route.intent, reason: "rollout_control" },
+    }
+  }
   debugA2ARouter(`[a2a:router] profile=${route.profile} intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} rollout=${percent}% bucket=${bucket} missing=${route.missingParams.join(",") || "none"}`)
-  return { text: route.prompt, route, audience: route.audience }
+  return {
+    text: route.prompt,
+    route,
+    audience: route.audience,
+    routing: { eligible: true, routed: true, rolloutPercent: percent, bucket, intent: route.intent, reason: "routed" },
+  }
 }
 
 function withA2ADataBoundary(text: string, cfg: A2AUserConfig, prepared?: PreparedA2ATurn): string {
@@ -728,6 +771,7 @@ async function* loopbackTurn(
   taskId: string,
   callerAuth: string,
   executionPolicy?: A2AExecutionRoute["executionPolicy"],
+  traceTurnId?: string,
 ): AsyncGenerator<LoopatEvent> {
   const res = await fetch(`${SELF_BASE}/api/v1/loops/${loopId}/messages`, {
     method: "POST",
@@ -737,7 +781,12 @@ async function* loopbackTurn(
       accept: "text/event-stream",
       "idempotency-key": taskId,
     },
-    body: JSON.stringify({ content, permission_mode: "bypassPermissions", execution_policy: executionPolicy }),
+    body: JSON.stringify({
+      content,
+      permission_mode: "bypassPermissions",
+      execution_policy: executionPolicy,
+      trace_turn_id: traceTurnId,
+    }),
   })
   if (!res.ok || !res.body) {
     const body = await res.text().catch(() => "")
@@ -824,7 +873,48 @@ function taskEvent(reqId: unknown, loopId: string, taskId: string, contextId: st
 // caller gets a first token in <1s instead of waiting out the real turn's TTFT.
 const A2A_ACK_TEXT = "收到，正在排查中，请稍候…\n\n"
 
+function recordA2ARequest(
+  loopId: string,
+  turnId: string,
+  requestStartedAt: number,
+  prepared: PreparedA2ATurn,
+  cfg: A2AUserConfig,
+): void {
+  const rawId = loopId.replace(/^loop_/, "")
+  const common = {
+    loopId: rawId,
+    user: "a2a",
+    profiles: cfg.profiles ?? [],
+    turnId,
+  }
+  recordEvent({ ...common, ts: requestStartedAt, seq: -3, type: "a2a_request_start" })
+  recordEvent({
+    ...common,
+    ts: requestStartedAt,
+    seq: -2,
+    type: "a2a_route",
+    detail: JSON.stringify(prepared.routing),
+  })
+}
+
+function recordA2AFirstResponse(
+  loopId: string,
+  turnId: string,
+  cfg: A2AUserConfig,
+): void {
+  recordEvent({
+    loopId: loopId.replace(/^loop_/, ""),
+    user: "a2a",
+    profiles: cfg.profiles ?? [],
+    turnId,
+    seq: -1,
+    type: "a2a_first_response",
+  })
+}
+
 async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig, tokenId: string) {
+  const requestStartedAt = Date.now()
+  const traceTurnId = randomUUID()
   console.log(`[a2a] message/stream metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"}`)
   const prepared = prepareA2ATurn(parsed, cfg)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
@@ -842,6 +932,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg, tokenId)
       createdLoopId = loopId
       resolvedContextId = contextId
+      recordA2ARequest(loopId, traceTurnId, requestStartedAt, prepared, cfg)
       // First stream event = Task: SDK clients establish the task context from this.
       await stream.writeSSE({ data: JSON.stringify(taskEvent(reqId, loopId, taskId, contextId, "working")) })
       lastActivity = Date.now()
@@ -884,6 +975,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       // streams in (append) after it.
       const startText = semanticProgress ? buildA2AStartProgress(prepared.route) : A2A_ACK_TEXT
       await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, startText, false, false, { fromAoneAi })) })
+      recordA2AFirstResponse(loopId, traceTurnId, cfg)
       started = true
       lastActivity = Date.now()
       const finish = async () => {
@@ -918,6 +1010,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         taskId,
         callerAuth,
         prepared.route?.executionPolicy,
+        traceTurnId,
       )) {
         if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") {
           if (bufferFinalAnswer) {
@@ -971,6 +1064,7 @@ async function runSendTurnIntoStore(
   callerAuth: string,
   fromAoneAi: boolean,
   importResults: ImportResult[],
+  traceTurnId: string,
 ) {
   const rec = taskStore.get(taskId)
   if (!rec) return
@@ -987,6 +1081,7 @@ async function runSendTurnIntoStore(
       taskId,
       callerAuth,
       prepared.route?.executionPolicy,
+      traceTurnId,
     )) {
       if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
       else if (ev.event === "tool_call") evidenceCollector.onToolCall(ev.data)
@@ -1021,6 +1116,8 @@ async function runSendTurnIntoStore(
 }
 
 async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig, tokenId: string) {
+  const requestStartedAt = Date.now()
+  const traceTurnId = randomUUID()
   console.log(`[a2a] message/send metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"}`)
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
   const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
@@ -1085,14 +1182,26 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
     // the result via tasks/get(taskId).
     sweepTasks()
     const rec: A2ATaskRecord = { state: "working", contextId, loopId, artifacts: [], updatedAt: Date.now() }
+    recordA2ARequest(loopId, traceTurnId, requestStartedAt, prepared, cfg)
     taskStore.set(taskId, rec)
-    const exec = runSendTurnIntoStore(taskId, loopId, contextId, prepared, cfg, callerAuth, fromAoneAi, importResults)
+    const exec = runSendTurnIntoStore(
+      taskId,
+      loopId,
+      contextId,
+      prepared,
+      cfg,
+      callerAuth,
+      fromAoneAi,
+      importResults,
+      traceTurnId,
+    )
       .catch(() => { rec.state = "failed"; rec.updatedAt = Date.now() })
     const finishedInBudget = await Promise.race([
       exec.then(() => true),
       new Promise<boolean>((resolve) => setTimeout(() => resolve(false), SEND_SYNC_BUDGET_MS)),
     ])
     const cur = taskStore.get(taskId) ?? rec
+    recordA2AFirstResponse(loopId, traceTurnId, cfg)
     return c.json({
       jsonrpc: "2.0",
       id: reqId,

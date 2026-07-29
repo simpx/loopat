@@ -1141,6 +1141,14 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
       ? body.permission_mode
       : undefined
     const executionPolicy = parseExecutionPolicy(body.execution_policy)
+    const traceTurnId = typeof body.trace_turn_id === "string"
+      && /^[A-Za-z0-9._:-]{1,160}$/.test(body.trace_turn_id)
+      ? body.trace_turn_id
+      : undefined
+    if (body.trace_turn_id !== undefined && !traceTurnId) {
+      return apiError(c, 400, "invalid_request_error", "trace_turn_id_invalid",
+        "trace_turn_id must be 1 to 160 safe identifier characters")
+    }
 
     // Idempotency check.
     sweepIdempotency()
@@ -1187,7 +1195,7 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
         if (wasBusy) {
           await emit({ event: "queued", data: { position: session.getQueueLength() + 1 } })
         }
-        const turnId = genTurnId()
+        const turnId = traceTurnId ?? genTurnId()
         runtime.currentTurnId = turnId
         runtime.currentTurnStartedAt = new Date().toISOString()
         runtime.currentAssistantText = ""
@@ -1236,7 +1244,14 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
         // 30min default waiting on a slot the client will never read. PTY/SDK
         // callers (front-end chat) go through session.ts's own sendUserText
         // without this arg and keep the 30min default.
-        session.sendUserText(content, permissionMode, images, executionPolicy, 60_000).catch(async (e: any) => {
+        session.sendUserText(
+          content,
+          permissionMode,
+          images,
+          executionPolicy,
+          60_000,
+          traceTurnId,
+        ).catch(async (e: any) => {
           await emit({ event: "error", data: { code: "send_failed", message: e?.message ?? String(e) } })
           finishStream()
         })

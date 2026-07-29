@@ -21,7 +21,17 @@ import { toolEventsDbPath, loopsDir, loopMetaPath, loopHistoryPath } from "./pat
 import { extractCli, buildSkillModuleIndex, toolUsesInLine, type UsageStats } from "./usage-stats"
 
 export type Bucket = "builtin" | "mcp" | "skill" | "cli"
-export type EventType = "turn_start" | "tool_use" | "turn_end" | "first_token" | "sandbox_start" | "sandbox_done" | "session_resume"
+export type EventType =
+  | "turn_start"
+  | "tool_use"
+  | "turn_end"
+  | "first_token"
+  | "sandbox_start"
+  | "sandbox_done"
+  | "session_resume"
+  | "a2a_request_start"
+  | "a2a_first_response"
+  | "a2a_route"
 
 export interface ToolEvent {
   ts?: number // ms epoch; defaults to now
@@ -222,7 +232,10 @@ function ensureFlusher(): void {
 /** Enqueue an event. Non-blocking: only an array push + (rarely) a sync flush
  *  when the buffer is full. Never awaits disk; safe on the turn hot path. */
 export function recordEvent(e: ToolEvent): void {
-  buffer.push(e)
+  // Capture the event time at the call site. Deferring Date.now() until the
+  // batched SQLite flush shifts every un-timestamped event by up to FLUSH_MS
+  // and makes sub-second A2A first-response measurements meaningless.
+  buffer.push(e.ts == null ? { ...e, ts: Date.now() } : e)
   ensureFlusher()
   if (buffer.length >= FLUSH_MAX) flush()
 }
@@ -442,6 +455,10 @@ export function getTurnLatency(opts: { since?: number | null; until?: number | n
 export type DailyTurnLatencyPoint = {
   date: string
   turnCount: number
+  a2aFirstResponseCount: number
+  a2aFirstResponseAvgMs: number | null
+  a2aFirstResponseP50Ms: number | null
+  a2aFirstResponseP95Ms: number | null
   ttftCount: number
   ttftAvgMs: number | null
   ttftP50Ms: number | null
@@ -486,6 +503,11 @@ export type AnswerQualityTurn = {
   startedAt: string
   ttftMs: number | null
   ttltMs: number | null
+  a2aFirstResponseMs: number | null
+  a2aRouterEligible: boolean | null
+  a2aRouterRouted: boolean | null
+  a2aRouterRolloutPercent: number | null
+  a2aRouterBucket: number | null
   ok: boolean | null
   resultSubtype: string
   toolCalls: number
@@ -533,6 +555,35 @@ function parseTurnCursor(value: string): { ts: number; id: number } | null {
   return Number.isSafeInteger(ts) && Number.isSafeInteger(id) ? { ts, id } : null
 }
 
+type A2ARouteEvent = {
+  eligible?: unknown
+  routed?: unknown
+  rolloutPercent?: unknown
+  bucket?: unknown
+}
+
+function parseA2ARouteEvent(value: string | null): {
+  eligible: boolean | null
+  routed: boolean | null
+  rolloutPercent: number | null
+  bucket: number | null
+} {
+  if (!value) return { eligible: null, routed: null, rolloutPercent: null, bucket: null }
+  try {
+    const parsed = JSON.parse(value) as A2ARouteEvent
+    const number = (candidate: unknown) =>
+      typeof candidate === "number" && Number.isFinite(candidate) ? candidate : null
+    return {
+      eligible: typeof parsed.eligible === "boolean" ? parsed.eligible : null,
+      routed: typeof parsed.routed === "boolean" ? parsed.routed : null,
+      rolloutPercent: number(parsed.rolloutPercent),
+      bucket: number(parsed.bucket),
+    }
+  } catch {
+    return { eligible: null, routed: null, rolloutPercent: null, bucket: null }
+  }
+}
+
 /** List turn-scoped runtime records for answer-quality synchronization.
  * The cursor is based on the immutable turn_start row, so a reused Loop can
  * contribute multiple independently pageable evaluation units. */
@@ -554,6 +605,13 @@ export function listAnswerQualityTurns(
   const d = db()
   const rows = d.prepare(`
     SELECT t1.id AS start_id, t1.loop_id, t1.turn_id, t1.ts AS start_ts,
+      (SELECT MIN(ack.ts) FROM tool_events ack
+        WHERE ack.turn_id=t1.turn_id AND ack.loop_id=t1.loop_id AND ack.type='a2a_first_response')
+      - (SELECT MIN(req.ts) FROM tool_events req
+        WHERE req.turn_id=t1.turn_id AND req.loop_id=t1.loop_id AND req.type='a2a_request_start') AS a2a_first_response,
+      (SELECT route.detail FROM tool_events route
+        WHERE route.turn_id=t1.turn_id AND route.loop_id=t1.loop_id AND route.type='a2a_route'
+        ORDER BY route.ts LIMIT 1) AS a2a_route,
       (SELECT MIN(ft.ts) FROM tool_events ft
         WHERE ft.turn_id=t1.turn_id AND ft.loop_id=t1.loop_id AND ft.type='first_token' AND ft.ts>=t1.ts) - t1.ts AS ttft,
       (SELECT MIN(te.ts) FROM tool_events te
@@ -582,6 +640,8 @@ export function listAnswerQualityTurns(
     loop_id: string
     turn_id: string
     start_ts: number
+    a2a_first_response: number | null
+    a2a_route: string | null
     ttft: number | null
     ttlt: number | null
     result_ok: number | null
@@ -591,18 +651,26 @@ export function listAnswerQualityTurns(
   }>
   const hasMore = rows.length > boundedLimit
   const page = rows.slice(0, boundedLimit)
-  const data = page.map((row) => ({
-    cursor: `${row.start_ts}:${row.start_id}`,
-    loopId: row.loop_id,
-    turnId: row.turn_id,
-    startedAt: new Date(row.start_ts).toISOString(),
-    ttftMs: row.ttft,
-    ttltMs: row.ttlt,
-    ok: row.result_ok == null ? null : row.result_ok === 1,
-    resultSubtype: row.result_subtype ?? "",
-    toolCalls: Number(row.tool_calls) || 0,
-    toolDurationMs: Number(row.tool_duration_ms) || 0,
-  }))
+  const data = page.map((row) => {
+    const route = parseA2ARouteEvent(row.a2a_route)
+    return {
+      cursor: `${row.start_ts}:${row.start_id}`,
+      loopId: row.loop_id,
+      turnId: row.turn_id,
+      startedAt: new Date(row.start_ts).toISOString(),
+      ttftMs: row.ttft,
+      ttltMs: row.ttlt,
+      a2aFirstResponseMs: row.a2a_first_response,
+      a2aRouterEligible: route.eligible,
+      a2aRouterRouted: route.routed,
+      a2aRouterRolloutPercent: route.rolloutPercent,
+      a2aRouterBucket: route.bucket,
+      ok: row.result_ok == null ? null : row.result_ok === 1,
+      resultSubtype: row.result_subtype ?? "",
+      toolCalls: Number(row.tool_calls) || 0,
+      toolDurationMs: Number(row.tool_duration_ms) || 0,
+    }
+  })
   return {
     data,
     nextCursor: hasMore ? data.at(-1)?.cursor ?? null : null,
@@ -615,6 +683,13 @@ export function getAnswerQualityTurn(loopId: string, turnId: string): AnswerQual
   const d = db()
   const row = d.prepare(`
     SELECT t1.id AS start_id, t1.ts AS start_ts,
+      (SELECT MIN(ack.ts) FROM tool_events ack
+        WHERE ack.turn_id=t1.turn_id AND ack.loop_id=t1.loop_id AND ack.type='a2a_first_response')
+      - (SELECT MIN(req.ts) FROM tool_events req
+        WHERE req.turn_id=t1.turn_id AND req.loop_id=t1.loop_id AND req.type='a2a_request_start') AS a2a_first_response,
+      (SELECT route.detail FROM tool_events route
+        WHERE route.turn_id=t1.turn_id AND route.loop_id=t1.loop_id AND route.type='a2a_route'
+        ORDER BY route.ts LIMIT 1) AS a2a_route,
       (SELECT MIN(ft.ts) FROM tool_events ft
         WHERE ft.turn_id=t1.turn_id AND ft.loop_id=t1.loop_id AND ft.type='first_token') - t1.ts AS ttft,
       (SELECT MIN(te.ts) FROM tool_events te
@@ -633,6 +708,8 @@ export function getAnswerQualityTurn(loopId: string, turnId: string): AnswerQual
   `).get({ $loop: loopId, $turn: turnId }) as {
     start_id: number
     start_ts: number
+    a2a_first_response: number | null
+    a2a_route: string | null
     ttft: number | null
     ttlt: number | null
     result_ok: number | null
@@ -640,18 +717,25 @@ export function getAnswerQualityTurn(loopId: string, turnId: string): AnswerQual
     tool_calls: number
     tool_duration_ms: number
   } | null
-  return row ? {
+  if (!row) return null
+  const route = parseA2ARouteEvent(row.a2a_route)
+  return {
     cursor: `${row.start_ts}:${row.start_id}`,
     loopId,
     turnId,
     startedAt: new Date(row.start_ts).toISOString(),
     ttftMs: row.ttft,
     ttltMs: row.ttlt,
+    a2aFirstResponseMs: row.a2a_first_response,
+    a2aRouterEligible: route.eligible,
+    a2aRouterRouted: route.routed,
+    a2aRouterRolloutPercent: route.rolloutPercent,
+    a2aRouterBucket: route.bucket,
     ok: row.result_ok == null ? null : row.result_ok === 1,
     resultSubtype: row.result_subtype ?? "",
     toolCalls: Number(row.tool_calls) || 0,
     toolDurationMs: Number(row.tool_duration_ms) || 0,
-  } : null
+  }
 }
 
 /** Aggregate completed Loopat turn latency by Asia/Shanghai natural day.
@@ -671,6 +755,10 @@ export function getDailyTurnLatency(startDate: string, endDate: string): DailyTu
   const until = endEpoch + DAY_MS - SHANGHAI_OFFSET_MS
   const rows = d.prepare(`
     SELECT t1.ts AS start_ts,
+      (SELECT MIN(ack.ts) FROM tool_events ack
+        WHERE ack.turn_id=t1.turn_id AND ack.loop_id=t1.loop_id AND ack.type='a2a_first_response')
+      - (SELECT MIN(req.ts) FROM tool_events req
+        WHERE req.turn_id=t1.turn_id AND req.loop_id=t1.loop_id AND req.type='a2a_request_start') AS a2a_first_response,
       MIN(ft.ts) - t1.ts AS ttft,
       MIN(te.ts) - t1.ts AS ttlt
     FROM tool_events t1
@@ -684,15 +772,24 @@ export function getDailyTurnLatency(startDate: string, endDate: string): DailyTu
     GROUP BY t1.id, t1.ts
   `).all({ $since: since, $until: until }) as Array<{
     start_ts: number
+    a2a_first_response: number | null
     ttft: number | null
     ttlt: number | null
   }>
 
-  const grouped = new Map<string, { turns: number; ttft: number[]; ttlt: number[] }>()
+  const grouped = new Map<string, {
+    turns: number
+    a2aFirstResponse: number[]
+    ttft: number[]
+    ttlt: number[]
+  }>()
   for (const row of rows) {
     const date = new Date(row.start_ts + SHANGHAI_OFFSET_MS).toISOString().slice(0, 10)
-    const group = grouped.get(date) ?? { turns: 0, ttft: [], ttlt: [] }
+    const group = grouped.get(date) ?? { turns: 0, a2aFirstResponse: [], ttft: [], ttlt: [] }
     group.turns += 1
+    if (typeof row.a2a_first_response === "number" && row.a2a_first_response >= 0) {
+      group.a2aFirstResponse.push(row.a2a_first_response)
+    }
     if (typeof row.ttft === "number" && row.ttft >= 0) group.ttft.push(row.ttft)
     if (typeof row.ttlt === "number" && row.ttlt >= 0) group.ttlt.push(row.ttlt)
     grouped.set(date, group)
@@ -701,12 +798,17 @@ export function getDailyTurnLatency(startDate: string, endDate: string): DailyTu
   const data: DailyTurnLatencyPoint[] = []
   for (let index = 0; index < dayCount; index++) {
     const date = new Date(startEpoch + index * DAY_MS).toISOString().slice(0, 10)
-    const group = grouped.get(date) ?? { turns: 0, ttft: [], ttlt: [] }
+    const group = grouped.get(date) ?? { turns: 0, a2aFirstResponse: [], ttft: [], ttlt: [] }
+    const a2aFirstResponse = latencySummary(group.a2aFirstResponse)
     const ttft = latencySummary(group.ttft)
     const ttlt = latencySummary(group.ttlt)
     data.push({
       date,
       turnCount: group.turns,
+      a2aFirstResponseCount: a2aFirstResponse.count,
+      a2aFirstResponseAvgMs: a2aFirstResponse.avg,
+      a2aFirstResponseP50Ms: a2aFirstResponse.p50,
+      a2aFirstResponseP95Ms: a2aFirstResponse.p95,
       ttftCount: ttft.count,
       ttftAvgMs: ttft.avg,
       ttftP50Ms: ttft.p50,

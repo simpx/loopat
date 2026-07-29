@@ -322,6 +322,7 @@ describe("prepareA2ATurn — settings gate", () => {
     const prepared = prepareA2ATurn(parsed, { a2aRouterEnabled: true })
     expect(prepared.route).toBeUndefined()
     expect(prepared.text).toBe(alertText)
+    expect(prepared.routing).toMatchObject({ eligible: false, routed: false, reason: "general" })
   })
 
   test("routes customer-support token cards to the customer diagnostic profile", () => {
@@ -343,8 +344,17 @@ describe("prepareA2ATurn — settings gate", () => {
 
   test("supports rollout percentage gates", () => {
     const parsed = parseMessage({ message: { messageId: "msg_rollout", metadata: { source: "aone-ai" }, parts: [{ kind: "text", text }] } })
-    expect(prepareA2ATurn(parsed, { a2aRouterEnabled: true, a2aRouterRolloutPercent: 0 }).text).toBe(text)
-    expect(prepareA2ATurn(parsed, { a2aRouterEnabled: true, a2aRouterRolloutPercent: 100 }).route?.profile).toBe("sre-diagnostics")
+    const control = prepareA2ATurn(parsed, { a2aRouterEnabled: true, a2aRouterRolloutPercent: 0 })
+    expect(control.text).toBe(text)
+    expect(control.routing).toMatchObject({
+      eligible: true,
+      routed: false,
+      rolloutPercent: 0,
+      reason: "rollout_control",
+    })
+    const routed = prepareA2ATurn(parsed, { a2aRouterEnabled: true, a2aRouterRolloutPercent: 100 })
+    expect(routed.route?.profile).toBe("sre-diagnostics")
+    expect(routed.routing).toMatchObject({ eligible: true, routed: true, reason: "routed" })
   })
 
   test("uses stable rollout buckets", () => {
@@ -361,7 +371,9 @@ describe("prepareA2ATurn — settings gate", () => {
 
   test("does not affect other A2A callers", () => {
     const parsed = parseMessage({ message: { metadata: { source: "another-agent" }, parts: [{ kind: "text", text }] } })
-    expect(prepareA2ATurn(parsed, { a2aRouterEnabled: true }).text).toBe(text)
+    const prepared = prepareA2ATurn(parsed, { a2aRouterEnabled: true })
+    expect(prepared.text).toBe(text)
+    expect(prepared.routing.reason).toBe("unsupported_source")
   })
 
   test("supports an emergency environment kill switch", () => {
