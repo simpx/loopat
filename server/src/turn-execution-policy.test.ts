@@ -3,6 +3,7 @@ import {
   executionPolicyDenial,
   isDocumentationLookupMiss,
   requiresRemediationKnowledgeLookup,
+  shouldBreakAfterPolicyDenial,
   type TurnExecutionPolicy,
 } from "./turn-execution-policy"
 
@@ -14,6 +15,19 @@ const policy: TurnExecutionPolicy = {
 }
 
 describe("executionPolicyDenial", () => {
+  test("breaks only after the configured consecutive policy denial limit", () => {
+    const guarded: TurnExecutionPolicy = {
+      maxConsecutivePolicyDenials: 3,
+    }
+
+    expect(shouldBreakAfterPolicyDenial(guarded, 1)).toBe(false)
+    expect(shouldBreakAfterPolicyDenial(guarded, 2)).toBe(false)
+    expect(shouldBreakAfterPolicyDenial(guarded, 3)).toBe(true)
+    expect(shouldBreakAfterPolicyDenial(guarded, 4)).toBe(true)
+    expect(shouldBreakAfterPolicyDenial(undefined, 100)).toBe(false)
+    expect(shouldBreakAfterPolicyDenial({ maxConsecutivePolicyDenials: 0 }, 100)).toBe(false)
+  })
+
   test("classifies failed official document fetches and empty search discovery", () => {
     expect(isDocumentationLookupMiss("WebFetch", "This is a 404 error page.")).toBe(true)
     expect(isDocumentationLookupMiss("WebFetch", "The page does not contain the requested parameter.")).toBe(true)

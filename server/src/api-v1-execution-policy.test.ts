@@ -15,6 +15,7 @@ describe("parseExecutionPolicy", () => {
         fast_mode: true,
         merge_log: true,
       },
+      maxConsecutivePolicyDenials: 3,
     })
 
     expect(parsed).toMatchObject({
@@ -25,12 +26,14 @@ describe("parseExecutionPolicy", () => {
         fast_mode: true,
         merge_log: true,
       },
+      maxConsecutivePolicyDenials: 3,
     })
   })
 
   test("clamps budgets and drops unsafe required-input values", () => {
     const parsed = parseExecutionPolicy({
       maxKnowledgeReadCalls: 999,
+      maxConsecutivePolicyDenials: 999,
       requiredInitialToolCapability: "trace_request; rm -rf /",
       requiredInitialToolInput: {
         fast_mode: true,
@@ -39,6 +42,7 @@ describe("parseExecutionPolicy", () => {
     })
 
     expect(parsed?.maxKnowledgeReadCalls).toBe(10)
+    expect(parsed?.maxConsecutivePolicyDenials).toBe(10)
     expect(parsed?.requiredInitialToolCapability).toBeUndefined()
     expect(parsed?.requiredInitialToolInput).toEqual({ fast_mode: true })
   })

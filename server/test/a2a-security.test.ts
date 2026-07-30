@@ -5,7 +5,7 @@ process.env.LOOPAT_HOME ??= `/tmp/loopat-a2a-security-${process.pid}`
 process.env.PORT = "0"
 process.env.LOOPAT_SERVE_PORT = "0"
 
-const { sanitizeA2AOutput } = await import("../src/a2a")
+const { normalizeA2AExecutionError, sanitizeA2AOutput } = await import("../src/a2a")
 const { loadA2AConfig, saveA2AConfig } = await import("../src/config")
 const { isA2ARestrictedSlsTool } = await import("../src/session")
 
@@ -26,6 +26,22 @@ const answerPolicy: ResponseRedactionPolicy = {
 }
 
 describe("A2A security boundary", () => {
+  test("maps policy no-progress failures to customer-safe evidence errors", () => {
+    const beforeEvidence = normalizeA2AExecutionError(
+      "agent stopped: A2A_POLICY_NO_PROGRESS:before_evidence",
+    )
+    expect(beforeEvidence).toContain("未成功取得 Trace 证据")
+    expect(beforeEvidence).not.toContain("A2A_POLICY_NO_PROGRESS")
+
+    const afterEvidence = normalizeA2AExecutionError(
+      "agent stopped: A2A_POLICY_NO_PROGRESS:after_evidence",
+    )
+    expect(afterEvidence).toContain("不输出未经证据支持的技术根因")
+    expect(afterEvidence).not.toContain("A2A_POLICY_NO_PROGRESS")
+
+    expect(normalizeA2AExecutionError("ordinary execution error")).toBe("ordinary execution error")
+  })
+
   test("default output sanitizer only redacts generic credentials", () => {
     const raw = [
       "region=cn-beijing",

@@ -42,6 +42,8 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("ClientDisconnect, CANCELLED, UC or connection termination")
     expect(route.prompt).toContain("does not prove a successful retry")
     expect(route.prompt).toContain("A successful child span or model completion does not rule out an upstream timeout")
+    expect(route.executionPolicy?.maxConsecutivePolicyDenials).toBe(3)
+    expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
   })
 
   test("request-id throttling questions stay on request diagnosis", () => {

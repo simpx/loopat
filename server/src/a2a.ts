@@ -30,6 +30,7 @@ import {
 } from "./imports"
 import { detectSecretsInText } from "./secret-detector"
 import { recordEvent } from "./tool-events"
+import { A2A_POLICY_NO_PROGRESS_CODE } from "./turn-execution-policy"
 
 const A2A_PROTOCOL_VERSION = "0.3.0"
 const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 10001}`
@@ -829,9 +830,20 @@ function extractAssistantText(d: any): string | null {
   return txt || null
 }
 
+export function normalizeA2AExecutionError(message: string): string {
+  if (!message.includes(A2A_POLICY_NO_PROGRESS_CODE)) return message
+  if (message.includes(`${A2A_POLICY_NO_PROGRESS_CODE}:before_evidence`)) {
+    return "诊断执行异常：未成功取得 Trace 证据，本次不输出技术根因。问题已记录，请重试或转研发处理。"
+  }
+  return "诊断执行异常：连续工具调用未能推进排查，本次不输出未经证据支持的技术根因。问题已记录，请重试或转研发处理。"
+}
+
 function resultError(d: any): string | null {
   if (!d || d.type !== "result") return null
-  if (d.is_error === true) return typeof d.result === "string" && d.result ? d.result : "agent error"
+  if (d.is_error === true) {
+    const message = typeof d.result === "string" && d.result ? d.result : "agent error"
+    return normalizeA2AExecutionError(message)
+  }
   return null
 }
 
@@ -980,7 +992,11 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       lastActivity = Date.now()
       const finish = async () => {
         if (errMsg) {
-          const safeErr = maybeSanitizeA2AOutput(errMsg, cfg, outputPolicy)
+          const safeErr = maybeSanitizeA2AOutput(
+            normalizeA2AExecutionError(errMsg),
+            cfg,
+            outputPolicy,
+          )
           if (fromAoneAi) {
             await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, safeErr, started, true, { fromAoneAi, errorMsg: safeErr })) })
             await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "completed", true)) })
@@ -1044,7 +1060,8 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       await finish()
     } catch (e: any) {
       const taskIdSafe = taskId
-      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, createdLoopId, taskIdSafe, resolvedContextId, "failed", true, maybeSanitizeA2AOutput(e?.message ?? String(e), cfg, outputPolicy))) })
+      const message = normalizeA2AExecutionError(e?.message ?? String(e))
+      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, createdLoopId, taskIdSafe, resolvedContextId, "failed", true, maybeSanitizeA2AOutput(message, cfg, outputPolicy))) })
     } finally {
       if (keepAlive) clearInterval(keepAlive)
     }
@@ -1099,6 +1116,8 @@ async function runSendTurnIntoStore(
   }
   if (!full && fallbackText) full = fallbackText
   if (errMsg && !full) full = errMsg
+  if (errMsg) errMsg = normalizeA2AExecutionError(errMsg)
+  if (errMsg && full.includes(A2A_POLICY_NO_PROGRESS_CODE)) full = errMsg
   full = maybeSanitizeA2AOutput(full, cfg, outputPolicy)
   if (!errMsg) full = applyEvidenceGate(full, prepared, evidenceCollector)
   if (errMsg) errMsg = maybeSanitizeA2AOutput(errMsg, cfg, outputPolicy)

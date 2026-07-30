@@ -65,6 +65,7 @@ await writeFile(
     knowledge: { git: "" },
     notes: { git: "" },
     repos: [],
+    serveEnabled: false,
     default: "mock",
     providers: {
       mock: {
@@ -80,7 +81,7 @@ await writeFile(
 const { app } = await import("../../src/index")
 const { createUser, createSession, COOKIE_NAME } = await import("../../src/auth")
 const { probePodman, containerName, ensureContainer, stopAllWorkspaceContainers } = await import("../../src/podman")
-const { getLoop } = await import("../../src/loops")
+const { dismissOnboarding, getLoop } = await import("../../src/loops")
 
 // Earlier test files (chat-integration, multi-vault, etc.) may have left
 // stopped-but-not-removed containers behind. Each container holds a
@@ -116,6 +117,10 @@ try {
 } catch (e: any) {
   if (!/username taken/.test(e?.message ?? "")) throw e
 }
+// API e2e exercises loop behavior, not provider onboarding. This also keeps
+// the fixture deterministic when another test imported paths.ts first and the
+// suite had to adopt an existing LOOPAT_HOME with an onboarding provider.
+await dismissOnboarding(USER)
 export const SESSION = createSession(USER)
 const COOKIE_HDR = { Cookie: `${COOKIE_NAME}=${SESSION}` }
 
@@ -156,7 +161,11 @@ export type SSEEvent = { event: string; data: any }
 export async function sendMessage(
   loopId: string,
   content: string,
-  opts: { idempotencyKey?: string; permission_mode?: string } = {},
+  opts: {
+    idempotencyKey?: string
+    permission_mode?: string
+    executionPolicy?: Record<string, unknown>
+  } = {},
 ): Promise<Response> {
   const headers: Record<string, string> = {
     "content-type": "application/json",
@@ -165,6 +174,7 @@ export async function sendMessage(
   if (opts.idempotencyKey) headers["Idempotency-Key"] = opts.idempotencyKey
   const body: Record<string, unknown> = { content }
   if (opts.permission_mode) body.permission_mode = opts.permission_mode
+  if (opts.executionPolicy) body.execution_policy = opts.executionPolicy
   return authedRequest(`/api/v1/loops/${loopId}/messages`, {
     method: "POST",
     headers,

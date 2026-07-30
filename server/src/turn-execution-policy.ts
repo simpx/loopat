@@ -13,9 +13,12 @@ export type TurnExecutionPolicy = {
   requiredInitialToolInput?: Record<string, unknown>
   stopDocumentationLookupAfterMiss?: boolean
   maxToolCalls?: number
+  maxConsecutivePolicyDenials?: number
   effort?: "low" | "medium" | "high"
   label?: string
 }
+
+export const A2A_POLICY_NO_PROGRESS_CODE = "A2A_POLICY_NO_PROGRESS"
 
 type ExecutionPolicyScope = {
   loopId?: string
@@ -402,4 +405,12 @@ export function executionPolicyDenial(
     return `${toolName} is outside the MCP scope for this routed turn. Use the routed MCP tool or answer from collected evidence.`
   }
   return null
+}
+
+export function shouldBreakAfterPolicyDenial(
+  policy: TurnExecutionPolicy | undefined,
+  consecutiveDenials: number,
+): boolean {
+  const limit = policy?.maxConsecutivePolicyDenials
+  return typeof limit === "number" && limit > 0 && consecutiveDenials >= limit
 }

@@ -32,6 +32,8 @@ export type EventType =
   | "a2a_request_start"
   | "a2a_first_response"
   | "a2a_route"
+  | "policy_denial"
+  | "policy_breaker"
 
 export interface ToolEvent {
   ts?: number // ms epoch; defaults to now

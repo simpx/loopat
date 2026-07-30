@@ -21,11 +21,13 @@ import { recordEvent, classifyToolUse, updateToolResult } from "./tool-events"
 import { SpanStatusCode, type Span } from "@opentelemetry/api"
 import { maybeAutoName } from "./auto-name"
 import {
+  A2A_POLICY_NO_PROGRESS_CODE,
   executionPolicyDenial,
   isDocumentationLookupMiss,
   isKnowledgeReader,
   isToolResultReader,
   requiresRemediationKnowledgeLookup,
+  shouldBreakAfterPolicyDenial,
   toolCapability,
   type TurnExecutionPolicy,
 } from "./turn-execution-policy"
@@ -363,6 +365,8 @@ class LoopSession {
   private currentPermissionMode: SdkPermissionMode = "bypassPermissions"
   private currentExecutionPolicy: TurnExecutionPolicy | undefined
   private currentToolCalls = 0
+  private currentConsecutivePolicyDenials = 0
+  private currentPolicyBreakerError: string | null = null
   private currentToolResultReadCalls = 0
   private currentKnowledgeReadCalls = 0
   private currentDocumentationLookupMisses = 0
@@ -966,6 +970,55 @@ class LoopSession {
                 acceptedToolCapabilities: [...this.currentAcceptedToolCapabilities],
               })
               if (denial) {
+                this.currentConsecutivePolicyDenials += 1
+                const requiredEvidenceCapability = policy?.requiredInitialToolCapability
+                const beforeEvidence = requiredEvidenceCapability
+                  ? !this.currentAcceptedToolCapabilities.has(requiredEvidenceCapability)
+                  : this.currentAcceptedToolCapabilities.size === 0
+                const breakerTriggered = shouldBreakAfterPolicyDenial(
+                  policy,
+                  this.currentConsecutivePolicyDenials,
+                )
+                if (this.traceTurnId) {
+                  const detail = JSON.stringify({
+                    consecutive: this.currentConsecutivePolicyDenials,
+                    reason: denial.slice(0, 300),
+                    stage: beforeEvidence ? "before_evidence" : "after_evidence",
+                  })
+                  recordEvent({
+                    loopId: this.id,
+                    user: this.traceUser,
+                    profiles: this.traceProfiles,
+                    turnId: this.traceTurnId,
+                    seq: this.traceSeq++,
+                    type: "policy_denial",
+                    tool: pi.tool_name,
+                    detail,
+                  })
+                  if (breakerTriggered) {
+                    recordEvent({
+                      loopId: this.id,
+                      user: this.traceUser,
+                      profiles: this.traceProfiles,
+                      turnId: this.traceTurnId,
+                      seq: this.traceSeq++,
+                      type: "policy_breaker",
+                      tool: pi.tool_name,
+                      detail,
+                    })
+                  }
+                }
+                if (breakerTriggered) {
+                  const stage = beforeEvidence ? "before_evidence" : "after_evidence"
+                  this.currentPolicyBreakerError = `${A2A_POLICY_NO_PROGRESS_CODE}:${stage}`
+                  console.warn(
+                    `[a2a-policy] no progress loop=${loopId.slice(0, 8)} stage=${stage} denials=${this.currentConsecutivePolicyDenials}`,
+                  )
+                  return {
+                    continue: false,
+                    stopReason: `${A2A_POLICY_NO_PROGRESS_CODE}:${stage}`,
+                  }
+                }
                 return {
                   hookSpecificOutput: {
                     hookEventName: "PreToolUse" as const,
@@ -974,6 +1027,7 @@ class LoopSession {
                   },
                 }
               }
+              this.currentConsecutivePolicyDenials = 0
               this.currentKnowledgeReadCalls = nextKnowledgeReadCalls
               this.currentToolResultReadCalls = nextToolResultReadCalls
               this.currentAcceptedToolCapabilities.add(toolCapability(pi.tool_name))
@@ -1320,6 +1374,13 @@ class LoopSession {
               }
             }
           }
+        }
+        if (msg.type === "result" && this.currentPolicyBreakerError) {
+          const result = msg as any
+          result.is_error = true
+          result.subtype = "error_during_execution"
+          result.result = this.currentPolicyBreakerError
+          this.currentPolicyBreakerError = null
         }
         if (msg.type === "system" && (msg as any).subtype === "init") {
           this.generating = true
@@ -1977,6 +2038,8 @@ class LoopSession {
     this.cancelIdleCleanup()
     this.currentExecutionPolicy = executionPolicy
     this.currentToolCalls = 0
+    this.currentConsecutivePolicyDenials = 0
+    this.currentPolicyBreakerError = null
     this.currentToolResultReadCalls = 0
     this.currentKnowledgeReadCalls = 0
     this.currentDocumentationLookupMisses = 0

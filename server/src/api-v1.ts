@@ -71,6 +71,8 @@ const EXECUTION_POLICY_CAPABILITIES_MAX = 50
 const EXECUTION_POLICY_TOOLS_MAX = 50
 const EXECUTION_POLICY_TOOL_CALLS_MIN = 1
 const EXECUTION_POLICY_TOOL_CALLS_MAX = 100
+const EXECUTION_POLICY_CONSECUTIVE_DENIALS_MIN = 1
+const EXECUTION_POLICY_CONSECUTIVE_DENIALS_MAX = 10
 const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN = 1
 const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MAX = 10
 const EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MIN = 1
@@ -148,6 +150,12 @@ export function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | unde
     requiredInitialToolInput,
     maxToolCalls: Number.isInteger(raw.maxToolCalls)
       ? Math.max(EXECUTION_POLICY_TOOL_CALLS_MIN, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, raw.maxToolCalls as number))
+      : undefined,
+    maxConsecutivePolicyDenials: Number.isInteger(raw.maxConsecutivePolicyDenials)
+      ? Math.max(
+        EXECUTION_POLICY_CONSECUTIVE_DENIALS_MIN,
+        Math.min(EXECUTION_POLICY_CONSECUTIVE_DENIALS_MAX, raw.maxConsecutivePolicyDenials as number),
+      )
       : undefined,
     effort: raw.effort === "low" || raw.effort === "medium" || raw.effort === "high"
       ? raw.effort
@@ -500,7 +508,17 @@ function mapSdkMessageToV1(msg: any, runtime: LoopRuntime): V1Event[] {
 
   if (type === "result") {
     const turnId = runtime.currentTurnId ?? genTurnId()
-    out.push({ event: "done", data: { turn_id: turnId } })
+    if (msg.is_error === true) {
+      out.push({
+        event: "error",
+        data: {
+          code: "agent_error",
+          message: typeof msg.result === "string" && msg.result ? msg.result : "agent error",
+        },
+      })
+    } else {
+      out.push({ event: "done", data: { turn_id: turnId } })
+    }
     runtime.currentTurnId = undefined
     runtime.currentTurnStartedAt = undefined
     runtime.currentAssistantText = ""

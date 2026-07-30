@@ -40,6 +40,7 @@ export type A2AExecutionRoute = {
     requiredInitialToolCapability?: string
     requiredInitialToolInput?: Record<string, unknown>
     stopDocumentationLookupAfterMiss: boolean
+    maxConsecutivePolicyDenials: number
     effort: "low" | "medium" | "high"
     label: string
   }
@@ -682,6 +683,9 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
         }
       : {}),
     stopDocumentationLookupAfterMiss: productOnly || mixed,
+    // Valid diagnostic calls remain unlimited. This only breaks a model loop
+    // that repeatedly selects tools rejected by the same turn policy.
+    maxConsecutivePolicyDenials: 3,
     effort: "low",
     label: `a2a-route:${profile}:${intent}`,
   }
