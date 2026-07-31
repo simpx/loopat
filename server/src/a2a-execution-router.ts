@@ -476,7 +476,7 @@ Execution template: model availability
 `,
   request_diagnosis: `
 Execution template: request diagnosis
-0. Trace-first invariant: for every extracted request_id/x-request-id, call spectrum-mcp trace_request before any raw SLS query. The first and normally only call must set fast_mode=true and merge_log=true. A UUID-shaped request_id is valid input; never reject it based on its format.
+0. Trace-first invariant: for every extracted request_id/x-request-id, call spectrum-mcp trace_request before any raw SLS query. The first and normally only call must set fast_mode=false and merge_log=true so the diagnosis retains the complete log evidence. A UUID-shaped request_id is valid input; never reject it based on its format.
 1. If the compact trace result contains the request timeline, use its status and timing evidence directly. If it is saved because it is too large, inspect that current-loop tool-result file with the read-only tools described above. Query raw SLS only for one specifically named fact that the compact trace does not contain. Do not repeat trace_request with another merge mode or start a helper agent.
 2. If trace_request explicitly reports no matching trace or is unavailable, use the no-row fallback: at most three successful exact-field SLS queries total, in ${API_REQUEST_LOGSTORE}, ${MODEL_SERVICE_ERROR_LOGSTORE} and ${MODEL_SERVICE_INFO_LOGSTORE}. Use project=${DEFAULT_SLS_PROJECT} and region=${DEFAULT_SLS_REGION} unless the caller supplied another source. A full-text search is forbidden in this branch.
 3. Only after trace_request and all applicable exact-field fallbacks return no match may the answer say no platform trace was found. Do not continue with full-text search, de-hyphenated variants, wider time ranges or other regions unless the caller supplied those alternatives before the search began.
@@ -524,7 +524,7 @@ Execution template: integration and configuration
   mixed: `
 Execution template: runtime plus product behavior
 1. Split the case into two independent questions: runtime execution status and product behavior/configuration.
-2. For each request_id, call trace_request first with fast_mode=true and merge_log=true. Use Trace only for directly observed runtime status, errors and timings.
+2. For each request_id, call trace_request first with fast_mode=false and merge_log=true so the diagnosis retains the complete log evidence. Use Trace only for directly observed runtime status, errors and timings.
 3. Verify any model behavior, output semantics or parameter claim against version-matched official Alibaba Cloud or DashScope documentation, or a reproducible single-variable experiment.
 4. A 404 page, documentation index, or page that lacks the requested parameter is a completed negative lookup. Do not retry guessed URL variants or broaden to a different API; leave the behavior conclusion unconfirmed.
 5. Never turn a successful Trace into proof of why the model produced specific text, segmentation, audio, video or formatting. Never turn a product hypothesis into platform/caller responsibility.
@@ -544,7 +544,7 @@ Execution template: customer-safe model availability
 `,
   request_diagnosis: `
 Execution template: customer-safe request diagnosis
-1. Use trace_request or trace_query for the request_id when exposed by Spectrum MCP. For trace_request, start with fast_mode=true and merge_log=true so duplicate info logs are merged into a bounded result the model can analyze directly. These are the safe wrappers for request trace; they may query SLS internally. Do not call raw sls_query.
+1. Use trace_request or trace_query for the request_id when exposed by Spectrum MCP. For trace_request, start with fast_mode=false and merge_log=true so complete log evidence is retained while duplicate info logs are merged into a bounded result. These are the safe wrappers for request trace; they may query SLS internally. Do not call raw sls_query.
 2. For multiple request_ids, emit every independent trace_request tool call together in the same assistant turn before waiting for any result, then compare their returned summaries. Do not combine ids into one tool argument and do not serialize independent trace calls.
 3. Inspect only the wrapper's redacted summary, status, responsibility signal, retry/fallback summary and next-action fields. If the wrapper result is saved because it is too large, inspect that current-loop tool-result file with the read-only tools described above. Do not output raw request rows, log source names, SQL, prompt/content, token ids, exact region/IDC/AZ/cluster/card/resource-pool values or internal IPs.
 4. If the wrapper returns no trace, stop and answer that no platform trace was found for this request_id in the checked window. Do not continue with full-text/raw SLS variants.
@@ -586,7 +586,7 @@ Execution template: customer-safe integration and configuration
 `,
   mixed: `
 Execution template: customer-safe runtime plus product behavior
-1. Use trace_request/trace_query for runtime status and errors. Do not call raw sls_query.
+1. Use trace_request/trace_query for runtime status and errors. For trace_request, start with fast_mode=false and merge_log=true so the diagnosis retains the complete log evidence. Do not call raw sls_query.
 2. Use only version-matched official Alibaba Cloud or DashScope documentation for product behavior and parameter semantics.
 3. Treat a 404, documentation index, or page without the requested parameter as a completed negative lookup. Do not retry guessed URL variants or switch to another API contract.
 4. Keep conclusions separate: Trace success cannot establish why the model produced particular content or formatting.
@@ -676,10 +676,10 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
     maxToolResultReadCalls: 2,
     knowledgeReadOnly: intent === "request_diagnosis" || mixed,
     maxKnowledgeReadCalls: intent === "request_diagnosis" || mixed ? 2 : 0,
-    ...(intent === "request_diagnosis"
+    ...(intent === "request_diagnosis" || mixed
       ? {
           requiredInitialToolCapability: "trace_request",
-          requiredInitialToolInput: { fast_mode: true, merge_log: true },
+          requiredInitialToolInput: { fast_mode: false, merge_log: true },
         }
       : {}),
     stopDocumentationLookupAfterMiss: productOnly || mixed,
