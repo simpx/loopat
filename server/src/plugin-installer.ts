@@ -290,12 +290,19 @@ export async function lookupPluginInstallPath(spec: string, loopId?: string): Pr
     const marketName = spec.slice(atIdx + 1)
     const market = km?.[marketName]
     if (market?.installLocation) {
-      const catalog = await readJsonOpt<MarketplaceCatalog>(
-        join(market.installLocation, ".claude-plugin", "marketplace.json"),
-      )
+      // git 源：installLocation 是目录，catalog 在 <dir>/.claude-plugin/marketplace.json，
+      //         plugins[].source="./subdir" 指向目录内自带的 plugin 本体（自洽，不依赖 installPath）。
+      // url/npm 源：installLocation 是单个 catalog 文件，plugin 本体在 cache/ 下，
+      //         catalog 里 source 是 {npm}/{git} 对象而非 "./" 字符串 → 无目录内本体 → 回落 installPath。
+      const locIsFile = existsSync(market.installLocation) && statSync(market.installLocation).isFile()
+      const catalogPath = locIsFile
+        ? market.installLocation
+        : join(market.installLocation, ".claude-plugin", "marketplace.json")
+      const catalog = await readJsonOpt<MarketplaceCatalog>(catalogPath)
       const cat = catalog?.plugins?.find((p) => p.name === pluginName)
       const src = typeof cat?.source === "string" ? cat.source : null
       if (src?.startsWith("./")) {
+        // 仅 git 源（相对路径）在市场目录内有本体
         const p = join(market.installLocation, src)
         if (existsSync(p)) return p
       }
