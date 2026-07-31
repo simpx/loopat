@@ -44,7 +44,7 @@ import { ToolUsagePanel } from "../components/settings/ToolUsagePanel"
 import { getAdminPresets, normalizePresetModel, type ProviderPreset } from "../api"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
-import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Info, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, Bookmark, GripVertical, Clock, ChevronDown, ChevronRight } from "lucide-react"
+import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, Bookmark, GripVertical, Clock, ChevronDown, ChevronRight } from "lucide-react"
 import { DndContext, closestCenter, PointerSensor, TouchSensor, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core"
 import { SortableContext, useSortable, arrayMove, verticalListSortingStrategy } from "@dnd-kit/sortable"
 import { CSS } from "@dnd-kit/utilities"
@@ -399,6 +399,7 @@ type ProvidersDraft = {
   providers: Record<string, {
     models: ModelEntry[]
     baseUrl: string
+    /** Preserved for backward-compat round-trip; no longer editable via UI. */
     maxContextTokens: string
     enabled: boolean
     apiKeyNewValue: string
@@ -499,16 +500,6 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
       return { ...d, providers: rest, default: clearDefault ? "" : d.default }
     })
     setProviderOrder((o) => o.filter(n => n !== name))
-  }
-
-  const updateModel = (provName: string, modelId: string, patch: Partial<ModelEntry>) => {
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      const models = d.providers[provName].models.map(m =>
-        m.id === modelId ? { ...m, ...patch } : m,
-      )
-      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], models } } }
-    })
   }
 
   const toggleModel = (provName: string, modelId: string) => {
@@ -969,34 +960,28 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
                           <span className="text-[10px] text-gray-300 font-medium shrink-0">off</span>
                         )}
                       </div>
-                      {(m.id.toLowerCase().startsWith("claude") || m.id.endsWith("[1m]")) ? (
-                        <div className="shrink-0 flex items-center gap-1">
-                          <code className="text-[12px] text-gray-400 px-1 py-0.5 bg-gray-50 border border-gray-200 rounded select-none">auto</code>
-                          <div className="relative group/tip shrink-0 flex items-center cursor-help">
-                            <Info size={12} className="text-gray-300" />
-                            <div className="absolute bottom-full right-0 mb-1 hidden group-hover/tip:block w-52 px-2 py-1.5 rounded bg-gray-800 text-white text-[10px] leading-tight z-50 shadow-lg pointer-events-none">
-                              {i18nT("auto.pages.SettingsPage.claude_model_context_auto_hint")}
-                            </div>
-                          </div>
-                        </div>
-                      ) : (
-                        <div className="shrink-0 flex items-center gap-1">
-                          <input
-                            type="text"
-                            value={m.maxContextTokens ?? ""}
-                            onChange={(e) => updateModel(name, m.id, { maxContextTokens: e.target.value ? Number(e.target.value) : undefined })}
-                            placeholder="200000"
-                            className="w-24 px-1 py-0.5 bg-white border border-gray-200 rounded text-[12px] text-gray-700 outline-none focus:border-gray-400"
-                          />
-                          <span className="text-[10px] text-gray-400 select-none">tokens</span>
-                          <div className="relative group/tip shrink-0 flex items-center cursor-help">
-                            <Info size={12} className="text-gray-300" />
-                            <div className="absolute bottom-full right-0 mb-1 hidden group-hover/tip:block w-56 px-2 py-1.5 rounded bg-gray-800 text-white text-[10px] leading-tight z-50 shadow-lg pointer-events-none">
-                              {i18nT("auto.pages.SettingsPage.non_claude_model_context_hint")}
-                            </div>
-                          </div>
-                        </div>
-                      )}
+                      <select
+                        value={m.id.endsWith("[1m]") ? "1m" : "200k"}
+                        onChange={(e) => {
+                          const baseId = m.id.replace(/\[1m\]$/, "")
+                          const newId = e.target.value === "1m" ? `${baseId}[1m]` : baseId
+                          const newCtx = e.target.value === "1m" ? 1_000_000 : 200_000
+                          if (newId !== m.id) {
+                            setDraft((d) => {
+                              if (!d || !d.providers[name]) return d
+                              const models = d.providers[name].models.map(x =>
+                                x.id === m.id ? { ...x, id: newId, maxContextTokens: newCtx } : x,
+                              )
+                              const newDefault = d.default === `${name}/${m.id}` ? `${name}/${newId}` : d.default
+                              return { ...d, default: newDefault, providers: { ...d.providers, [name]: { ...d.providers[name], models } } }
+                            })
+                          }
+                        }}
+                        className="shrink-0 w-16 px-1 py-0.5 bg-white border border-gray-200 rounded text-[11px] text-gray-600 outline-none focus:border-gray-400 cursor-pointer"
+                      >
+                        <option value="1m">1M</option>
+                        <option value="200k">200K</option>
+                      </select>
                       <div className="relative shrink-0">
                         <button
                         type="button"

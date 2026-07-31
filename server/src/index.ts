@@ -420,6 +420,9 @@ app.post("/api/providers/test", requireAuth, async (c) => {
   if (!apiKey) return c.json({ ok: false, error: "no API key — enter one or store it first" }, 400)
 
   try {
+    // Strip [1m] suffix — it's a local context-window hint, not part of the
+    // upstream model name (CC binary's DT() does the same at runtime).
+    const apiModel = model.replace(/\[1m\]$/, "")
     const response = await fetch(`${baseUrl.replace(/\/+$/, "")}/v1/messages`, {
       method: "POST",
       headers: {
@@ -428,7 +431,7 @@ app.post("/api/providers/test", requireAuth, async (c) => {
         "anthropic-version": "2023-06-01",
       },
       body: JSON.stringify({
-        model,
+        model: apiModel,
         max_tokens: 1,
         messages: [{ role: "user", content: "." }],
       }),

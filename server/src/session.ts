@@ -123,6 +123,9 @@ export { pickProvider } from "./config"
 
 function resolveContextWindow(p: ProviderConfig, modelId?: string): number {
   const model = modelId ? p.models.find(m => m.id === modelId) : undefined
+  // [1m] suffix is the primary mechanism (CC binary NCi path).
+  if ((model?.id ?? modelId)?.endsWith("[1m]")) return 1_000_000
+  // Fallback: legacy maxContextTokens field (backward-compat).
   if (model?.maxContextTokens && model.maxContextTokens > 0) return model.maxContextTokens
   if (p.maxContextTokens && p.maxContextTokens > 0) return p.maxContextTokens
   return 200_000
@@ -776,31 +779,10 @@ class LoopSession {
       : (provider.maxContextTokens && provider.maxContextTokens > 0 ? provider.maxContextTokens : undefined)
     this.configuredContextWindow = autoCompactWindow ?? null
     this.activeModelId = activeModel?.id ?? null
-    // Context-window override for NON-Claude models only.
-    //
-    // The CLI has a hardcoded table for Claude models (opus/sonnet/haiku →
-    // 200k or 1M depending on version). For Claude models:
-    //   • opus 4.7+ / sonnet 5: CLI natively knows 1M, no env needed.
-    //   • opus 4.6 via relay: use [1m] suffix in model ID → CLI's NCi path
-    //     gives 1M while PRESERVING auto-compact. DT() strips the suffix
-    //     before API calls, so the upstream provider sees the original ID.
-    //
-    // For non-Claude models (glm/qwen/deepseek/kimi/etc.), the CLI doesn't
-    // recognize them and falls back to 200k. CLAUDE_CODE_MAX_CONTEXT_TOKENS
-    // overrides this fallback directly (v2.1.193+, per official docs) without
-    // disabling compression.
-    //
-    // IMPORTANT: We NEVER set DISABLE_COMPACT=1. Auto-compact must remain
-    // active for all models — it's the graceful degradation mechanism that
-    // prevents hard session resets when context fills up.
-    //
-    // Mutate extraEnv (not sdkEnv): the CLI receives its env exclusively via
-    // `podman exec --env` in spawnClaudeCodeProcess below (extraEnv is passed
-    // to buildPodmanExecArgs at line ~1020). sdkEnv only affects the host-side
-    // SDK wrapper, not the claude binary itself.
-    if (autoCompactWindow && autoCompactWindow > 0 && !isClaudeModelId(activeModel?.id)) {
-      extraEnv.CLAUDE_CODE_MAX_CONTEXT_TOKENS = String(autoCompactWindow)
-    }
+    // Context-window is now controlled entirely by the [1m] suffix in model ID.
+    // CC binary's NCi path recognizes it for ALL models (Claude and non-Claude
+    // alike), sets 1M window + auto-compact. DT() strips the suffix before API
+    // calls. No env var injection needed.
     // Non-Claude models are reached via an OpenAI-compatible gateway whose
     // Anthropic→OpenAI conversion rejects images carried in a tool_result
     // (image_url is only valid on a role:user message → "Unexpected item type

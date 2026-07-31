@@ -61,7 +61,8 @@ export type ModelEntry = {
   id: string
   /** Per-model enable toggle (enterprise flat-toggle model — default true). */
   enabled?: boolean
-  /** Per-model context-window override (takes precedence over provider-level). */
+  /** Context-window size (tokens). Kept for backward-compat; new configs use
+   *  [1m] suffix on id instead. resolveContextWindow checks both paths. */
   maxContextTokens?: number
   tier?: ModelTier
 }
@@ -71,13 +72,27 @@ export type ModelEntryDisk =
   | string
   | { id: string; enabled?: boolean; maxContextTokens?: number; tier?: ModelTier }
 
-/** Normalize a disk model entry to the canonical ModelEntry shape. */
+/** Normalize a disk model entry to the canonical ModelEntry shape.
+ *  Migrations (transparent, backward-compat):
+ *   • maxContextTokens > 200k without [1m] → append [1m] suffix.
+ *   • Sync maxContextTokens to match [1m] presence: [1m] → 1M, else → 200k.
+ *  This ensures downstream readers (status bar, API) always see the correct value. */
 export function normalizeModelEntry(m: ModelEntryDisk): ModelEntry {
-  if (typeof m === "string") return { id: m, enabled: true }
+  if (typeof m === "string") {
+    const ctx = m.endsWith("[1m]") ? 1_000_000 : 200_000
+    return { id: m, enabled: true, maxContextTokens: ctx }
+  }
+  let id = m.id
+  // Migration: old configs stored maxContextTokens > 200k without [1m] suffix.
+  if (m.maxContextTokens && m.maxContextTokens > 200_000 && !id.endsWith("[1m]")) {
+    id = `${id}[1m]`
+  }
+  // Always sync maxContextTokens with [1m] suffix state.
+  const maxContextTokens = id.endsWith("[1m]") ? 1_000_000 : 200_000
   return {
-    id: m.id,
+    id,
     enabled: m.enabled !== false,
-    ...(m.maxContextTokens ? { maxContextTokens: m.maxContextTokens } : {}),
+    maxContextTokens,
     ...(m.tier ? { tier: m.tier } : {}),
   }
 }
@@ -132,20 +147,15 @@ export type ProviderConfig = {
    *  resolved apiKey is injected as at spawn time. */
   authScheme?: "bearer"
   /**
-   * Context-window override for NON-Claude models only.
+   * Context-window metadata (informational / frontend state).
    *
-   * The CLI has a hardcoded table for Claude models (opus/sonnet/haiku →
-   * 200k or 1M depending on version). For Claude models, do NOT set this —
-   * use [1m] suffix in model ID for extended context (e.g. "claude-opus-4-6[1m]").
+   * The actual context-window override is handled by the [1m] suffix in model
+   * IDs — CC's binary natively recognizes it (NCi path → 1M, DT() strips the
+   * suffix before API calls). This field stores the numeric equivalent for
+   * display/reference but is NOT injected as an env var at runtime.
    *
-   * For non-Claude models (glm/qwen/deepseek/kimi/etc.) the CLI falls back
-   * to 200k. This field overrides that fallback via CLAUDE_CODE_MAX_CONTEXT_TOKENS
-   * (applies directly since v2.1.193, no DISABLE_COMPACT needed).
-   *
-   * Auto-compact triggers at ~83% of this value. DISABLE_COMPACT is never set.
-   *
-   * Resolution: activeModel.maxContextTokens → provider.maxContextTokens →
-   * no env injected (CLI's built-in detection stands).
+   * Models ending with [1m] should have maxContextTokens=1_000_000.
+   * Models without the suffix use CC's default 200K.
    */
   maxContextTokens?: number
   enabled: boolean
@@ -549,6 +559,25 @@ export async function loadPersonalConfig(
     console.warn(`[loopat] personal config: ${path} is malformed (${e?.message ?? e}), rewriting template`)
     await writeFile(path, JSON.stringify(PERSONAL_DISK_TEMPLATE, null, 2) + "\n")
     disk = JSON.parse(JSON.stringify(PERSONAL_DISK_TEMPLATE)) as PersonalConfigDisk
+  }
+
+  // Auto-fix: sync model-level maxContextTokens with [1m] suffix on disk.
+  let diskDirty = false
+  for (const [name, val] of Object.entries(disk.providers)) {
+    if (name === "default" || !val || typeof val !== "object") continue
+    const p = val as ProviderConfigDisk
+    if (!Array.isArray(p.models)) continue
+    for (const m of p.models) {
+      if (typeof m === "string") continue
+      const expected = m.id.endsWith("[1m]") ? 1_000_000 : 200_000
+      if (m.maxContextTokens !== expected) {
+        m.maxContextTokens = expected
+        diskDirty = true
+      }
+    }
+  }
+  if (diskDirty) {
+    writeFile(path, JSON.stringify(disk, null, 2) + "\n").catch(() => {})
   }
 
   // Vault envs feed both the spawn env and ${VAR} substitution in apiKey.
