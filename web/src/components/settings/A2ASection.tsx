@@ -7,7 +7,29 @@ import { useEffect, useState } from "react"
 import { useTranslation } from "react-i18next"
 import { Switch } from "@/components/ui/switch"
 import { useClipboard } from "@/lib/useClipboard"
-import { getA2A, saveA2A, regenA2AKey, createA2AToken, updateA2AToken, deleteA2AToken, type A2ASettings, type A2ATokenView, type A2ASkill, type ProfileEntry } from "../../api"
+import {
+  getA2A,
+  saveA2A,
+  regenA2AKey,
+  createA2AToken,
+  updateA2AToken,
+  deleteA2AToken,
+  type A2ASettings,
+  type A2ATokenView,
+  type A2ASkill,
+  type A2ARequiredRequestField,
+  type ProfileEntry,
+} from "../../api"
+
+const REQUIRED_REQUEST_FIELD_OPTIONS: Array<{
+  field: A2ARequiredRequestField
+  labelKey: string
+}> = [
+  { field: "message.contextId", labelKey: "required_context_id" },
+  { field: "message.metadata.source", labelKey: "required_source" },
+  { field: "message.metadata.user.nickname", labelKey: "required_nickname" },
+  { field: "message.metadata.user.staffId", labelKey: "required_staff_id" },
+]
 
 function ProfileTierBadge({ tier }: { tier: "workspace" | "personal" }) {
   const color = tier === "personal" ? "text-violet-600" : "text-gray-400"
@@ -383,13 +405,22 @@ function TokenRow({
   const [cardName, setCardName] = useState(token.card?.name ?? "")
   const [cardDesc, setCardDesc] = useState(token.card?.description ?? "")
   const [cardSkills, setCardSkills] = useState<A2ASkill[]>(token.card?.skills ?? [])
+  const [requiredRequestFields, setRequiredRequestFields] = useState<A2ARequiredRequestField[]>(token.requiredRequestFields ?? [])
   const [busy, setBusy] = useState(false)
   const card = { name: cardName, description: cardDesc, skills: cardSkills }
   const cardDirty = JSON.stringify(card) !== JSON.stringify({ name: token.card?.name ?? "", description: token.card?.description ?? "", skills: token.card?.skills ?? [] })
-  const dirty = JSON.stringify([...profiles].sort()) !== JSON.stringify([...(token.profiles ?? [])].sort()) || vault !== (token.vault ?? "") || cardDirty
+  const requiredFieldsDirty = JSON.stringify([...requiredRequestFields].sort()) !== JSON.stringify([...(token.requiredRequestFields ?? [])].sort())
+  const dirty = JSON.stringify([...profiles].sort()) !== JSON.stringify([...(token.profiles ?? [])].sort()) || vault !== (token.vault ?? "") || cardDirty || requiredFieldsDirty
 
   const toggle = (p: string) => setProfiles((cur) => cur.includes(p) ? cur.filter((x) => x !== p) : [...cur, p])
-  const save = async () => { setBusy(true); await updateA2AToken(token.tokenId, { profiles, vault, card }); setBusy(false); onChanged() }
+  const toggleRequiredField = (field: A2ARequiredRequestField) =>
+    setRequiredRequestFields((cur) => cur.includes(field) ? cur.filter((x) => x !== field) : [...cur, field])
+  const save = async () => {
+    setBusy(true)
+    await updateA2AToken(token.tokenId, { profiles, vault, card, requiredRequestFields })
+    setBusy(false)
+    onChanged()
+  }
   const remove = async () => { if (!confirm(`Delete token「${token.label}」?`)) return; setBusy(true); await deleteA2AToken(token.tokenId); setBusy(false); onChanged() }
   const updSkill = (i: number, patch: Partial<A2ASkill>) => setCardSkills((cur) => cur.map((s, idx) => idx === i ? { ...s, ...patch } : s))
   const addSkill = () => setCardSkills((cur) => [...cur, { id: `skill_${cur.length + 1}`, name: "", description: "", tags: [], streaming: true }])
@@ -400,7 +431,8 @@ function TokenRow({
   const summary =
     (token.card?.name ? `card: ${token.card.name} · ` : "") +
     (token.profiles && token.profiles.length ? token.profiles.join(", ") : i18nT("auto.components.settings.A2ASection.default_profile")) +
-    (token.vault ? ` · vault ${token.vault}` : "")
+    (token.vault ? ` · vault ${token.vault}` : "") +
+    (token.requiredRequestFields?.length ? ` · required ${token.requiredRequestFields.length}` : "")
 
   return (
     <div className="rounded border border-gray-200">
@@ -450,6 +482,33 @@ function TokenRow({
             <div className="flex items-center gap-2">
               {dirty && <button onClick={save} disabled={busy} className="text-[11px] px-2 h-6 rounded bg-gray-900 text-white hover:bg-gray-700 disabled:opacity-40">{busy ? "..." : "save"}</button>}
               <button onClick={remove} disabled={busy} className="text-[11px] text-red-600 hover:text-red-700">delete</button>
+            </div>
+          </div>
+
+          <div className="border-t border-gray-100 pt-1.5 space-y-1">
+            <div className="text-[10px] font-medium text-gray-500">
+              {i18nT("auto.components.settings.A2ASection.required_request_fields")}
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-2 gap-1">
+              {REQUIRED_REQUEST_FIELD_OPTIONS.map(({ field, labelKey }) => (
+                <label key={field} className="flex items-start gap-1.5 text-[10px] text-gray-600">
+                  <input
+                    type="checkbox"
+                    className="mt-0.5"
+                    checked={requiredRequestFields.includes(field)}
+                    onChange={() => toggleRequiredField(field)}
+                  />
+                  <span>
+                    <code>{field}</code>
+                    <span className="block text-gray-400">
+                      {i18nT(`auto.components.settings.A2ASection.${labelKey}`)}
+                    </span>
+                  </span>
+                </label>
+              ))}
+            </div>
+            <div className="text-[10px] text-gray-400">
+              {i18nT("auto.components.settings.A2ASection.required_request_fields_hint")}
             </div>
           </div>
 

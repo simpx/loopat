@@ -15,7 +15,11 @@
 import { Hono, type Context } from "hono"
 import { streamSSE } from "hono/streaming"
 import { randomBytes, randomUUID } from "node:crypto"
-import { resolveApiTokenFull, getTokenCardById } from "./api-tokens"
+import {
+  resolveApiTokenFull,
+  getTokenCardById,
+  type A2ARequiredRequestField,
+} from "./api-tokens"
 import { clampA2ARouterRolloutPercent, loadA2AConfig, type A2AUserConfig } from "./config"
 import { getLoop, patchLoopMeta } from "./loops"
 import { routeA2ATurn, type A2AExecutionAudience, type A2AExecutionRoute } from "./a2a-execution-router"
@@ -235,6 +239,69 @@ function structuredParamValue(value: unknown): string | undefined {
   }
   if (value && typeof value === "object") return stringValue(value)
   return undefined
+}
+
+function nonEmptyString(value: unknown): boolean {
+  return typeof value === "string" && value.trim().length > 0
+}
+
+export function missingRequiredA2ARequestFields(
+  params: unknown,
+  requiredFields: readonly A2ARequiredRequestField[],
+): A2ARequiredRequestField[] {
+  const request = (params && typeof params === "object") ? params as Record<string, unknown> : {}
+  const message = (request.message && typeof request.message === "object")
+    ? request.message as Record<string, unknown>
+    : {}
+  const metadata = (message.metadata && typeof message.metadata === "object")
+    ? message.metadata as Record<string, unknown>
+    : {}
+  const user = (metadata.user && typeof metadata.user === "object")
+    ? metadata.user as Record<string, unknown>
+    : {}
+
+  const present: Record<A2ARequiredRequestField, boolean> = {
+    "message.contextId": nonEmptyString(message.contextId),
+    "message.metadata.source": nonEmptyString(metadata.source),
+    "message.metadata.user.nickname": nonEmptyString(user.nickname),
+    "message.metadata.user.staffId":
+      nonEmptyString(user.staffId)
+      || (typeof user.staffId === "number" && Number.isFinite(user.staffId)),
+  }
+  return requiredFields.filter((field) => !present[field])
+}
+
+function requiredA2AFieldsError(
+  reqId: unknown,
+  requiredFields: readonly A2ARequiredRequestField[],
+  missingFields: readonly A2ARequiredRequestField[],
+) {
+  return {
+    jsonrpc: "2.0",
+    id: reqId,
+    error: {
+      code: -32602,
+      message: `A2A 请求缺少必填字段：${missingFields.join("、")}`,
+      data: {
+        type: "MISSING_REQUIRED_FIELDS",
+        missingFields,
+        requiredFields,
+        hint: "请为同一问题会话传入稳定的 message.contextId，并在 message.metadata 中携带调用来源和用户身份。metadata.source 只需非空，不限制为固定值。",
+        example: {
+          message: {
+            contextId: "ctx_<stable-conversation-id>",
+            metadata: {
+              source: "<caller-source>",
+              user: {
+                nickname: "<用户花名>",
+                staffId: "<用户工号>",
+              },
+            },
+          },
+        },
+      },
+    },
+  }
 }
 
 export function parseMessage(params: any): ParsedMsg {
@@ -1303,14 +1370,21 @@ export function buildA2A() {
       if (!rec) return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32001, message: "task not found" } }, 404)
       return c.json({ jsonrpc: "2.0", id: reqId, result: { kind: "task", id, contextId: rec.contextId, status: { state: rec.state }, artifacts: rec.artifacts, metadata: loopMeta(rec.loopId) } })
     }
+    if (rpc.method !== "message/stream" && rpc.method !== "message/send") {
+      return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32601, message: `method not found: ${rpc.method}` } }, 404)
+    }
+    const requiredFields = tok.requiredRequestFields ?? []
+    const missingFields = missingRequiredA2ARequestFields(rpc.params, requiredFields)
+    if (missingFields.length) {
+      return c.json(requiredA2AFieldsError(reqId, requiredFields, missingFields), 400)
+    }
     const parsed = parseMessage(rpc.params)
     // Allow import-only messages (no text, only import data parts).
     if (!parsed.text && parsed.importParts.length === 0) {
       return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32602, message: "empty message" } }, 400)
     }
     if (rpc.method === "message/stream") return handleStream(c, reqId, parsed, auth!, cfg, tok.tokenId)
-    if (rpc.method === "message/send") return handleSend(c, reqId, parsed, auth!, cfg, tok.tokenId)
-    return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32601, message: `method not found: ${rpc.method}` } }, 404)
+    return handleSend(c, reqId, parsed, auth!, cfg, tok.tokenId)
   })
 
   return a
