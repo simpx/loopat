@@ -34,7 +34,8 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("at most three successful exact-field SLS queries total")
     expect(route.prompt).toContain("Only after trace_request")
     expect(route.prompt).toContain("Do not continue with full-text search")
-    expect(route.prompt).toContain("fast_mode=true")
+    expect(route.prompt).toContain("fast_mode=false")
+    expect(route.prompt).not.toContain("fast_mode=true")
     expect(route.prompt).toContain("merge_log=true")
     expect(route.prompt).toContain("never reject it based on its format")
     expect(route.prompt).toContain("Do not run shell commands merely to announce")
@@ -199,7 +200,7 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("active answer data-boundary policy")
   })
 
-  test("customer request diagnosis prioritizes compact Spectrum trace calls", () => {
+  test("customer request diagnosis retains complete Spectrum trace evidence", () => {
     const route = routeA2ATurn("排查请求 6c5f9de0-85e6-4744-935b-7e351860f8ae", {
       skillId: "request_error_triage",
       cardName: "Bailian SRE Customer Support",
@@ -208,7 +209,8 @@ describe("routeA2ATurn", () => {
 
     expect(route.intent).toBe("request_diagnosis")
     expect(route.audience).toBe("customer")
-    expect(route.prompt).toContain("fast_mode=true and merge_log=true")
+    expect(route.prompt).toContain("fast_mode=false and merge_log=true")
+    expect(route.prompt).not.toContain("fast_mode=true")
     expect(route.prompt).toContain("every independent trace_request tool call together in the same assistant turn")
     expect(route.prompt).toContain("Do not call raw sls_query")
     expect(route.prompt).toContain("If the wrapper result is saved because it is too large")
@@ -221,7 +223,7 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy?.knowledgeReadOnly).toBe(true)
     expect(route.executionPolicy?.maxKnowledgeReadCalls).toBe(2)
     expect(route.executionPolicy?.requiredInitialToolCapability).toBe("trace_request")
-    expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: true, merge_log: true })
+    expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: false, merge_log: true })
     expect(route.executionPolicy?.effort).toBe("low")
     expect(route.prompt).toContain("one exact Grep")
     expect(route.prompt).toContain("/loopat/context/knowledge")
@@ -332,7 +334,11 @@ describe("routeA2ATurn", () => {
     expect(route.params.requestIds).toEqual([id])
     expect(route.prompt).toContain("runtime plus product behavior")
     expect(route.prompt).toContain("Trace success cannot establish why")
+    expect(route.prompt).toContain("fast_mode=false")
+    expect(route.prompt).not.toContain("fast_mode=true")
     expect(route.executionPolicy?.allowedToolCapabilities).toContain("trace_request")
+    expect(route.executionPolicy?.requiredInitialToolCapability).toBe("trace_request")
+    expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: false, merge_log: true })
     expect(route.executionPolicy?.allowedTools).toContain("WebFetch")
     expect(route.executionPolicy?.deniedToolCapabilities).toContain("sls_query")
   })
