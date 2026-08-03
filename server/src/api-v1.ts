@@ -1262,14 +1262,11 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
         // 30min default waiting on a slot the client will never read. PTY/SDK
         // callers (front-end chat) go through session.ts's own sendUserText
         // without this arg and keep the 30min default.
-        session.sendUserText(
-          content,
-          permissionMode,
-          images,
-          executionPolicy,
-          60_000,
+        session.sendUserText(content, permissionMode, images, executionPolicy, {
+          ipWaitMs: 60_000,
           traceTurnId,
-        ).catch(async (e: any) => {
+          authenticatedUserId: userId,
+        }).catch(async (e: any) => {
           await emit({ event: "error", data: { code: "send_failed", message: e?.message ?? String(e) } })
           finishStream()
         })

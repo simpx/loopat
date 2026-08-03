@@ -362,7 +362,9 @@ async function startDistill(sourceId: string, payload: DistillPayload): Promise<
     }
     const child = await distillLoop(sourceId, source.createdBy, metadata)
     getSession(child.id)
-      .sendUserText(buildDistillKickoff(payload), "bypassPermissions")
+      .sendUserText(buildDistillKickoff(payload), "bypassPermissions", undefined, undefined, {
+        authenticatedUserId: source.createdBy,
+      })
       .then(async () => {
         await patchLoopMeta(child.id, {
           metadata: {

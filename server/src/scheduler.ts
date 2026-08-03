@@ -286,7 +286,13 @@ async function fireTask(t: ScheduledTask): Promise<{ ok: boolean; error?: string
     }
     // Fire the turn the same way a user message does. bypassPermissions so the
     // unattended run isn't blocked on a permission prompt.
-    await getSession(loopId).sendUserText(t.prompt, "bypassPermissions")
+    await getSession(loopId).sendUserText(
+      t.prompt,
+      "bypassPermissions",
+      undefined,
+      undefined,
+      { authenticatedUserId: t.userId },
+    )
     return { ok: true, loopId }
   } catch (e: any) {
     return { ok: false, error: e?.message ?? String(e) }

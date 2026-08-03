@@ -249,11 +249,26 @@ Mechanism summary:
       "type": "http" | "sse" | "stdio",
       "url": "...",                                  // http/sse
       "command": "...", "args": [...], "env": {...}, // stdio
-      "headers": { "Authorization": "Bearer <literal>" } // http/sse
+      "headers": { "Authorization": "Bearer <literal>" }, // http/sse
+      "x-loopat-forward-caller-id": true              // trusted HTTP MCP only
     }
   }
 }
 ```
+
+For an HTTP MCP server that explicitly opts in with
+`x-loopat-forward-caller-id: true`, Loopat resolves the current turn's
+authenticated user to a numeric corporate identity (verified SSO `oauthId`
+only; local usernames are never treated as corporate identities) and adds
+`X-Loopat-Caller-Id` only to the in-memory SDK configuration. The opt-in marker
+is stripped before SDK startup. Any caller Header declared in `settings.json`
+is removed case-insensitively, so static config cannot spoof the authenticated
+user. A missing or non-numeric identity fails closed and no Header is sent.
+
+The receiving MCP server must authenticate Loopat with a separate service
+credential before trusting this bare Header. The helper boundary in
+`caller-identity.ts` is intentionally isolated so the transport can later be
+upgraded to a signed/JWT assertion without changing session call sites.
 
 Auth styles:
 

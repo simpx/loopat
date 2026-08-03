@@ -105,7 +105,9 @@ isolates host state that would otherwise carry the data:
   reads the merged server list, injects the vault credentials into each
   server's `env` / `headers`, and passes the augmented list via the
   `mcpServers:` SDK option. Secrets never get written to settings.json on
-  disk. See the MCP deep-dive below.
+  disk. For explicitly opted-in trusted HTTP MCP servers, the same in-memory
+  step adds the current authenticated user's numeric `X-Loopat-Caller-Id`;
+  any static value for that Header is removed. See the MCP deep-dive below.
 - **The loopat builtin plugin.** Loopat ships one bundled plugin that lives
   inside the loopat install directory, not in CC's plugin cache. It's
   passed via the `plugins:` SDK option. All other plugins are declared in
