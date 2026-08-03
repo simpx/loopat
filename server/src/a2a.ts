@@ -383,6 +383,30 @@ export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA
     && process.env.LOOPAT_A2A_ROUTER !== "0"
     && process.env.LOOPAT_A2A_SRE_ROUTER !== "0"
   const percent = routerRolloutPercent(cfg)
+  const candidateRoute = parsed.text
+    ? routeA2ATurn(parsed.text, {
+        skillId: parsed.skillId,
+        cardName: parsed.cardName ?? cfg.card?.name,
+        profiles: cfg.profiles,
+      })
+    : undefined
+  const enforceUsUnitraceBoundary = candidateRoute?.executionPolicy?.label.endsWith(":us-unitrace-only") === true
+
+  // The US request boundary is fail-closed policy, not an experimental router
+  // behavior. Never let feature opt-outs, rollout buckets, or caller-source
+  // eligibility fall back to an unrestricted turn that can reach legacy Trace
+  // or raw SLS. Operationally disabling the general router must still leave
+  // concrete US request IDs on UniTrace only.
+  if (candidateRoute && enforceUsUnitraceBoundary) {
+    const bucket = a2aRouterRolloutBucket(rolloutKey(parsed) || parsed.text)
+    debugA2ARouter(`[a2a:router] forced-us-unitrace-boundary profile=${candidateRoute.profile} intent=${candidateRoute.intent} mode=${candidateRoute.mode} bucket=${bucket}`)
+    return {
+      text: candidateRoute.prompt,
+      route: candidateRoute,
+      audience: candidateRoute.audience,
+      routing: { eligible: true, routed: true, rolloutPercent: percent, bucket, intent: candidateRoute.intent, reason: "routed" },
+    }
+  }
   if (!enabled) {
     return {
       text: parsed.text,
@@ -402,11 +426,7 @@ export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA
     }
   }
   const bucket = a2aRouterRolloutBucket(rolloutKey(parsed) || parsed.text)
-  const route = routeA2ATurn(parsed.text, {
-    skillId: parsed.skillId,
-    cardName: parsed.cardName ?? cfg.card?.name,
-    profiles: cfg.profiles,
-  })
+  const route = candidateRoute!
   if (route.intent === "general") {
     return {
       text: parsed.text,

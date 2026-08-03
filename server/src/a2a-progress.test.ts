@@ -24,6 +24,15 @@ describe("A2A semantic progress", () => {
     expect(message).not.toContain("request-1")
   })
 
+  test("announces the UniTrace-only boundary for US requests", () => {
+    const usRoute = route()
+    usRoute.params.regions = ["us"]
+
+    const message = buildA2AStartProgress(usRoute)
+    expect(message).toContain("仅通过 UniTrace")
+    expect(message).toContain("不使用 SLS、其他 Trace 工具或文档查询")
+  })
+
   test("waits for all tool results and summarizes safe evidence categories", () => {
     const progress = new A2AProgressTracker(true)
     progress.onToolCall({ tool_use_id: "tool-1", tool: "mcp__spectrum-mcp__trace_request" })

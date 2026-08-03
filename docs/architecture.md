@@ -270,6 +270,14 @@ For an A2A `uni_trace` call with `region_id=us`, a valid staffId from that same
 message is mandatory: the pre-tool boundary rejects the call instead of using
 an authenticated-user or Aone fallback identity. UnitRace performs the final
 authorization check for that employee and trace.
+For any A2A turn concerning a concrete request ID identified as US (`region:
+us`, `region_id: us`, a `us-*` region, or an unambiguous US-site phrase), the
+runtime boundary is UniTrace-only regardless of the classified intent. Loopat
+requires `uni_trace(region_id=us, fast_mode=false)` as the first runtime call
+and always rejects `trace_request`, `trace_query`, and `sls_query`, so there is
+no legacy Trace or raw-SLS fallback. This is a fail-closed boundary rather than
+a router experiment: router opt-outs, rollout sampling, and caller-source gates
+cannot turn a US request into an unrestricted execution.
 When a later config tier overrides the same MCP name, the marker is inherited
 only if both entries use the exact same HTTP URL. A changed endpoint or an
 explicit `false` never inherits caller forwarding.

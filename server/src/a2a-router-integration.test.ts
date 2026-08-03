@@ -32,6 +32,33 @@ describe("prepareA2ATurn", () => {
     expect(prepareA2ATurn({ text, source: "other", importParts: [] }, { a2aRouterEnabled: true }).text).toBe(text)
   })
 
+  test("enforces the US UniTrace boundary outside rollout and router eligibility", () => {
+    const id = "b4f287bb-9256-4bcc-af2b-37b4f55c79ab"
+    const text = `检查美国站点请求 ${id} 的接入参数\nregion: us`
+    const cases = [
+      { source: "aone-ai", cfg: { a2aRouterEnabled: true, a2aRouterRolloutPercent: 0 } },
+      { source: "aone-ai", cfg: { a2aRouterEnabled: false, a2aRouterRolloutPercent: 100 } },
+      { source: "other", cfg: { a2aRouterEnabled: true, a2aRouterRolloutPercent: 100 } },
+    ]
+
+    for (const { source, cfg } of cases) {
+      const prepared = prepareA2ATurn({
+        text,
+        source,
+        skillId: "access_config_help",
+        cardName: "Bailian SRE Customer Support",
+        taskId: "task-rollout-bucket-does-not-matter",
+        importParts: [],
+      }, cfg)
+
+      expect(prepared.routing.routed).toBe(true)
+      expect(prepared.route?.intent).toBe("integration_config")
+      expect(prepared.route?.executionPolicy?.allowedToolCapabilities).toEqual(["uni_trace"])
+      expect(prepared.route?.executionPolicy?.deniedToolCapabilities).toEqual(["sls_query", "trace_request", "trace_query"])
+      expect(prepared.text).toContain("US request diagnosis (UniTrace only)")
+    }
+  })
+
   test("routes access configuration through versioned documentation evidence", () => {
     const text = "解释一下 AccessKey 怎么配置"
     const prepared = prepareA2ATurn({
