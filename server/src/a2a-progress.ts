@@ -6,7 +6,7 @@ type ToolResult = {
 }
 
 const TOOL_LABELS: Array<[RegExp, string]> = [
-  [/(?:^|__)trace_(?:request|query)$/i, "请求链路"],
+  [/(?:^|__)(?:trace_(?:request|query)|uni_trace)$/i, "请求链路"],
   [/(?:deployment_(?:traffic|latency|errors)|inference_metrics|metrics)$/i, "运行指标"],
   [/(?:user_request_history)$/i, "请求历史"],
   [/(?:sls_query)$/i, "日志"],

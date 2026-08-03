@@ -259,11 +259,20 @@ Mechanism summary:
 For an HTTP MCP server that explicitly opts in with
 `x-loopat-forward-caller-id: true`, Loopat resolves the current turn's
 authenticated user to a numeric corporate identity (verified SSO `oauthId`
-only; local usernames are never treated as corporate identities) and adds
+only; local usernames are never treated as corporate identities). An
+authenticated A2A request may instead provide the current human in
+`message.metadata.user.staffId`; Loopat validates that it is numeric and adds
 `X-Loopat-Caller-Id` only to the in-memory SDK configuration. The opt-in marker
 is stripped before SDK startup. Any caller Header declared in `settings.json`
 is removed case-insensitively, so static config cannot spoof the authenticated
 user. A missing or non-numeric identity fails closed and no Header is sent.
+For an A2A `uni_trace` call with `region_id=us`, a valid staffId from that same
+message is mandatory: the pre-tool boundary rejects the call instead of using
+an authenticated-user or Aone fallback identity. UnitRace performs the final
+authorization check for that employee and trace.
+When a later config tier overrides the same MCP name, the marker is inherited
+only if both entries use the exact same HTTP URL. A changed endpoint or an
+explicit `false` never inherits caller forwarding.
 
 The receiving MCP server must authenticate Loopat with a separate service
 credential before trusting this bare Header. The helper boundary in

@@ -36,6 +36,9 @@ import {
   prependCuratedKnowledgeEvidence,
 } from "./a2a-knowledge-evidence"
 import {
+  a2aUniTraceCallerDenial,
+  isValidEmployeeId,
+  LOOPAT_CALLER_ID_HEADER,
   prepareMcpServersForCaller,
   resolveAuthenticatedCallerId,
 } from "./caller-identity"
@@ -291,12 +294,16 @@ type QueuedMessage = {
   executionPolicy?: TurnExecutionPolicy
   traceTurnId?: string
   authenticatedUserId?: string
+  authenticatedCallerId?: string
+  a2aRequest?: boolean
 }
 
 export type SendUserTextOptions = {
   ipWaitMs?: number
   traceTurnId?: string
   authenticatedUserId?: string
+  authenticatedCallerId?: string
+  a2aRequest?: boolean
 }
 
 export type LoopSessionMessageListener = (msg: any) => void
@@ -431,6 +438,8 @@ class LoopSession {
   private persistedUsageMsgIds: Set<string> = new Set()
   private currentDriver: string | null = null
   private currentMcpCallerId: string | null = null
+  private currentA2ARequest = false
+  private currentA2ACallerId: string | null = null
   private sdkMcpCallerId: string | null = null
   private gateway: LoopGateway | null = null
   private gatewayUpstream: string | null = null
@@ -682,6 +691,16 @@ class LoopSession {
     )
     mcpServers = expandMcpServerEnvRefs(mcpServers, sdkEnv) as Record<string, any>
     mcpServers = prepareMcpServersForCaller(mcpServers, this.currentMcpCallerId) as Record<string, any>
+    const callerForwardedTo = Object.entries(mcpServers)
+      .filter(([, server]) => (
+        !!server && typeof server === "object" && !Array.isArray(server)
+        && !!server.headers && typeof server.headers === "object" && !Array.isArray(server.headers)
+        && server.headers[LOOPAT_CALLER_ID_HEADER] !== undefined
+      ))
+      .map(([name]) => name)
+    console.info(
+      `[mcp-caller] loop=${loopId.slice(0, 8)} identity=${this.currentMcpCallerId ? "present" : "absent"} forwarded_to=${callerForwardedTo.join(",") || "none"}`,
+    )
     this.sdkMcpCallerId = this.currentMcpCallerId
 
     // Per-loop egress gateway: claude → gateway (plaintext over bridge) →
@@ -969,7 +988,10 @@ class LoopSession {
               const toolResultRead = !knowledgeRead && !!policy?.toolResultReadOnly && isToolResultReader(pi.tool_name)
               const nextKnowledgeReadCalls = this.currentKnowledgeReadCalls + (knowledgeRead ? 1 : 0)
               const nextToolResultReadCalls = this.currentToolResultReadCalls + (toolResultRead ? 1 : 0)
-              const denial = executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls, {
+              const callerDenial = this.currentA2ARequest
+                ? a2aUniTraceCallerDenial(pi.tool_name, pi.tool_input, this.currentA2ACallerId)
+                : null
+              const denial = callerDenial ?? executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls, {
                 loopId,
                 toolResultReadCallNumber: nextToolResultReadCalls,
                 knowledgeReadCallNumber: nextKnowledgeReadCalls,
@@ -1065,7 +1087,7 @@ class LoopSession {
               if (
                 !this.currentExecutionPolicy?.knowledgeReadOnly
                 || this.currentInjectedKnowledgeEvidence
-                || !["trace_request", "trace_query"].includes(toolCapability(pi.tool_name))
+                || !["trace_request", "trace_query", "uni_trace"].includes(toolCapability(pi.tool_name))
                 || !needsRemediationKnowledge
               ) {
                 return { continue: true }
@@ -1965,6 +1987,8 @@ class LoopSession {
         executionPolicy,
         traceTurnId: options.traceTurnId,
         authenticatedUserId: options.authenticatedUserId,
+        authenticatedCallerId: options.authenticatedCallerId,
+        a2aRequest: options.a2aRequest,
       })
       this.broadcast({ type: "queue_update", queue: this.messageQueue.map(m => m.text) })
       return
@@ -1987,6 +2011,8 @@ class LoopSession {
         executionPolicy,
         options.traceTurnId,
         options.authenticatedUserId,
+        options.authenticatedCallerId,
+        options.a2aRequest,
       )
     } catch (e: any) {
       this.generating = false
@@ -2056,6 +2082,8 @@ class LoopSession {
     executionPolicy?: TurnExecutionPolicy,
     traceTurnId?: string,
     authenticatedUserId?: string,
+    authenticatedCallerId?: string,
+    a2aRequest = false,
   ) {
     // A timer armed while the session sat idle would otherwise survive into
     // this turn's boot (nothing else cancels it before consume() runs) and
@@ -2074,7 +2102,15 @@ class LoopSession {
     this.currentInjectedKnowledgeByToolUseId.clear()
     this.currentAcceptedToolCapabilities.clear()
     this.currentToolNames.clear()
-    const callerId = await resolveAuthenticatedCallerId(authenticatedUserId)
+    const a2aCallerAssertion = isValidEmployeeId(authenticatedCallerId)
+    this.currentA2ARequest = a2aRequest
+    this.currentA2ACallerId = a2aRequest && a2aCallerAssertion ? authenticatedCallerId : null
+    const callerId = this.currentA2ACallerId
+      ? this.currentA2ACallerId
+      : await resolveAuthenticatedCallerId(authenticatedUserId)
+    console.info(
+      `[mcp-caller] loop=${this.id.slice(0, 8)} source=${this.currentA2ACallerId ? "a2a-metadata" : a2aRequest ? "a2a-metadata-missing" : callerId ? "authenticated-user" : "none"}`,
+    )
     if (this.q && this.sdkMcpCallerId !== callerId) {
       this.restartOnNextMessage()
     }
@@ -2154,6 +2190,8 @@ class LoopSession {
       next.executionPolicy,
       next.traceTurnId,
       next.authenticatedUserId,
+      next.authenticatedCallerId,
+      next.a2aRequest,
     ).catch((e) => {
       console.error("[loopat] queued message failed:", e)
       this.queueProcessing = false

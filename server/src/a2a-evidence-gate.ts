@@ -36,8 +36,8 @@ export type A2AAnswerGateResult = {
   evidence: A2AEvidenceSummary
 }
 
-const TRACE_TOOL_RE = /(?:^|__)trace_(?:request|query)$/i
-const RUNTIME_TOOL_RE = /(?:trace_(?:request|query)|sls_query|deployment_(?:traffic|latency|errors)|inference_metrics|metrics|user_request_history)$/i
+const TRACE_TOOL_RE = /(?:^|__)(?:trace_(?:request|query)|uni_trace)$/i
+const RUNTIME_TOOL_RE = /(?:(?:trace_(?:request|query)|uni_trace)|sls_query|deployment_(?:traffic|latency|errors)|inference_metrics|metrics|user_request_history)$/i
 const OFFICIAL_SOURCE_RE = /(?:https?:\/\/)?(?:help\.aliyun\.com|www\.alibabacloud\.com\/help|aliyun\.com\/product|dashscope\.aliyuncs\.com)\b/i
 const SUCCESS_RE = /\b(?:success|succeeded|completed|complete|ok|normal|passed|200|2\d\d)\b/i
 const FAILURE_RE = /\b(?:429|5\d\d|failed|failure|error|timeout|timed[_ -]?out|throttl|ratequota|burst(?:rate)?|allocationquota|reject(?:ed|_reason)?|cancelled|disconnect)\b/i
@@ -66,6 +66,7 @@ const GENERIC_TECHNICAL_IDENTIFIERS = new Set([
   "request_id",
   "status_code",
   "trace_request",
+  "uni_trace",
 ])
 
 function remediationSignals(text: string): string[] {

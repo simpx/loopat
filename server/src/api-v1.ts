@@ -42,6 +42,7 @@ import {
   BASE64_RE,
 } from "./session"
 import type { TurnExecutionPolicy } from "./turn-execution-policy"
+import { consumeA2ATurnCallerContext } from "./caller-identity"
 import { loadConfig, loadPersonalConfig, parseDefault, type ModelEntry, type ProviderConfig } from "./config"
 import { listProfiles } from "./profiles"
 import { extractProfileDescription } from "./tiers"
@@ -1262,10 +1263,16 @@ export function buildApiV1(): Hono<{ Variables: Variables }> {
         // 30min default waiting on a slot the client will never read. PTY/SDK
         // callers (front-end chat) go through session.ts's own sendUserText
         // without this arg and keep the 30min default.
+        const a2aCallerContext = consumeA2ATurnCallerContext(traceTurnId)
+        if (a2aCallerContext) {
+          console.info(`[a2a] consumed caller context turn=${traceTurnId?.slice(0, 8) ?? "?"} staff_id=${a2aCallerContext.callerId ? "present" : "missing"}`)
+        }
         session.sendUserText(content, permissionMode, images, executionPolicy, {
           ipWaitMs: 60_000,
           traceTurnId,
           authenticatedUserId: userId,
+          authenticatedCallerId: a2aCallerContext?.callerId ?? undefined,
+          a2aRequest: !!a2aCallerContext,
         }).catch(async (e: any) => {
           await emit({ event: "error", data: { code: "send_failed", message: e?.message ?? String(e) } })
           finishStream()

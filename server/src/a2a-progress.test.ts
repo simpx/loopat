@@ -49,6 +49,13 @@ describe("A2A semantic progress", () => {
     expect(progress.takeEvidenceProgress()).toContain("未返回可验证证据")
   })
 
+  test("labels uni_trace as request trace evidence", () => {
+    const progress = new A2AProgressTracker(true)
+    progress.onToolCall({ tool_use_id: "tool-unitrace", tool: "mcp__spectrum-mcp__uni_trace" })
+    progress.onToolResult({ tool_use_id: "tool-unitrace", ok: true })
+    expect(progress.takeEvidenceProgress()).toContain("请求链路")
+  })
+
   test("emits each final stage once and skips evidence for general answers", () => {
     const general = new A2AProgressTracker(false)
     expect(general.takeEvidenceFallback()).toBeNull()

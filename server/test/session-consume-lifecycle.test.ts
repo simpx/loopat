@@ -67,13 +67,20 @@ test("consume starts the next queued message after old turn cleanup", async () =
     },
   }
   session.q = q
-  session.messageQueue.push({ text: "queued follow-up" })
+  session.messageQueue.push({
+    text: "queued follow-up",
+    authenticatedUserId: "loopat-user",
+    authenticatedCallerId: "123456",
+    a2aRequest: true,
+  })
 
   let queuedInput: any
+  let queuedArgs: any[] = []
   let releaseQueued!: () => void
   const queuedStarted = new Promise<void>((resolve) => {
-    session._pushUserMessage = async () => {
+    session._pushUserMessage = async (...args: any[]) => {
       queuedInput = session.input
+      queuedArgs = args
       resolve()
       await new Promise<void>((release) => {
         releaseQueued = release
@@ -87,6 +94,9 @@ test("consume starts the next queued message after old turn cleanup", async () =
   expect(session.queueProcessing).toBe(true)
   expect(session.input).toBe(queuedInput)
   expect(session.messageQueue).toHaveLength(0)
+  expect(queuedArgs[5]).toBe("loopat-user")
+  expect(queuedArgs[6]).toBe("123456")
+  expect(queuedArgs[7]).toBe(true)
   expect(session.history.filter((msg: any) => msg.type === "result")).toHaveLength(1)
   // Regression: during the handoff boot window (consuming=false,
   // queueProcessing=true) no idle timer may exist — one firing here would

@@ -75,6 +75,28 @@ describe("A2A answer evidence gate", () => {
     expect(result.evidence.hasCausalEvidence).toBe(true)
   })
 
+  test("treats uni_trace output as authorized runtime trace evidence", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "unitrace-1",
+      "mcp__spectrum-mcp__uni_trace",
+      { request_id: "request-unitrace" },
+      { status: "Failed", error_code: "429", failure_reason: "RateQuota" },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "UniTrace 显示请求失败，error_code=429、failure_reason=RateQuota。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.hasTraceEvidence).toBe(true)
+    expect(result.evidence.hasRuntimeEvidence).toBe(true)
+    expect(result.evidence.hasDirectFailureSignal).toBe(true)
+  })
+
   test("downgrades request remediation that is not backed by matching knowledge", () => {
     const collector = new A2AEvidenceCollector()
     addTool(
