@@ -294,6 +294,9 @@ export async function lookupPluginInstallPath(spec: string, loopId?: string): Pr
       //         plugins[].source="./subdir" 指向目录内自带的 plugin 本体（自洽，不依赖 installPath）。
       // url/npm 源：installLocation 是单个 catalog 文件，plugin 本体在 cache/ 下，
       //         catalog 里 source 是 {npm}/{git} 对象而非 "./" 字符串 → 无目录内本体 → 回落 installPath。
+      // 注意：本函数返回的都是「宿主原生」路径，仅供宿主侧 slash 命令预置使用（session.ts），
+      //       不在容器内运行。容器内插件解析读的是 per-loop installed_plugins.json，其 installPath
+      //       已在 compose 阶段重锚到沙箱根（compose.ts rewriteInstallPathToSandbox），两者互不影响。
       const locIsFile = existsSync(market.installLocation) && statSync(market.installLocation).isFile()
       const catalogPath = locIsFile
         ? market.installLocation
