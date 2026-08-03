@@ -18,6 +18,15 @@ import { LOOPAT_HOME } from "./paths"
 
 const TOKENS_PATH = join(LOOPAT_HOME, "api-tokens.json")
 
+export const A2A_REQUIRED_REQUEST_FIELDS = [
+  "message.contextId",
+  "message.metadata.source",
+  "message.metadata.user.nickname",
+  "message.metadata.user.staffId",
+] as const
+
+export type A2ARequiredRequestField = typeof A2A_REQUIRED_REQUEST_FIELDS[number]
+
 type StoredToken = {
   tokenId: string         // stable short id, surfaced to UI
   userId: string
@@ -32,6 +41,8 @@ type StoredToken = {
   /** Per-token agent-card override (name/description/skills). Served at the
    *  per-token card URL so one user can expose multiple A2A agents. */
   card?: { name?: string; description?: string; skills?: A2ASkillStored[] }
+  /** Caller identity/context fields enforced before an A2A turn is created. */
+  requiredRequestFields?: A2ARequiredRequestField[]
 }
 
 export type A2ASkillStored = { id: string; name: string; description: string; tags?: string[]; examples?: string[]; streaming?: boolean; inputModes?: string[]; outputModes?: string[]; inputJsonSchema?: Record<string, unknown> }
@@ -97,6 +108,7 @@ export type ApiTokenView = {
   profiles?: string[]
   vault?: string
   card?: { name?: string; description?: string; skills?: A2ASkillStored[] }
+  requiredRequestFields?: A2ARequiredRequestField[]
 }
 
 /** Resolve `Authorization: Bearer la_...` to a userId, or null. */
@@ -122,20 +134,27 @@ export async function resolveApiToken(authHeader: string | null): Promise<string
 /** Like resolveApiToken but returns the token's per-token A2A overrides too. */
 export async function resolveApiTokenFull(
   authHeader: string | null,
-): Promise<{ tokenId: string; userId: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkillStored[] } } | null> {
+): Promise<{ tokenId: string; userId: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkillStored[] }; requiredRequestFields?: A2ARequiredRequestField[] } | null> {
   const userId = await resolveApiToken(authHeader)
   if (!userId) return null
   const bearerToken = authHeader!.slice("Bearer ".length).trim()
   const file = await readTokensFile()
   const entry = file.tokens[hashToken(bearerToken)]
   if (!entry) return null
-  return { tokenId: entry.tokenId, userId: entry.userId, profiles: entry.profiles, vault: entry.vault, card: entry.card }
+  return {
+    tokenId: entry.tokenId,
+    userId: entry.userId,
+    profiles: entry.profiles,
+    vault: entry.vault,
+    card: entry.card,
+    requiredRequestFields: entry.requiredRequestFields,
+  }
 }
 
 export async function createApiToken(
   userId: string,
   label: string,
-  opts?: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkillStored[] } },
+  opts?: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkillStored[] }; requiredRequestFields?: A2ARequiredRequestField[] },
 ): Promise<{
   tokenId: string
   token: string
@@ -154,6 +173,7 @@ export async function createApiToken(
       ...(opts?.profiles && opts.profiles.length ? { profiles: opts.profiles } : {}),
       ...(opts?.vault ? { vault: opts.vault } : {}),
       ...(opts?.card ? { card: opts.card } : {}),
+      ...(opts?.requiredRequestFields?.length ? { requiredRequestFields: opts.requiredRequestFields } : {}),
     }
     file.tokens[hashToken(token)] = stored
     await writeTokensFile(file)
@@ -166,7 +186,7 @@ export async function createApiToken(
 export async function updateApiToken(
   userId: string,
   tokenId: string,
-  patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkillStored[] } },
+  patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkillStored[] }; requiredRequestFields?: A2ARequiredRequestField[] },
 ): Promise<boolean> {
   return withWriteLock(async () => {
     const file = await readTokensFile()
@@ -190,6 +210,10 @@ export async function updateApiToken(
       if (hasCard) t.card = patch.card
       else delete t.card
     }
+    if (Array.isArray(patch.requiredRequestFields)) {
+      if (patch.requiredRequestFields.length) t.requiredRequestFields = patch.requiredRequestFields
+      else delete t.requiredRequestFields
+    }
     await writeTokensFile(file)
     return true
   })
@@ -207,6 +231,7 @@ export async function listApiTokens(userId: string): Promise<ApiTokenView[]> {
       profiles: t.profiles,
       vault: t.vault,
       card: t.card,
+      requiredRequestFields: t.requiredRequestFields,
     }))
     .sort((a, b) => a.createdAt < b.createdAt ? 1 : -1)
 }

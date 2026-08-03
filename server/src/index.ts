@@ -62,7 +62,14 @@ import {
 import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, clampA2ARouterRolloutPercent, type ProviderConfig, type ModelEntry, type A2ASkill } from "./config"
 import type { ResponseRedactionPolicy } from "./a2a-redaction"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
-import { createApiToken, listApiTokens, revokeApiToken, updateApiToken } from "./api-tokens"
+import {
+  A2A_REQUIRED_REQUEST_FIELDS,
+  createApiToken,
+  listApiTokens,
+  revokeApiToken,
+  updateApiToken,
+  type A2ARequiredRequestField,
+} from "./api-tokens"
 import { listSchedules, createSchedule, updateSchedule, deleteSchedule, runScheduleNow, startScheduler, type Schedule } from "./scheduler"
 import { listBoards, createBoard, renameBoard, listKanbanColumns, addCard, toggleCard, deleteCard, moveCard, updateCardMeta, updateCardBlock, reorderCards, createColumn, deleteColumn, readKanbanConfig, saveColumnOrder, setColumnColor, renameColumn, assignDriverForCard, createLoopFromCard, linkLoopToCard, kanbanUserCtx } from "./kanban"
 import { printBootstrapBanner, printReadyLine } from "./bootstrap"
@@ -1817,7 +1824,16 @@ app.get("/api/a2a", requireAuth, async (c) => {
     cardUrl: `${base}/a2a/${encodeURIComponent(userId)}/agent-card.json`,
     endpoint: `${base}/a2a/${encodeURIComponent(userId)}`,
     hasKey: tokens.some((t) => t.label === A2A_KEY_LABEL),
-    tokens: tokens.map((t) => ({ tokenId: t.tokenId, label: t.label, createdAt: t.createdAt, lastUsedAt: t.lastUsedAt, profiles: t.profiles ?? [], vault: t.vault ?? "", card: t.card })),
+    tokens: tokens.map((t) => ({
+      tokenId: t.tokenId,
+      label: t.label,
+      createdAt: t.createdAt,
+      lastUsedAt: t.lastUsedAt,
+      profiles: t.profiles ?? [],
+      vault: t.vault ?? "",
+      card: t.card,
+      requiredRequestFields: t.requiredRequestFields ?? [],
+    })),
     availableProfiles: await listProfiles(userId),
     availableVaults: listVaults(userId),
     availableRepos,
@@ -1914,8 +1930,10 @@ function sanitizeCardSkills(raw: unknown): A2ASkill[] {
     })
 }
 
-async function validA2AOverrides(userId: string, body: Record<string, unknown>): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } }> {
-  const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } } = {}
+const A2A_REQUIRED_REQUEST_FIELD_SET = new Set<string>(A2A_REQUIRED_REQUEST_FIELDS)
+
+async function validA2AOverrides(userId: string, body: Record<string, unknown>): Promise<{ profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] }; requiredRequestFields?: A2ARequiredRequestField[] }> {
+  const out: { profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] }; requiredRequestFields?: A2ARequiredRequestField[] } = {}
   if (Array.isArray(body.profiles)) {
     const { listProfiles } = await import("./profiles")
     const known = new Set((await listProfiles(userId)).map((p) => p.name))
@@ -1932,6 +1950,14 @@ async function validA2AOverrides(userId: string, body: Record<string, unknown>):
       description: typeof c.description === "string" ? c.description.slice(0, 2000) : undefined,
       skills: sanitizeCardSkills(c.skills),
     }
+  }
+  if (Array.isArray(body.requiredRequestFields)) {
+    out.requiredRequestFields = Array.from(new Set(
+      body.requiredRequestFields.filter(
+        (field: unknown): field is A2ARequiredRequestField =>
+          typeof field === "string" && A2A_REQUIRED_REQUEST_FIELD_SET.has(field),
+      ),
+    ))
   }
   return out
 }
@@ -1953,7 +1979,7 @@ app.put("/api/a2a/tokens/:tokenId", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const tokenId = c.req.param("tokenId") ?? ""
   const body = await c.req.json().catch(() => ({}))
-  const patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } } = await validA2AOverrides(userId, body)
+  const patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] }; requiredRequestFields?: A2ARequiredRequestField[] } = await validA2AOverrides(userId, body)
   if (typeof body.label === "string" && body.label.trim()) patch.label = body.label.trim().slice(0, 64)
   const ok = await updateApiToken(userId, tokenId, patch)
   if (!ok) return c.json({ error: "token not found" }, 404)

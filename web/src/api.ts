@@ -2022,6 +2022,11 @@ export type A2ASettings = {
   availableVaults: string[]
   availableRepos: string[]
 }
+export type A2ARequiredRequestField =
+  | "message.contextId"
+  | "message.metadata.source"
+  | "message.metadata.user.nickname"
+  | "message.metadata.user.staffId"
 export type A2ATokenView = {
   tokenId: string
   label: string
@@ -2030,6 +2035,7 @@ export type A2ATokenView = {
   profiles: string[]
   vault: string
   card?: { name?: string; description?: string; skills?: A2ASkill[] }
+  requiredRequestFields: A2ARequiredRequestField[]
 }
 export async function getA2A(): Promise<A2ASettings | null> {
   const r = await apiFetch("/api/a2a")
@@ -2060,12 +2066,12 @@ export async function regenA2AKey(): Promise<string | null> {
   return (j as any).token ?? null
 }
 
-export async function createA2AToken(input: { label: string; profiles?: string[]; vault?: string }): Promise<{ token: string; tokenId: string } | null> {
+export async function createA2AToken(input: { label: string; profiles?: string[]; vault?: string; requiredRequestFields?: A2ARequiredRequestField[] }): Promise<{ token: string; tokenId: string } | null> {
   const r = await apiFetch("/api/a2a/tokens", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(input) })
   if (!r.ok) return null
   return await r.json().catch(() => null)
 }
-export async function updateA2AToken(tokenId: string, patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] } }): Promise<boolean> {
+export async function updateA2AToken(tokenId: string, patch: { label?: string; profiles?: string[]; vault?: string; card?: { name?: string; description?: string; skills?: A2ASkill[] }; requiredRequestFields?: A2ARequiredRequestField[] }): Promise<boolean> {
   const r = await apiFetch(`/api/a2a/tokens/${encodeURIComponent(tokenId)}`, { method: "PUT", headers: { "content-type": "application/json" }, body: JSON.stringify(patch) })
   return r.ok
 }
