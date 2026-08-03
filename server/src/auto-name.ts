@@ -24,7 +24,7 @@
 import { readFile } from "node:fs/promises"
 import { getLoop, patchLoopMeta, listLoops } from "./loops"
 import { loopHistoryPath } from "./paths"
-import { loadConfig, loadPersonalConfig, type ProviderConfig, getModelByTier, inferTier } from "./config"
+import { loadConfig, loadPersonalConfig, parseDefault, type ProviderConfig, getModelByTier, inferTier } from "./config"
 import { listTopics } from "./workspace"
 
 const MAX_USER_CHARS = 400
@@ -75,8 +75,8 @@ async function resolveProvidersForLoop(meta: { createdBy: string; config?: { def
   const wCfg = await loadConfig()
   const names = [
     meta.config?.default_model,
-    pCfg.default,
-    wCfg.default,
+    parseDefault(pCfg.default).providerName,
+    parseDefault(wCfg.default ?? "").providerName,
     ...Object.keys(pCfg.providers),
     ...Object.keys(wCfg.providers ?? {}),
   ].filter(Boolean) as string[]

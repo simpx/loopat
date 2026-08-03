@@ -22,6 +22,104 @@ async function run(command: string[], cwd?: string, env?: Record<string, string>
 }
 
 describe("createLoop", () => {
+  test("snapshots the default model so only new loops follow later settings changes", async () => {
+    const root = await mkdtemp(join(tmpdir(), "loopat-create-model-snapshot-"))
+    const home = join(root, "home")
+    const user = "alice"
+    const personalConfig = join(home, "personal", user, ".loopat", "config.json")
+
+    await mkdir(join(home, "personal", user, ".loopat"), { recursive: true })
+    await writeFile(join(home, "config.json"), JSON.stringify({
+      knowledge: { git: "" },
+      default: "workspace-provider/model-a",
+      providers: {
+        "workspace-provider": {
+          baseUrl: "https://provider.example.test",
+          apiKey: "sk-test",
+          models: [
+            { id: "model-a", enabled: true },
+            { id: "model-b", enabled: true },
+          ],
+        },
+      },
+    }, null, 2))
+    await writeFile(personalConfig, JSON.stringify({
+      providers: { default: "workspace-provider/model-a" },
+      knowledge: { git: "" },
+      repos: [],
+    }, null, 2))
+
+    const script = `
+      const { clearPersonalCache } = await import(${JSON.stringify(join(import.meta.dir, "config.ts"))});
+      const { createLoop, getLoop, patchLoopMeta, pinUnpinnedLoopDefaults } = await import(${JSON.stringify(join(import.meta.dir, "loops.ts"))});
+      const { buildLoopEnv } = await import(${JSON.stringify(join(import.meta.dir, "podman.ts"))});
+
+      const first = await createLoop({ title: "created with A", createdBy: ${JSON.stringify(user)} });
+      if (first.config?.default_model !== "workspace-provider" || first.config?.default_model_id !== "model-a") {
+        throw new Error(\`expected first loop to snapshot model-a, got \${JSON.stringify(first.config)}\`);
+      }
+      if (first.config?.default_model_source !== "workspace") {
+        throw new Error(\`expected workspace source, got \${first.config?.default_model_source}\`);
+      }
+
+      // Simulate a loop written by a version before creation-time snapshots.
+      // The settings-save compatibility path must pin it against A before the
+      // personal default is changed to B.
+      const legacy = await createLoop({ title: "legacy unpinned loop", createdBy: ${JSON.stringify(user)} });
+      await patchLoopMeta(legacy.id, {
+        config: {
+          default_model: undefined,
+          default_model_source: undefined,
+          default_model_id: undefined,
+        },
+      });
+      const pinnedLegacyCount = await pinUnpinnedLoopDefaults(${JSON.stringify(user)});
+      if (pinnedLegacyCount !== 1) {
+        throw new Error(\`expected one legacy loop to be pinned, got \${pinnedLegacyCount}\`);
+      }
+
+      await Bun.write(${JSON.stringify(personalConfig)}, JSON.stringify({
+        providers: { default: "workspace-provider/model-b" },
+        knowledge: { git: "" },
+        repos: [],
+      }, null, 2));
+      clearPersonalCache(${JSON.stringify(user)});
+
+      const second = await createLoop({ title: "created with B", createdBy: ${JSON.stringify(user)} });
+      if (second.config?.default_model !== "workspace-provider" || second.config?.default_model_id !== "model-b") {
+        throw new Error(\`expected second loop to snapshot model-b, got \${JSON.stringify(second.config)}\`);
+      }
+
+      const firstAfterSettingsChange = await getLoop(first.id);
+      if (firstAfterSettingsChange?.config?.default_model_id !== "model-a") {
+        throw new Error(\`existing loop changed with the personal default: \${JSON.stringify(firstAfterSettingsChange?.config)}\`);
+      }
+      const legacyAfterSettingsChange = await getLoop(legacy.id);
+      if (legacyAfterSettingsChange?.config?.default_model_id !== "model-a") {
+        throw new Error(\`legacy loop changed with the personal default: \${JSON.stringify(legacyAfterSettingsChange?.config)}\`);
+      }
+      const firstEnv = await buildLoopEnv({
+        loopId: first.id,
+        driver: ${JSON.stringify(user)},
+        providerOverride: firstAfterSettingsChange?.config?.default_model,
+        modelIdOverride: firstAfterSettingsChange?.config?.default_model_id,
+      });
+      const secondEnv = await buildLoopEnv({
+        loopId: second.id,
+        driver: ${JSON.stringify(user)},
+        providerOverride: second.config?.default_model,
+        modelIdOverride: second.config?.default_model_id,
+      });
+      if (firstEnv.ANTHROPIC_DEFAULT_SONNET_MODEL !== "model-a") {
+        throw new Error(\`expected existing loop runtime to stay on model-a, got \${firstEnv.ANTHROPIC_DEFAULT_SONNET_MODEL}\`);
+      }
+      if (secondEnv.ANTHROPIC_DEFAULT_SONNET_MODEL !== "model-b") {
+        throw new Error(\`expected new loop runtime to use model-b, got \${secondEnv.ANTHROPIC_DEFAULT_SONNET_MODEL}\`);
+      }
+    `
+    await run([process.execPath, "--eval", script], undefined, { LOOPAT_HOME: home })
+  })
+
   test("refreshes a remotely updated vault env before composing a new loop", async () => {
     const root = await mkdtemp(join(tmpdir(), "loopat-create-vault-refresh-"))
     const home = join(root, "home")

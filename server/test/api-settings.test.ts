@@ -27,11 +27,13 @@ const {
   personalVaultEnvPath,
   personalVaultEnvsDir,
 } = await import("../src/paths")
-const { createUser, createSession, COOKIE_NAME } = await import("../src/auth")
-const { clearPersonalCache } = await import("../src/config")
+const { createUser, createSession, activateUser, COOKIE_NAME } = await import("../src/auth")
+const { clearPersonalCache, loadPersonalConfig, saveWorkspaceConfig } = await import("../src/config")
 
 const USER = "settest"
+const MEMBER = "setmember"
 let COOKIE = ""
+let MEMBER_COOKIE = ""
 
 async function authed(): Promise<Record<string, string>> {
   return { Cookie: `${COOKIE_NAME}=${COOKIE}` }
@@ -39,8 +41,12 @@ async function authed(): Promise<Record<string, string>> {
 
 beforeAll(async () => {
   try { await createUser({ id: USER, password: "test1234" }) } catch {}
+  try { await createUser({ id: MEMBER, password: "test1234" }) } catch {}
+  await activateUser(MEMBER)
   COOKIE = createSession(USER)
+  MEMBER_COOKIE = createSession(MEMBER)
   await mkdir(personalLoopatDir(USER), { recursive: true })
+  await mkdir(personalLoopatDir(MEMBER), { recursive: true })
   await mkdir(personalVaultEnvsDir(USER, "default"), { recursive: true })
 })
 
@@ -206,5 +212,94 @@ describe("PUT /api/settings/personal/disk — config.json structural patch", () 
       body: JSON.stringify({ providers: { foo: { model: "m" } } }),
     })
     expect(r.status).toBe(400)
+  })
+})
+
+describe("workspace providers — member read-only access and personal default", () => {
+  const workspaceProvider = {
+    models: [
+      { id: "workspace-sonnet", enabled: true, maxContextTokens: 200_000 },
+      { id: "workspace-opus", enabled: true, maxContextTokens: 1_000_000 },
+    ],
+    baseUrl: "https://workspace-provider.example.com",
+    apiKey: "sk-workspace-secret-value",
+    enabled: true,
+  }
+
+  async function seedWorkspaceProvider() {
+    await saveWorkspaceConfig({
+      providers: { "team-provider": workspaceProvider },
+      default: "team-provider/workspace-sonnet",
+    })
+  }
+
+  function memberHeaders(): Record<string, string> {
+    return { Cookie: `${COOKIE_NAME}=${MEMBER_COOKIE}` }
+  }
+
+  test("member can list workspace models without receiving the API key", async () => {
+    await seedWorkspaceProvider()
+
+    const r = await app.request("/api/settings/workspace", { headers: memberHeaders() })
+    expect(r.status).toBe(200)
+    const j = await r.json() as any
+
+    expect(j.default).toBe("team-provider/workspace-sonnet")
+    expect(j.providers["team-provider"]).toEqual({
+      models: workspaceProvider.models,
+      baseUrl: workspaceProvider.baseUrl,
+      hasKey: true,
+      enabled: true,
+    })
+    expect(j.tokenUsage).toEqual({})
+    expect(JSON.stringify(j)).not.toContain(workspaceProvider.apiKey)
+  })
+
+  test("member still cannot edit workspace providers", async () => {
+    await seedWorkspaceProvider()
+
+    const r = await app.request("/api/settings/workspace", {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...memberHeaders() },
+      body: JSON.stringify({ providers: {} }),
+    })
+    expect(r.status).toBe(403)
+  })
+
+  test("member can persist a workspace model as the personal default", async () => {
+    await seedWorkspaceProvider()
+    await writeFile(personalLoopatConfigPath(MEMBER), JSON.stringify({ providers: {} }))
+    clearPersonalCache(MEMBER)
+
+    const selector = "team-provider/workspace-opus"
+    const put = await app.request("/api/settings/personal/disk", {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...memberHeaders() },
+      body: JSON.stringify({ providers: { default: selector } }),
+    })
+    expect(put.status).toBe(200)
+
+    const personal = await loadPersonalConfig(MEMBER)
+    expect(personal.default).toBe(selector)
+    expect(personal.providers["team-provider"]).toBeUndefined()
+
+    const merged = await app.request("/api/providers", { headers: memberHeaders() })
+    expect(merged.status).toBe(200)
+    const j = await merged.json() as any
+    expect(j.default).toBe(selector)
+    expect(j.providers["team-provider"].source).toBe("workspace")
+  })
+
+  test("member cannot select a model that the workspace provider does not expose", async () => {
+    await seedWorkspaceProvider()
+    await writeFile(personalLoopatConfigPath(MEMBER), JSON.stringify({ providers: {} }))
+    clearPersonalCache(MEMBER)
+
+    const put = await app.request("/api/settings/personal/disk", {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...memberHeaders() },
+      body: JSON.stringify({ providers: { default: "team-provider/not-a-workspace-model" } }),
+    })
+    expect(put.status).toBe(400)
   })
 })

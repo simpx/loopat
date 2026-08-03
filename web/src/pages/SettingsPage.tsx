@@ -21,6 +21,7 @@ import {
   pushPersonalVault,
   pullPersonalVault,
   testProviderConnection,
+  getWorkspaceSettings,
   listApiTokens,
   createApiToken,
   revokeApiToken,
@@ -29,6 +30,7 @@ import {
   type RefExistsMap,
   type ModelEntry,
   type ApiTokenEntry,
+  type WorkspaceSettings,
 } from "../api"
 import { PersonalRepoPanel } from "../components/dialog/PersonalRepoPanel"
 import { A2ASection } from "../components/settings/A2ASection"
@@ -173,15 +175,17 @@ export function SettingsPage() {
         </button>
         <h1 className="text-[15px] font-semibold text-gray-900">{i18nT("auto.pages.SettingsPage.settings")}</h1>
         <div className="flex-1" />
-        <button
-          type="button"
-          onClick={() => navigate("/context/personal?file=.loopat/config.json&edit=1")}
-          className="h-7 px-2.5 rounded text-xs border border-gray-200 hover:bg-gray-100 text-gray-700 flex items-center gap-1.5"
-          title={i18nT("auto.pages.SettingsPage.open_raw_config_json_in_context_tab")}
-        >
-          <FileCode2 size={12} />
-          <span className="hidden sm:inline">{i18nT("auto.pages.SettingsPage.edit_raw_config_json")}</span>
-        </button>
+        {(isAdmin || active !== "providers") && (
+          <button
+            type="button"
+            onClick={() => navigate("/context/personal?file=.loopat/config.json&edit=1")}
+            className="h-7 px-2.5 rounded text-xs border border-gray-200 hover:bg-gray-100 text-gray-700 flex items-center gap-1.5"
+            title={i18nT("auto.pages.SettingsPage.open_raw_config_json_in_context_tab")}
+          >
+            <FileCode2 size={12} />
+            <span className="hidden sm:inline">{i18nT("auto.pages.SettingsPage.edit_raw_config_json")}</span>
+          </button>
+        )}
         <button
           type="button"
           onClick={refresh}
@@ -332,7 +336,14 @@ export function SettingsPage() {
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><PersonalRepoPanel onDone={refresh} /></div>
                   )}
                   {active === "providers" && (
-                    <ProvidersSection disk={disk} refExists={refExists} onChanged={refresh} disabled={isGatedAndLocked} />
+                    <ProvidersSection
+                      disk={disk}
+                      refExists={refExists}
+                      onChanged={refresh}
+                      disabled={isGatedAndLocked}
+                      showWorkspaceProviders={!isAdmin}
+                      canManageProviders={isAdmin}
+                    />
                   )}
                   {active === "claude-config" && (
                     <ClaudeConfigPanel disabled={isGatedAndLocked} />
@@ -396,11 +407,13 @@ type ProvidersDraft = {
   }>
 }
 
-function ProvidersSection({ disk, refExists, onChanged, disabled }: {
+function ProvidersSection({ disk, refExists, onChanged, disabled, showWorkspaceProviders, canManageProviders = true }: {
   disk: PersonalConfigDisk | null
   refExists: RefExistsMap
   onChanged: () => Promise<void>
   disabled?: boolean
+  showWorkspaceProviders?: boolean
+  canManageProviders?: boolean
 }) {
   const { t: i18nT } = useTranslation()
   const [draft, setDraft] = useState<ProvidersDraft | null>(null)
@@ -419,13 +432,22 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
   const [testError, setTestError] = useState<Record<string, string>>({})
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([])
   const [providerOrder, setProviderOrder] = useState<string[]>([])
+  const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings | null>(null)
   const [tierHintOpen, setTierHintOpen] = useState(false)
   const dndSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
   )
 
-  useEffect(() => { getAdminPresets().then(d => setProviderPresets(d.providerPresets)).catch(() => {}) }, [])
+  useEffect(() => {
+    if (!canManageProviders) return
+    getAdminPresets().then(d => setProviderPresets(d.providerPresets)).catch(() => {})
+  }, [canManageProviders])
+
+  useEffect(() => {
+    if (!showWorkspaceProviders) return
+    getWorkspaceSettings().then(setWorkspaceSettings).catch(() => setWorkspaceSettings(null))
+  }, [showWorkspaceProviders])
 
   useEffect(() => {
     if (!disk) { setDraft({ default: "", providers: {} }); setProviderOrder([]); return }
@@ -673,6 +695,9 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
 
   if (!draft) return null
 
+  const workspaceNames = workspaceSettings ? Object.keys(workspaceSettings.providers) : []
+  const effectiveDefault = draft.default || workspaceSettings?.default || ""
+
   return (
     <div className="flex flex-col gap-3">
       {/* Enterprise: Anthropic-only protocol notice. */}
@@ -715,6 +740,91 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
           </div>
         )}
       </div>
+      {showWorkspaceProviders && workspaceSettings && workspaceNames.length > 0 && (
+        <section className="rounded-lg border border-blue-200 bg-blue-50/40 overflow-hidden">
+          <div className="flex items-start gap-2 border-b border-blue-100 bg-blue-50/70 px-4 py-3">
+            <Lock size={14} className="mt-0.5 shrink-0 text-blue-600" />
+            <div className="min-w-0 flex-1">
+              <h3 className="text-[13px] font-semibold text-gray-900">{i18nT("settingsPage.providers.workspaceTitle")}</h3>
+              <p className="mt-0.5 text-[11px] text-gray-600">{i18nT("settingsPage.providers.workspaceReadOnlyDescription")}</p>
+            </div>
+            <span className="shrink-0 rounded-full border border-blue-200 bg-white px-2 py-0.5 text-[10px] font-medium text-blue-700">
+              {i18nT("settingsPage.providers.readOnly")}
+            </span>
+          </div>
+          <div className="divide-y divide-blue-100">
+            {workspaceNames.map((name) => {
+              const provider = workspaceSettings.providers[name]
+              const providerReady = provider.enabled && provider.hasKey
+              return (
+                <div key={name} className="bg-white/70 px-4 py-3">
+                  <div className="flex items-center gap-2">
+                    <span className={`text-[13px] font-semibold ${providerReady ? "text-gray-900" : "text-gray-400"}`}>{name}</span>
+                    <span className="rounded bg-blue-100 px-1.5 py-0.5 text-[10px] font-medium text-blue-700">
+                      {i18nT("settingsPage.providers.managedByAdmin")}
+                    </span>
+                    <span className={`ml-auto text-[10px] ${providerReady ? "text-emerald-700" : "text-gray-400"}`}>
+                      {providerReady
+                        ? i18nT("settingsPage.providers.available")
+                        : i18nT("settingsPage.providers.unavailable")}
+                    </span>
+                  </div>
+                  <div className="mt-1 truncate font-mono text-[10px] text-gray-400" title={provider.baseUrl}>{provider.baseUrl}</div>
+                  <div className="mt-2 -mx-1">
+                    {provider.models.map((model, index) => {
+                      const selector = `${name}/${model.id}`
+                      const targetsModel = (raw: string) => raw === selector || (raw === name && index === 0)
+                      const isDefaultModel = targetsModel(effectiveDefault)
+                      const isExplicitDefault = targetsModel(draft.default)
+                      const isWorkspaceDefault = targetsModel(workspaceSettings.default)
+                      const canSelect = providerReady && model.enabled !== false
+                      return (
+                        <div key={model.id} className="flex items-center gap-2 rounded px-1 py-1.5">
+                          <button
+                            type="button"
+                            disabled={!canSelect}
+                            aria-pressed={isDefaultModel}
+                            onClick={() => setDraft((current) => current ? {
+                              ...current,
+                              default: isExplicitDefault ? "" : selector,
+                            } : current)}
+                            className={`shrink-0 text-[13px] leading-none transition-colors disabled:cursor-not-allowed ${
+                              isDefaultModel
+                                ? "text-amber-500"
+                                : canSelect
+                                  ? "text-gray-200 hover:text-amber-400"
+                                  : "text-gray-200"
+                            }`}
+                            title={isDefaultModel
+                              ? i18nT("auto.pages.SettingsPage.current_default_model")
+                              : canSelect
+                                ? i18nT("auto.pages.SettingsPage.set_as_default_model")
+                                : i18nT("settingsPage.providers.unavailable")}
+                          >
+                            ★
+                          </button>
+                          <code className={`min-w-0 flex-1 truncate text-[12px] ${canSelect ? "text-gray-700" : "text-gray-300 line-through"}`}>
+                            {model.id}
+                          </code>
+                          {isWorkspaceDefault && (
+                            <span className="shrink-0 rounded bg-gray-100 px-1.5 py-0.5 text-[10px] text-gray-500">
+                              {i18nT("settingsPage.providers.workspaceDefault")}
+                            </span>
+                          )}
+                          {model.maxContextTokens && model.maxContextTokens > 0 && (
+                            <span className="shrink-0 text-[10px] tabular-nums text-gray-400">{model.maxContextTokens}</span>
+                          )}
+                        </div>
+                      )
+                    })}
+                  </div>
+                </div>
+              )
+            })}
+          </div>
+        </section>
+      )}
+      {canManageProviders && (<>
       <DndContext sensors={dndSensors} collisionDetection={closestCenter} onDragEnd={handleDragEnd}>
       <SortableContext items={names} strategy={verticalListSortingStrategy}>
       {names.map((name) => {
@@ -1056,12 +1166,17 @@ function ProvidersSection({ disk, refExists, onChanged, disabled }: {
           <Plus size={12} />{i18nT("auto.pages.SettingsPage.add_custom_provider")}
         </button>
       )}
+      </>)}
 
       <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-gray-100">
         {err && <span className="text-xs text-red-600">{err}</span>}
         {saved && !err && <span className="text-xs text-emerald-700 flex items-center gap-1"><Check size={12} /> saved</span>}
         <Button size="sm" onClick={save} disabled={saving || disabled}>
-          {saving ? "saving…" : i18nT("auto.pages.SettingsPage.save_providers")}
+          {saving
+            ? "saving…"
+            : canManageProviders
+              ? i18nT("auto.pages.SettingsPage.save_providers")
+              : i18nT("settingsPage.providers.saveDefault")}
         </Button>
       </div>
 

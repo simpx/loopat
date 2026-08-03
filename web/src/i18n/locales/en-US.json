@@ -1766,6 +1766,16 @@
         "description": "Run prompts in loops on a schedule (once / interval / daily / cron)."
       }
     },
+    "providers": {
+      "workspaceTitle": "Workspace models",
+      "workspaceReadOnlyDescription": "These providers and models are managed by an administrator. You can view them and choose one as your personal default model.",
+      "readOnly": "Read only",
+      "managedByAdmin": "Admin managed",
+      "available": "Available",
+      "unavailable": "Unavailable",
+      "workspaceDefault": "Workspace default",
+      "saveDefault": "Save default model"
+    },
     "shell": {
       "default": {
         "label": "Default (bash)",

@@ -46,6 +46,22 @@ describe("pickProvider — priority order", () => {
     expect(r?.name).toBe("personal-pref")
   })
 
+  test("personal default may select a workspace provider", () => {
+    const r = pickProvider(
+      { default: "workspace-picked/model-b", providers: {} },
+      {
+        default: "workspace-fallback/model-a",
+        providers: {
+          "workspace-fallback": p(),
+          "workspace-picked": p(),
+        },
+      },
+      [],
+      true,
+    )
+    expect(r?.name).toBe("workspace-picked")
+  })
+
   test("workspace default used when personal has no default", () => {
     const r = pickProvider(
       { default: "", providers: {} },
