@@ -36,6 +36,12 @@ function diagnosisSubject(route?: A2AExecutionRoute): string {
 }
 
 function initialDirection(route?: A2AExecutionRoute): string {
+  const usUnitraceOnly = !!route
+    && route.params.requestIds.length > 0
+    && route.params.regions.some((region) => region === "us" || region.startsWith("us-"))
+  if (usUnitraceOnly) {
+    return "属于美国区域请求，将仅通过 UniTrace 核查，不使用 SLS、其他 Trace 工具或文档查询。"
+  }
   switch (route?.intent) {
     case "request_diagnosis":
       return "属于请求链路诊断，将优先核查请求 Trace、执行状态和错误信号，暂不判断具体责任方。"

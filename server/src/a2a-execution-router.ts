@@ -98,7 +98,10 @@ const LABELED_REQUEST_ID_RE = /(?:request[_\s-]?id|requestid|x-request-id|请求
 const MODEL_PREFIXES = ["qwen", "glm", "deepseek", "llama", "kimi", "wan", "qwq", "baichuan", "yi", "minimax", "doubao"] as const
 const MODEL_PREFIX_RE = new RegExp(`\\b(?:${MODEL_PREFIXES.join("|")})(?=[0-9._-])[a-z0-9._-]*\\b`, "gi")
 const REGION_CANDIDATE_RE = /\b(?:cn|us|ap|eu|me|sa)-[a-z0-9-]+\b/gi
+const US_REGION_TEXT_RE = /(?:美国(?:区域|站点|站|区)?|美区|美东|美西|弗吉尼亚(?:区域|站点|站)?|\b(?:US|USA|United States)\s*(?:region|site)\b)/i
+const US_REGION_FIELD_RE = /(?:^|\n)\s*-?\s*region(?:_?id|Id)?\s*[:=]\s*(?:us|usa|us-(?:east|west)-\d+|美国|美区)\s*(?:$|\n)/im
 const KNOWN_REGIONS = new Set([
+  "us",
   "cn-qingdao",
   "cn-beijing",
   "cn-zhangjiakou",
@@ -191,6 +194,17 @@ function isKnownRegion(region: string): boolean {
     || /^cn-[a-z0-9-]+-gov-\d+$/.test(normalized)
 }
 
+function normalizeRegion(region: string): string {
+  const normalized = region.trim().toLowerCase()
+  if (["us", "usa", "united-states", "united_states", "美国", "美区"].includes(normalized)) return "us"
+  return normalized
+}
+
+function isUsRegion(region: string): boolean {
+  const normalized = normalizeRegion(region)
+  return normalized === "us" || normalized.startsWith("us-")
+}
+
 function validClock(hour: string, minute: string): boolean {
   const h = Number(hour)
   const m = Number(minute)
@@ -240,11 +254,19 @@ function extractRequestIds(text: string): string[] {
 }
 
 function extractRegions(text: string): string[] {
-  return unique([
+  const candidates = [
     ...(text.match(REGION_CANDIDATE_RE) ?? []),
     ...extractLabeledValues(text, "region"),
     ...extractLabeledValues(text, "regions"),
-  ].filter(isKnownRegion))
+    ...extractLabeledValues(text, "region_id"),
+    ...extractLabeledValues(text, "regionId"),
+    ...(US_REGION_TEXT_RE.test(text) || US_REGION_FIELD_RE.test(text) ? ["us"] : []),
+  ].map(normalizeRegion)
+  return unique(candidates.filter(isKnownRegion))
+}
+
+function isUsRequest(requestIds: readonly string[], regions: readonly string[]): boolean {
+  return requestIds.length > 0 && regions.some(isUsRegion)
 }
 
 function extractTimeRange(text: string): string | undefined {
@@ -429,7 +451,17 @@ function audienceBoundary(audience: A2AExecutionAudience): string {
   return "Audience boundary: default A2A answer. Keep internal evidence minimal and redact secrets."
 }
 
-function toolAccessGuidance(audience: A2AExecutionAudience, intent: A2AExecutionIntent): string {
+function toolAccessGuidance(
+  audience: A2AExecutionAudience,
+  intent: A2AExecutionIntent,
+  usUnitraceOnly = false,
+): string {
+  if (usUnitraceOnly) {
+    return [
+      "This is a US request. uni_trace is the only permitted runtime MCP capability for this turn.",
+      "Do not call trace_request, trace_query, sls_query or any other trace/log fallback. If uni_trace is unavailable, denied or returns no trace, stop and report that exact evidence gap.",
+    ].join("\n")
+  }
   if (intent === "product_behavior" || intent === "integration_config") {
     return [
       "Use WebSearch/WebFetch only for official, version-matched Alibaba Cloud or DashScope documentation. Do not use community posts, search snippets or memory as authoritative evidence.",
@@ -596,6 +628,17 @@ ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `,
 }
 
+const US_UNITRACE_ONLY_TEMPLATE = `
+Execution template: US request diagnosis (UniTrace only)
+1. For every extracted request_id/x-request-id, call spectrum-mcp uni_trace directly with region_id=us and fast_mode=false. For multiple independent request_ids, emit all uni_trace calls together in the same assistant turn.
+2. Do not call trace_request, trace_query, sls_query or any other runtime trace/log tool before or after uni_trace. There is no SLS or legacy Trace fallback for a US request.
+3. The current A2A request must provide a valid message.metadata.user.staffId. Loopat enforces this at the tool boundary; if the uni_trace call is rejected for missing caller identity, stop and report that requirement without retrying or using another identity.
+4. Use only the evidence returned by uni_trace. If its result is saved because it is too large, the current-loop read-only result inspection budget still applies; do not start another runtime query.
+5. If uni_trace is unavailable, denied or returns no trace, stop and report the exact blocker. Do not probe another region or source.
+6. Separate observed facts from inference and stop once the current question is answered.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
+`
+
 function templateFor(intent: Exclude<A2AExecutionIntent, "general">, audience: A2AExecutionAudience): string {
   return audience === "customer" ? CUSTOMER_TEMPLATE_BY_INTENT[intent] : TEMPLATE_BY_INTENT[intent]
 }
@@ -608,8 +651,11 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
   const nowCst = formatCst(now)
   const resolvedRelativeRange = resolveRelativeRange(route.params.timeRange, now)
   const resolvedAbsoluteRange = resolveAbsoluteTimestamp(route.params.timeRange)
-  const execution = templateFor(route.intent, route.audience)
-  const toolGuidance = toolAccessGuidance(route.audience, route.intent)
+  const usUnitraceOnly = isUsRequest(route.params.requestIds, route.params.regions)
+  const execution = usUnitraceOnly
+    ? US_UNITRACE_ONLY_TEMPLATE
+    : templateFor(route.intent, route.audience)
+  const toolGuidance = toolAccessGuidance(route.audience, route.intent, usUnitraceOnly)
   const audience = audienceBoundary(route.audience)
   const missing = route.missingParams.length
     ? `Missing parameters: ${route.missingParams.join(", ")}. Infer them only when the user supplied an unambiguous relative value; otherwise use the safest documented default and disclose it.`
@@ -641,25 +687,35 @@ ${execution.trim()}
 ${original}`
 }
 
-function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAudience): A2AExecutionRoute["executionPolicy"] {
-  if (intent === "general") return undefined
+function executionPolicyFor(
+  intent: A2AExecutionIntent,
+  audience: A2AExecutionAudience,
+  usUnitraceOnly = false,
+): A2AExecutionRoute["executionPolicy"] {
+  if (intent === "general" && !usUnitraceOnly) return undefined
   const profile = diagnosticProfileFor(audience)
   const customer = audience === "customer"
   const productOnly = intent === "product_behavior" || intent === "integration_config"
   const mixed = intent === "mixed"
-  const allowedTools = productOnly
+  const allowedTools = usUnitraceOnly
+    ? ["Bash", "Read", "Grep", "Glob"]
+    : productOnly
     ? ["WebSearch", "WebFetch"]
     : mixed
       ? ["Bash", "Read", "Grep", "Glob", "WebSearch", "WebFetch"]
       : ["Bash", "Read", "Grep", "Glob"]
-  const allowedToolCapabilities = productOnly
+  const allowedToolCapabilities = usUnitraceOnly
+    ? ["uni_trace"]
+    : productOnly
     ? ["documentation_search"]
     : (customer ? CUSTOMER_SAFE_DIAGNOSTIC_CAPABILITIES : INTERNAL_DIAGNOSTIC_CAPABILITIES)
   return {
     allowedSkills: [],
     allowedTools,
     allowedToolCapabilities,
-    deniedToolCapabilities: customer ? RAW_SLS_CAPABILITIES : [],
+    deniedToolCapabilities: usUnitraceOnly
+      ? ["sls_query", "trace_request", "trace_query"]
+      : customer ? RAW_SLS_CAPABILITIES : [],
     deniedTools: [
       "AskUserQuestion",
       "Agent",
@@ -677,18 +733,23 @@ function executionPolicyFor(intent: A2AExecutionIntent, audience: A2AExecutionAu
     maxToolResultReadCalls: 2,
     knowledgeReadOnly: intent === "request_diagnosis" || mixed,
     maxKnowledgeReadCalls: intent === "request_diagnosis" || mixed ? 2 : 0,
-    ...(intent === "request_diagnosis" || mixed
+    ...(usUnitraceOnly
+      ? {
+          requiredInitialToolCapability: "uni_trace",
+          requiredInitialToolInput: { region_id: "us", fast_mode: false },
+        }
+      : intent === "request_diagnosis" || mixed
       ? {
           requiredInitialToolCapability: "trace_request",
           requiredInitialToolInput: { fast_mode: false, merge_log: true },
         }
       : {}),
-    stopDocumentationLookupAfterMiss: productOnly || mixed,
+    stopDocumentationLookupAfterMiss: !usUnitraceOnly && (productOnly || mixed),
     // Valid diagnostic calls remain unlimited. This only breaks a model loop
     // that repeatedly selects tools rejected by the same turn policy.
     maxConsecutivePolicyDenials: 3,
     effort: "low",
-    label: `a2a-route:${profile}:${intent}`,
+    label: `a2a-route:${profile}:${intent}${usUnitraceOnly ? ":us-unitrace-only" : ""}`,
   }
 }
 
@@ -704,6 +765,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     intent = "general"
     confidence = 0
   }
+  const usUnitraceOnly = isUsRequest(requestIds, regions)
   const missingParams = missingFor(intent, models, requestIds, timeRange)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
@@ -717,7 +779,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     confidence,
     params: { models, requestIds, regions, ...(skillId ? { skillId } : {}), ...(context.cardName ? { cardName: context.cardName } : {}), timeRange },
     missingParams,
-    executionPolicy: executionPolicyFor(intent, audience),
+    executionPolicy: executionPolicyFor(intent, audience, usUnitraceOnly),
   }
   return { ...base, prompt: buildPrompt(text, base) }
 }

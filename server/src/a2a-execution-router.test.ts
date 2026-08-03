@@ -58,6 +58,119 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
   })
 
+  test("routes structured US request diagnosis through UniTrace only", () => {
+    const id = "b4f287bb-9256-4bcc-af2b-37b4f55c79ab"
+    const route = routeA2ATurn(`诊断美国区域百炼调用异常的原因
+
+[structured input]
+- request_ids: ${id}
+- region: us`, {
+      skillId: "request_diagnose",
+      cardName: "Bailian-SRE",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.params.regions).toEqual(["us"])
+    expect(route.prompt).toContain("Execution template: US request diagnosis (UniTrace only)")
+    expect(route.prompt).toContain("call spectrum-mcp uni_trace directly with region_id=us and fast_mode=false")
+    expect(route.prompt).toContain("Do not call trace_request, trace_query, sls_query")
+    expect(route.prompt).toContain("There is no SLS or legacy Trace fallback")
+    expect(route.prompt).not.toContain("Trace-first invariant")
+    expect(route.executionPolicy?.label).toBe("a2a-route:sre-diagnostics:request_diagnosis:us-unitrace-only")
+    expect(route.executionPolicy?.allowedToolCapabilities).toEqual(["uni_trace"])
+    expect(route.executionPolicy?.deniedToolCapabilities).toEqual(["sls_query", "trace_request", "trace_query"])
+    expect(route.executionPolicy?.requiredInitialToolCapability).toBe("uni_trace")
+    expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ region_id: "us", fast_mode: false })
+
+    expect(executionPolicyDenial(
+      route.executionPolicy,
+      "mcp__spectrum-mcp__uni_trace",
+      { request_id: id, region_id: "us", fast_mode: false },
+      1,
+    )).toBeNull()
+    expect(executionPolicyDenial(
+      route.executionPolicy,
+      "mcp__spectrum-mcp__uni_trace",
+      { request_id: id, region_id: "us", fast_mode: true },
+      1,
+    )).toContain("requires fast_mode=false")
+    expect(executionPolicyDenial(
+      route.executionPolicy,
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: id, fast_mode: false, merge_log: true },
+      1,
+    )).toContain("Call uni_trace before any other tool")
+    expect(executionPolicyDenial(
+      route.executionPolicy,
+      "mcp__spectrum-mcp__sls_query",
+      {},
+      2,
+      { acceptedToolCapabilities: ["uni_trace"] },
+    )).toContain("sls_query is not allowed")
+    expect(executionPolicyDenial(
+      route.executionPolicy,
+      "mcp__spectrum-mcp__trace_query",
+      {},
+      2,
+      { acceptedToolCapabilities: ["uni_trace"] },
+    )).toContain("trace_query is not allowed")
+  })
+
+  test("recognizes US request aliases without requiring the tool name", () => {
+    const id = "46c7bdfa-30c0-9df1-a832-cc01027240a3"
+    const examples = [
+      `排查美国站点请求 ${id} 的失败原因`,
+      `排查美区请求 ${id} 的失败原因`,
+      `diagnose request_id: ${id}\nregion_id=us`,
+      `diagnose request_id: ${id}\nregion: us-east-1`,
+    ]
+
+    for (const input of examples) {
+      const route = routeA2ATurn(input, { skillId: "request_diagnose", profiles: ["sre"] })
+      expect(route.params.regions.some((region) => region === "us" || region.startsWith("us-"))).toBe(true)
+      expect(route.executionPolicy?.allowedToolCapabilities).toEqual(["uni_trace"])
+      expect(route.executionPolicy?.requiredInitialToolCapability).toBe("uni_trace")
+    }
+  })
+
+  test("keeps US mixed cases on the UniTrace-only runtime boundary", () => {
+    const id = "46705f9a-4a17-473b-b388-a78e5680032a"
+    const route = routeA2ATurn(`美国区域请求 ${id} 执行成功，但输出内容异常，是什么原因？`, {
+      skillId: "model_behavior_help",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("mixed")
+    expect(route.executionPolicy?.allowedToolCapabilities).toEqual(["uni_trace"])
+    expect(route.executionPolicy?.allowedTools).toEqual(["Bash", "Read", "Grep", "Glob"])
+    expect(executionPolicyDenial(
+      route.executionPolicy,
+      "WebSearch",
+      { query: "irrelevant" },
+      2,
+      { acceptedToolCapabilities: ["uni_trace"] },
+    )).toContain("outside the diagnostic capability allowlist")
+    expect(route.prompt).toContain("US request diagnosis (UniTrace only)")
+  })
+
+  test("applies the US UniTrace-only boundary regardless of classified intent", () => {
+    const id = "46705f9a-4a17-473b-b388-a78e5680032a"
+    const route = routeA2ATurn(`检查美国站点请求 ${id} 的接入参数`, {
+      skillId: "access_config_help",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("integration_config")
+    expect(route.executionPolicy?.allowedToolCapabilities).toEqual(["uni_trace"])
+    expect(route.executionPolicy?.deniedToolCapabilities).toEqual(["sls_query", "trace_request", "trace_query"])
+    expect(route.executionPolicy?.requiredInitialToolCapability).toBe("uni_trace")
+    expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ region_id: "us", fast_mode: false })
+    expect(route.prompt).toContain("US request diagnosis (UniTrace only)")
+  })
+
   test("request-id throttling questions stay on request diagnosis", () => {
     const id = "48cc5885-c66f-9084-9a3a-36f536d12f71"
     const route = routeA2ATurn(`请帮我排查这个请求ID的限流原因：${id}`, {
