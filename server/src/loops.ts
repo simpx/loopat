@@ -52,6 +52,7 @@ import { getProvider, gitHostErrorMessage, type OnboardingView } from "./git-hos
 import { loadExtensionProviders, resolveProviderId, resolveProvider } from "./providers" // also registers built-in providers
 import { loadVaultEnvs } from "./vaults"
 import { withSpan } from "./tracer"
+import type { LoopCallerIdentityBinding } from "./caller-identity"
 
 const execFileP = promisify(execFile)
 
@@ -139,6 +140,12 @@ export type LoopMeta = {
    * changed. Cleared atomically when consumed.
    */
   pendingDriverNote?: { from: string; to: string; at: string }
+  /**
+   * Immutable employee identity for a single-user loop. It is written only by
+   * trusted server-side A2A/SSO paths and is reused by later Web or A2A turns.
+   * A different asserted identity must create a different loop.
+   */
+  callerIdentity?: LoopCallerIdentityBinding
   repo?: string
   branch?: string
   /**

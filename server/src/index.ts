@@ -2484,6 +2484,9 @@ app.post("/api/loops/:id/drive", requireAuth, async (c) => {
     rfdRequestedAt: undefined,
     rfdRequestedBy: undefined,
     pendingDriverNote: { from: previous, to: userId, at: now },
+    // A bound employee identity belongs to the previous single-user owner.
+    // Never carry it across an explicit driver handoff.
+    callerIdentity: undefined,
   })
   // Repoint the personal mount before the next spawn. Idempotent.
   try { await ensureContextMounts(id, userId) } catch (e: any) {

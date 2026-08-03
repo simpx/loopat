@@ -38,7 +38,7 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("fast_mode=false")
     expect(route.prompt).not.toContain("fast_mode=true")
     expect(route.prompt).toContain("merge_log=true")
-    expect(route.prompt).toContain("region_id=us requires message.metadata.user.staffId")
+    expect(route.prompt).toContain("region_id=us requires a verified employee identity bound to the current loop")
     expect(route.prompt).toContain("do not retry or use a fallback identity")
     expect(route.prompt).toContain("never reject it based on its format")
     expect(route.prompt).toContain("Do not run shell commands merely to announce")

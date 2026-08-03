@@ -3,12 +3,15 @@ import { describe, expect, test } from "bun:test"
 import {
   a2aUniTraceCallerDenial,
   callerIdFromA2AMetadata,
+  callerIdFromLoopBinding,
   callerIdFromUser,
   consumeA2ATurnCallerContext,
+  LOOP_CALLER_ID_MISMATCH_CODE,
   LOOPAT_CALLER_ID_HEADER,
   LOOPAT_FORWARD_CALLER_ID_MARKER,
   prepareMcpServersForCaller,
   registerA2ATurnCallerContext,
+  resolveLoopCallerBinding,
 } from "../src/caller-identity"
 
 describe("A2A caller identity", () => {
@@ -41,7 +44,7 @@ describe("A2A caller identity", () => {
       "mcp__spectrum-mcp__uni_trace",
       { request_id: "req", region_id: "us" },
       null,
-    )).toContain("message.metadata.user.staffId")
+    )).toContain("verified employee identity bound to the current loop")
     expect(a2aUniTraceCallerDenial(
       "mcp__spectrum-mcp__uni_trace",
       { request_id: "req", region_id: "US" },
@@ -90,6 +93,34 @@ describe("callerIdFromUser", () => {
         oauthId: "corp-user",
       }),
     ).toBeNull()
+  })
+})
+
+describe("loop caller binding", () => {
+  test("binds the first trusted employee and reuses it on later turns", () => {
+    const first = resolveLoopCallerBinding(null, "123456", "a2a", "2026-08-03T00:00:00.000Z")
+    expect(first).toEqual({
+      callerId: "123456",
+      binding: {
+        employeeId: "123456",
+        source: "a2a",
+        boundAt: "2026-08-03T00:00:00.000Z",
+      },
+    })
+    expect(callerIdFromLoopBinding(first.binding)).toBe("123456")
+    expect(resolveLoopCallerBinding(first.binding, null)).toEqual({
+      callerId: "123456",
+      binding: null,
+    })
+  })
+
+  test("rejects a different employee on an already-bound loop", () => {
+    const binding = {
+      employeeId: "123456",
+      source: "a2a" as const,
+      boundAt: "2026-08-03T00:00:00.000Z",
+    }
+    expect(() => resolveLoopCallerBinding(binding, "654321")).toThrow(LOOP_CALLER_ID_MISMATCH_CODE)
   })
 })
 

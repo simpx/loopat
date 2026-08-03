@@ -2,6 +2,7 @@ import type { User } from "./auth"
 
 export const LOOPAT_CALLER_ID_HEADER = "X-Loopat-Caller-Id"
 export const LOOPAT_FORWARD_CALLER_ID_MARKER = "x-loopat-forward-caller-id"
+export const LOOP_CALLER_ID_MISMATCH_CODE = "LOOP_CALLER_ID_MISMATCH"
 
 const EMPLOYEE_ID_RE = /^[0-9]{1,32}$/
 const A2A_TURN_ID_RE = /^[A-Za-z0-9._:-]{1,160}$/
@@ -13,6 +14,17 @@ type A2ATurnCaller = {
 }
 
 export type A2ATurnCallerContext = Readonly<{ callerId: string | null }>
+
+export type LoopCallerIdentityBinding = Readonly<{
+  employeeId: string
+  source: "a2a" | "authenticated-user"
+  boundAt: string
+}>
+
+export type LoopCallerBindingResolution = Readonly<{
+  callerId: string | null
+  binding: LoopCallerIdentityBinding | null
+}>
 
 // A2A reaches /api/v1 over loopback HTTP. Carry the A2A marker and optional
 // format-validated caller across that boundary by an unguessable per-turn id
@@ -35,6 +47,38 @@ export function callerIdFromA2AMetadata(
   if (!user || typeof user !== "object" || Array.isArray(user)) return null
   const staffId = (user as Record<string, unknown>).staffId
   return isValidEmployeeId(staffId) ? staffId : null
+}
+
+/** Return a format-validated employee ID from a persisted loop binding. */
+export function callerIdFromLoopBinding(
+  binding: LoopCallerIdentityBinding | null | undefined,
+): string | null {
+  return isValidEmployeeId(binding?.employeeId) ? binding.employeeId : null
+}
+
+/**
+ * Resolve the immutable human identity for a single-user loop.
+ *
+ * The first trusted caller binds the loop. Later A2A turns may omit staffId
+ * and reuse that binding, while a different asserted staffId fails closed.
+ */
+export function resolveLoopCallerBinding(
+  existing: LoopCallerIdentityBinding | null | undefined,
+  assertedCallerId: string | null,
+  source: LoopCallerIdentityBinding["source"] = "a2a",
+  boundAt = new Date().toISOString(),
+): LoopCallerBindingResolution {
+  const existingCallerId = callerIdFromLoopBinding(existing)
+  const asserted = isValidEmployeeId(assertedCallerId) ? assertedCallerId : null
+  if (existingCallerId && asserted && existingCallerId !== asserted) {
+    throw new Error(`${LOOP_CALLER_ID_MISMATCH_CODE}: loop is already bound to another employee`)
+  }
+  if (existingCallerId) return { callerId: existingCallerId, binding: null }
+  if (!asserted) return { callerId: null, binding: null }
+  return {
+    callerId: asserted,
+    binding: { employeeId: asserted, source, boundAt },
+  }
 }
 
 function sweepA2ATurnCallers(now = Date.now()): void {
@@ -71,9 +115,9 @@ export function consumeA2ATurnCallerContext(
 }
 
 /**
- * US UniTrace must always carry the human identity asserted in the current A2A
- * message. Deliberately do not accept another Loopat/Aone fallback identity:
- * without message.metadata.user.staffId the tool call must fail closed.
+ * US UniTrace must always carry a verified human identity for the current
+ * single-user loop. The identity may come from the immutable loop binding, the
+ * current A2A assertion during initial binding, or verified corporate SSO.
  */
 export function a2aUniTraceCallerDenial(
   toolName: string,
@@ -85,7 +129,7 @@ export function a2aUniTraceCallerDenial(
   const regionId = (toolInput as Record<string, unknown>).region_id
   if (typeof regionId !== "string" || regionId.trim().toLowerCase() !== "us") return null
   if (isValidEmployeeId(a2aCallerId)) return null
-  return "uni_trace with region_id=us requires message.metadata.user.staffId from the current A2A request. The tool call was not sent."
+  return "uni_trace with region_id=us requires a verified employee identity bound to the current loop. The tool call was not sent."
 }
 
 /**
