@@ -33,6 +33,24 @@ function addTool(
 }
 
 describe("A2A answer evidence gate", () => {
+  test("rejects a current-turn answer when the routed initial tool was never called", () => {
+    const requiredRoute = route("request_diagnosis")
+    requiredRoute.executionPolicy = {
+      requiredInitialToolCapability: "uni_trace",
+      requiredInitialToolInput: { region_id: "us", fast_mode: false },
+    } as unknown as A2AExecutionRoute["executionPolicy"]
+
+    const result = applyA2AAnswerEvidenceGate(
+      "上一轮返回了 401，所以当前请求没有查询权限。",
+      requiredRoute,
+      new A2AEvidenceCollector(),
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("required_runtime_tool_not_called")
+    expect(result.text).toContain("不能复用上一轮证据")
+  })
+
   test("downgrades a guessed behavior cause and unsupported parameter after success-only Trace", () => {
     const collector = new A2AEvidenceCollector()
     addTool(

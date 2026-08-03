@@ -37,9 +37,12 @@ import {
 } from "./a2a-knowledge-evidence"
 import {
   a2aUniTraceCallerDenial,
+  callerIdFromLoopBinding,
   isValidEmployeeId,
+  LOOP_CALLER_ID_MISMATCH_CODE,
   LOOPAT_CALLER_ID_HEADER,
   prepareMcpServersForCaller,
+  resolveLoopCallerBinding,
   resolveAuthenticatedCallerId,
 } from "./caller-identity"
 
@@ -438,7 +441,6 @@ class LoopSession {
   private persistedUsageMsgIds: Set<string> = new Set()
   private currentDriver: string | null = null
   private currentMcpCallerId: string | null = null
-  private currentA2ARequest = false
   private currentA2ACallerId: string | null = null
   private sdkMcpCallerId: string | null = null
   private gateway: LoopGateway | null = null
@@ -988,9 +990,11 @@ class LoopSession {
               const toolResultRead = !knowledgeRead && !!policy?.toolResultReadOnly && isToolResultReader(pi.tool_name)
               const nextKnowledgeReadCalls = this.currentKnowledgeReadCalls + (knowledgeRead ? 1 : 0)
               const nextToolResultReadCalls = this.currentToolResultReadCalls + (toolResultRead ? 1 : 0)
-              const callerDenial = this.currentA2ARequest
-                ? a2aUniTraceCallerDenial(pi.tool_name, pi.tool_input, this.currentA2ACallerId)
-                : null
+              const callerDenial = a2aUniTraceCallerDenial(
+                pi.tool_name,
+                pi.tool_input,
+                this.currentMcpCallerId,
+              )
               const denial = callerDenial ?? executionPolicyDenial(policy, pi.tool_name, pi.tool_input, this.currentToolCalls, {
                 loopId,
                 toolResultReadCallNumber: nextToolResultReadCalls,
@@ -1116,6 +1120,24 @@ class LoopSession {
           Stop: [{
             hooks: [async (input) => {
               const si = input as StopHookInput
+              const requiredCapability = this.currentExecutionPolicy?.requiredInitialToolCapability
+              if (
+                requiredCapability
+                && !this.currentAcceptedToolCapabilities.has(requiredCapability)
+              ) {
+                if (!si.stop_hook_active) {
+                  return {
+                    decision: "block" as const,
+                    reason: `The current turn must call ${requiredCapability} before finishing.`,
+                    hookSpecificOutput: {
+                      hookEventName: "Stop" as const,
+                      additionalContext: `Do not reuse evidence or errors from an earlier turn. Call the current turn's ${requiredCapability} tool directly now.`,
+                    },
+                  }
+                }
+                this.currentPolicyBreakerError = `${A2A_POLICY_NO_PROGRESS_CODE}:before_evidence`
+                return { continue: true }
+              }
               const hasGoal = !!this.currentGoal && this.goalStatus === "active"
               if (!hasGoal) return { continue: true }
               const busy = (si.background_tasks?.length ?? 0) > 0
@@ -2102,14 +2124,43 @@ class LoopSession {
     this.currentInjectedKnowledgeByToolUseId.clear()
     this.currentAcceptedToolCapabilities.clear()
     this.currentToolNames.clear()
+    const meta = await getLoop(this.id)
     const a2aCallerAssertion = isValidEmployeeId(authenticatedCallerId)
-    this.currentA2ARequest = a2aRequest
     this.currentA2ACallerId = a2aRequest && a2aCallerAssertion ? authenticatedCallerId : null
-    const callerId = this.currentA2ACallerId
-      ? this.currentA2ACallerId
+    let loopCallerId = callerIdFromLoopBinding(meta?.callerIdentity)
+    if (
+      loopCallerId
+      && this.currentA2ACallerId
+      && loopCallerId !== this.currentA2ACallerId
+    ) {
+      throw new Error(`${LOOP_CALLER_ID_MISMATCH_CODE}: current A2A caller differs from the loop binding`)
+    }
+    const authenticatedCaller = (a2aRequest || loopCallerId || this.currentA2ACallerId)
+      ? null
       : await resolveAuthenticatedCallerId(authenticatedUserId)
+    if (!loopCallerId && authenticatedCaller) {
+      const resolution = resolveLoopCallerBinding(
+        null,
+        authenticatedCaller,
+        "authenticated-user",
+      )
+      if (resolution.binding) {
+        await patchLoopMeta(this.id, { callerIdentity: resolution.binding })
+      }
+      loopCallerId = resolution.callerId
+    }
+    const callerId = loopCallerId ?? this.currentA2ACallerId ?? authenticatedCaller
+    const callerSource = loopCallerId
+      ? "loop-binding"
+      : this.currentA2ACallerId
+        ? "a2a-metadata"
+        : a2aRequest
+          ? "a2a-metadata-missing"
+          : callerId
+            ? "authenticated-user"
+            : "none"
     console.info(
-      `[mcp-caller] loop=${this.id.slice(0, 8)} source=${this.currentA2ACallerId ? "a2a-metadata" : a2aRequest ? "a2a-metadata-missing" : callerId ? "authenticated-user" : "none"}`,
+      `[mcp-caller] loop=${this.id.slice(0, 8)} source=${callerSource}`,
     )
     if (this.q && this.sdkMcpCallerId !== callerId) {
       this.restartOnNextMessage()
@@ -2127,7 +2178,6 @@ class LoopSession {
     // the model knows the human it's talking to has just changed. Cleared
     // atomically before ensureStarted so a transient crash doesn't leak it
     // into a second message.
-    const meta = await getLoop(this.id)
     if (meta?.pendingDriverNote) {
       const { from, to, at } = meta.pendingDriverNote
       text = `[loopat] Driver handoff: this loop was previously driven by ${from}; from now on the active driver is ${to} (handoff at ${at}). The user you're now talking to may differ from the one who started the conversation.\n\n${text}`

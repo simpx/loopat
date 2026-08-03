@@ -29,6 +29,7 @@ import { A2AEvidenceCollector, applyA2AAnswerEvidenceGate } from "./a2a-evidence
 import {
   callerIdFromA2AMetadata,
   registerA2ATurnCallerContext,
+  resolveLoopCallerBinding,
 } from "./caller-identity"
 export { sanitizeResponseText as sanitizeA2AOutput } from "./a2a-redaction"
 import {
@@ -46,6 +47,42 @@ const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 10001}`
 // contextId (A2A conversation) → loopat loopId. In-memory: a restart starts a
 // fresh conversation (acceptable for v1).
 const ctxToLoop = new Map<string, string>()
+
+// Serialize the first caller binding per loop. Two simultaneous first turns
+// must not race and let different employee identities overwrite one another.
+const loopCallerBindingLocks = new Map<string, Promise<void>>()
+
+async function bindLoopCallerIdentity(
+  loopId: string,
+  assertedCallerId: string | null,
+): Promise<string | null> {
+  const id = loopId.replace(/^loop_/, "")
+  const previous = loopCallerBindingLocks.get(id) ?? Promise.resolve()
+  let release!: () => void
+  const current = new Promise<void>((resolve) => { release = resolve })
+  const queued = previous.then(() => current)
+  loopCallerBindingLocks.set(id, queued)
+  await previous
+  try {
+    const meta = await getLoop(id)
+    // A missing loop with no asserted identity can only occur in adapter tests
+    // that stub the loopback create API. A real asserted identity must never be
+    // accepted unless it can be persisted on the actual loop.
+    if (!meta) {
+      if (assertedCallerId) throw new Error(`loop ${id} not found while binding caller identity`)
+      return null
+    }
+    const resolution = resolveLoopCallerBinding(meta.callerIdentity, assertedCallerId)
+    if (resolution.binding) {
+      await patchLoopMeta(id, { callerIdentity: resolution.binding })
+      console.info(`[mcp-caller] loop=${id.slice(0, 8)} binding=created source=a2a`)
+    }
+    return resolution.callerId
+  } finally {
+    release()
+    if (loopCallerBindingLocks.get(id) === queued) loopCallerBindingLocks.delete(id)
+  }
+}
 
 // ── A2A async task store (message/send) ──────────────────────────────────
 // A message/send turn can run for minutes (e.g. an SRE diagnosis querying SLS).
@@ -1034,6 +1071,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     let resolvedContextId = parsed.contextId ?? ""
     try {
       const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg, tokenId)
+      const loopCallerId = await bindLoopCallerIdentity(loopId, a2aCallerId)
       createdLoopId = loopId
       resolvedContextId = contextId
       recordA2ARequest(loopId, traceTurnId, requestStartedAt, prepared, cfg)
@@ -1112,7 +1150,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, "", true, true, { fromAoneAi })) })
         await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "completed", true)) })
       }
-      registerA2ATurnCallerContext(traceTurnId, a2aCallerId)
+      registerA2ATurnCallerContext(traceTurnId, loopCallerId)
       for await (const ev of loopbackTurn(
         loopId,
         wrapForAoneAi(withA2ADataBoundary(prepared.text, cfg, prepared), fromAoneAi),
@@ -1239,6 +1277,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   try {
     const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg, tokenId)
+    const loopCallerId = await bindLoopCallerIdentity(loopId, a2aCallerId)
 
     // ── Handle import data parts (before dev_turn) ────────────────────
     let importResults: ImportResult[] = []
@@ -1297,7 +1336,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
     const rec: A2ATaskRecord = { state: "working", contextId, loopId, artifacts: [], updatedAt: Date.now() }
     recordA2ARequest(loopId, traceTurnId, requestStartedAt, prepared, cfg)
     taskStore.set(taskId, rec)
-    registerA2ATurnCallerContext(traceTurnId, a2aCallerId)
+    registerA2ATurnCallerContext(traceTurnId, loopCallerId)
     const exec = runSendTurnIntoStore(
       taskId,
       loopId,

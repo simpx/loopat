@@ -1,5 +1,5 @@
 import type { A2AExecutionRoute } from "./a2a-execution-router"
-import { isDocumentationLookupMiss, isKnowledgeReader } from "./turn-execution-policy"
+import { isDocumentationLookupMiss, isKnowledgeReader, toolCapability } from "./turn-execution-policy"
 import { extractCuratedKnowledgeEvidence } from "./a2a-knowledge-evidence"
 
 type ToolEvidence = {
@@ -12,6 +12,7 @@ type ToolEvidence = {
 export type A2AEvidenceSummary = {
   toolCalls: number
   successfulTools: number
+  attemptedToolCapabilities: string[]
   hasTraceEvidence: boolean
   hasRuntimeEvidence: boolean
   hasRuntimeFailureEvidence: boolean
@@ -321,6 +322,7 @@ export class A2AEvidenceCollector {
     return {
       toolCalls: records.length,
       successfulTools: successful.length,
+      attemptedToolCapabilities: [...new Set(records.map((record) => toolCapability(record.name)))],
       hasTraceEvidence,
       hasRuntimeEvidence: runtimeRecords.length > 0,
       hasRuntimeFailureEvidence: hasDirectFailureSignal,
@@ -345,6 +347,13 @@ function safeFallback(
   evidence: A2AEvidenceSummary,
   reasons: string[],
 ): string {
+  if (reasons.includes("required_runtime_tool_not_called")) {
+    return [
+      "当前结论：本次诊断未执行路由要求的运行时工具，不能复用上一轮证据或错误作为本轮结论。",
+      "证据缺口：当前 turn 没有产生必需的 Trace 工具调用记录。",
+      "下一步：在当前 A2A turn 中直接调用指定的 Trace 工具后重新生成结论。",
+    ].join("\n")
+  }
   if (reasons.includes("downstream_observation_without_upstream_root")) {
     return [
       "当前结论：下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的具体根因及责任归属无法验证。",
@@ -419,6 +428,13 @@ export function applyA2AAnswerEvidenceGate(
     (parameter) => !evidence.documentedParameters.includes(parameter),
   )
   const reasons: string[] = []
+  const requiredCapability = route.executionPolicy?.requiredInitialToolCapability
+  if (
+    requiredCapability
+    && !evidence.attemptedToolCapabilities.includes(requiredCapability)
+  ) {
+    reasons.push("required_runtime_tool_not_called")
+  }
   const diagnosisIntent = ["request_diagnosis", "model_availability", "ttft_comparison", "throttling_analysis", "mixed"].includes(route.intent)
   const downstreamObservationWithoutRoot = evidence.terminalObservations.length > 0
     && !evidence.hasUpstreamCallerRootEvidence

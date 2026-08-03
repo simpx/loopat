@@ -261,14 +261,16 @@ For an HTTP MCP server that explicitly opts in with
 authenticated user to a numeric corporate identity (verified SSO `oauthId`
 only; local usernames are never treated as corporate identities). An
 authenticated A2A request may instead provide the current human in
-`message.metadata.user.staffId`; Loopat validates that it is numeric and adds
+the first trusted `message.metadata.user.staffId`; Loopat validates that it is
+numeric, binds it immutably to the single-user loop, and adds
 `X-Loopat-Caller-Id` only to the in-memory SDK configuration. The opt-in marker
 is stripped before SDK startup. Any caller Header declared in `settings.json`
 is removed case-insensitively, so static config cannot spoof the authenticated
 user. A missing or non-numeric identity fails closed and no Header is sent.
-For an A2A `uni_trace` call with `region_id=us`, a valid staffId from that same
-message is mandatory: the pre-tool boundary rejects the call instead of using
-an authenticated-user or Aone fallback identity. UnitRace performs the final
+For a `uni_trace` call with `region_id=us`, a valid loop binding (or verified
+SSO identity for a non-A2A loop) is mandatory: the pre-tool boundary rejects
+the call instead of using an unverified parameter or Aone fallback identity.
+Later turns on the same single-user loop reuse the binding. UnitRace performs the final
 authorization check for that employee and trace.
 For any A2A turn concerning a concrete request ID identified as US (`region:
 us`, `region_id: us`, a `us-*` region, or an unambiguous US-site phrase), the
