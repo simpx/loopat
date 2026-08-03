@@ -34,6 +34,7 @@ import {
 } from "./paths"
 import { resolveLoopPlan, type LoopPlan } from "./profiles"
 import { withSpan } from "./tracer"
+import { LOOPAT_FORWARD_CALLER_ID_MARKER } from "./caller-identity"
 
 /** Read JSON, return null if missing/malformed. */
 async function readJson<T = unknown>(path: string): Promise<T | null> {
@@ -177,6 +178,32 @@ function mergeSettings(
         normalized[name] = normalizeMarketplaceEntry(entry, srcPath)
       }
       out[k] = { ...(out[k] ?? {}), ...normalized }
+    } else if (
+      k === "mcpServers" &&
+      typeof v === "object" && v !== null && !Array.isArray(v)
+    ) {
+      const lowerServers = (
+        typeof out[k] === "object" && out[k] !== null && !Array.isArray(out[k])
+          ? out[k]
+          : {}
+      ) as Record<string, unknown>
+      const mergedServers: Record<string, unknown> = { ...lowerServers }
+      for (const [name, incoming] of Object.entries(v as Record<string, unknown>)) {
+        const lower = lowerServers[name]
+        const canInheritCallerForwarding =
+          !!lower && typeof lower === "object" && !Array.isArray(lower)
+          && !!incoming && typeof incoming === "object" && !Array.isArray(incoming)
+          && (lower as Record<string, unknown>)[LOOPAT_FORWARD_CALLER_ID_MARKER] === true
+          && !Object.hasOwn(incoming, LOOPAT_FORWARD_CALLER_ID_MARKER)
+          && (lower as Record<string, unknown>).type === "http"
+          && (incoming as Record<string, unknown>).type === "http"
+          && typeof (lower as Record<string, unknown>).url === "string"
+          && (lower as Record<string, unknown>).url === (incoming as Record<string, unknown>).url
+        mergedServers[name] = canInheritCallerForwarding
+          ? { ...(incoming as Record<string, unknown>), [LOOPAT_FORWARD_CALLER_ID_MARKER]: true }
+          : incoming
+      }
+      out[k] = mergedServers
     } else if (
       k === "enabledPlugins" &&
       typeof v === "object" && v !== null && !Array.isArray(v)

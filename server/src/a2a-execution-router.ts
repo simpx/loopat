@@ -65,13 +65,14 @@ const MODEL_SERVICE_ERROR_LOGSTORE = "ds-ms-error"
 const MODEL_SERVICE_INFO_LOGSTORE = "ds-ms-info"
 const GENERIC_REQUEST_ID_MIN_LENGTH = 24
 const RAW_SLS_CAPABILITIES = ["sls_query"]
-const INTERNAL_DIAGNOSTIC_CAPABILITIES = ["sls_query", "trace_request", "trace_query"]
+const INTERNAL_DIAGNOSTIC_CAPABILITIES = ["sls_query", "trace_request", "trace_query", "uni_trace"]
 // Customer-facing A2A must use semantic/controller-backed diagnosis tools.
 // These tools may query SLS internally, but their contract is fixed-schema,
 // redacted summaries instead of caller-supplied project/logstore/query rows.
 const CUSTOMER_SAFE_DIAGNOSTIC_CAPABILITIES = [
   "trace_request",
   "trace_query",
+  "uni_trace",
   "deployment_traffic",
   "deployment_latency",
   "deployment_errors",
@@ -437,8 +438,8 @@ function toolAccessGuidance(audience: A2AExecutionAudience, intent: A2AExecution
   }
   if (intent === "mixed") {
     const runtimeGuidance = audience === "customer"
-      ? "Use customer-safe trace_request/trace_query for runtime facts; raw SLS is forbidden."
-      : "Use trace_request/trace_query first for runtime facts; raw SLS is only a targeted fallback."
+      ? "Use customer-safe trace_request/trace_query/uni_trace for runtime facts; raw SLS is forbidden."
+      : "Use trace_request/trace_query/uni_trace for runtime facts; raw SLS is only a targeted fallback."
     return [
       runtimeGuidance,
       "Use WebSearch/WebFetch only for official, version-matched Alibaba Cloud or DashScope documentation needed to verify product behavior or parameter semantics.",
@@ -448,13 +449,13 @@ function toolAccessGuidance(audience: A2AExecutionAudience, intent: A2AExecution
   if (audience === "customer") {
     return [
       "Use only customer-safe spectrum diagnostic tools. Raw SLS is not allowed: do not call mcp__spectrum-mcp__sls_query, do not ask for project/logstore/query, and do not fall back to raw SLS if a safe wrapper is unavailable.",
-      "Allowed customer-safe wrappers are semantic diagnosis tools such as trace_request/trace_query, deployment_traffic, deployment_latency, deployment_errors, inference_metrics, metrics and user_request_history when they are exposed by spectrum-mcp.",
+      "Allowed customer-safe wrappers are semantic diagnosis tools such as trace_request/trace_query/uni_trace, deployment_traffic, deployment_latency, deployment_errors, inference_metrics, metrics and user_request_history when they are exposed by spectrum-mcp.",
       "Those wrappers may query SLS internally, but you may only use their fixed-schema, redacted summaries/breakdowns/samples. Never output raw rows, internal log source names, exact region/IDC/AZ/cluster/card/resource-pool values, SQL or query text.",
       "If the required customer-safe wrapper is unavailable or cannot answer within the budget, stop and return a customer-safe blocker plus the exact public identifier or time range needed from the caller.",
     ].join("\n")
   }
   return [
-    "Use the configured Spectrum MCP capabilities directly for SLS and trace queries. MCP server prefixes vary by environment, so select tools by the capability suffix (for example trace_request or sls_query), not by a hard-coded server name. Do not invoke Skill plugins, alert parsing, CI, code search or documentation tools.",
+    "Use the configured Spectrum MCP capabilities directly for SLS and trace queries. MCP server prefixes vary by environment, so select tools by the capability suffix (for example trace_request, uni_trace or sls_query), not by a hard-coded server name. Do not invoke Skill plugins, alert parsing, CI, code search or documentation tools.",
     "If spectrum-mcp or its credentials are unavailable, perform at most one direct MCP preflight, report the blocker, and stop. Do not search the filesystem, web or documentation for substitutes.",
   ].join("\n")
 }
@@ -477,7 +478,7 @@ Execution template: model availability
   request_diagnosis: `
 Execution template: request diagnosis
 0. Trace-first invariant: for every extracted request_id/x-request-id, call spectrum-mcp trace_request before any raw SLS query. The first and normally only call must set fast_mode=false and merge_log=true so the diagnosis retains the complete log evidence. A UUID-shaped request_id is valid input; never reject it based on its format.
-1. If the compact trace result contains the request timeline, use its status and timing evidence directly. If it is saved because it is too large, inspect that current-loop tool-result file with the read-only tools described above. Query raw SLS only for one specifically named fact that the compact trace does not contain. Do not repeat trace_request with another merge mode or start a helper agent.
+1. If the caller explicitly requests UniTrace, call uni_trace with that request_id after the required initial trace_request; the MCP service will authorize the current caller for that trace. A uni_trace call with region_id=us requires message.metadata.user.staffId from the current A2A request. If it is missing or invalid, do not retry or use a fallback identity; report that caller identity is required. Otherwise, if the compact trace result contains the request timeline, use its status and timing evidence directly. If it is saved because it is too large, inspect that current-loop tool-result file with the read-only tools described above. Query raw SLS only for one specifically named fact that the compact trace does not contain. Do not repeat trace_request with another merge mode or start a helper agent.
 2. If trace_request explicitly reports no matching trace or is unavailable, use the no-row fallback: at most three successful exact-field SLS queries total, in ${API_REQUEST_LOGSTORE}, ${MODEL_SERVICE_ERROR_LOGSTORE} and ${MODEL_SERVICE_INFO_LOGSTORE}. Use project=${DEFAULT_SLS_PROJECT} and region=${DEFAULT_SLS_REGION} unless the caller supplied another source. A full-text search is forbidden in this branch.
 3. Only after trace_request and all applicable exact-field fallbacks return no match may the answer say no platform trace was found. Do not continue with full-text search, de-hyphenated variants, wider time ranges or other regions unless the caller supplied those alternatives before the search began.
 4. When a matching trace or exact row exists, capture the fields needed by the question, such as model, region, status_code, status_name, retry_count, fallback_retry_count and phase timings. Treat full-text references inside context/prompt fields as non-matches unless the row's request_id or documented trace field equals the target id.
@@ -544,11 +545,11 @@ Execution template: customer-safe model availability
 `,
   request_diagnosis: `
 Execution template: customer-safe request diagnosis
-1. Use trace_request or trace_query for the request_id when exposed by Spectrum MCP. For trace_request, start with fast_mode=false and merge_log=true so complete log evidence is retained while duplicate info logs are merged into a bounded result. These are the safe wrappers for request trace; they may query SLS internally. Do not call raw sls_query.
+1. Use trace_request, trace_query or uni_trace for the request_id when exposed by Spectrum MCP. For trace_request, start with fast_mode=false and merge_log=true so complete log evidence is retained while duplicate info logs are merged into a bounded result. If the caller explicitly requests UniTrace, call uni_trace after the required initial trace_request; the MCP service will authorize the current caller for that trace. A uni_trace call with region_id=us requires message.metadata.user.staffId from the current A2A request. If it is missing or invalid, do not retry or use a fallback identity; report that caller identity is required. These are the safe wrappers for request trace; they may query SLS internally. Do not call raw sls_query.
 2. For multiple request_ids, emit every independent trace_request tool call together in the same assistant turn before waiting for any result, then compare their returned summaries. Do not combine ids into one tool argument and do not serialize independent trace calls.
 3. Inspect only the wrapper's redacted summary, status, responsibility signal, retry/fallback summary and next-action fields. If the wrapper result is saved because it is too large, inspect that current-loop tool-result file with the read-only tools described above. Do not output raw request rows, log source names, SQL, prompt/content, token ids, exact region/IDC/AZ/cluster/card/resource-pool values or internal IPs.
 4. If the wrapper returns no trace, stop and answer that no platform trace was found for this request_id in the checked window. Do not continue with full-text/raw SLS variants.
-5. If trace_request/trace_query is unavailable, stop and report that customer-safe trace diagnosis is unavailable; ask for a valid request_id and time window if needed.
+5. If trace_request/trace_query/uni_trace is unavailable, stop and report that customer-safe trace diagnosis is unavailable; ask for a valid request_id and time window if needed.
 6. Separate facts from inference. For retry questions, only discuss retry/fallback if the safe wrapper summary includes it.
 7. If the wrapper reports an authentication/permission error, request header, signature, region-scoped token, configuration or parameter and the customer answer will recommend a remediation, run one exact Grep for the returned error/header/parameter under /loopat/context/knowledge, then Read at most one exact matching file. This separate knowledge budget is two calls total. The Trace establishes the runtime failure; curated knowledge may support only the remediation.
 8. If no matching knowledge entry is found, report the confirmed runtime error but say that the specific remediation is unverified. Do not guess that a permission must be opened, a header removed, a token replaced or a region changed.
@@ -586,7 +587,7 @@ Execution template: customer-safe integration and configuration
 `,
   mixed: `
 Execution template: customer-safe runtime plus product behavior
-1. Use trace_request/trace_query for runtime status and errors. For trace_request, start with fast_mode=false and merge_log=true so the diagnosis retains the complete log evidence. Do not call raw sls_query.
+1. Use trace_request/trace_query/uni_trace for runtime status and errors. For trace_request, start with fast_mode=false and merge_log=true so the diagnosis retains the complete log evidence. If the caller explicitly requests UniTrace, call uni_trace after the required initial trace_request. A uni_trace call with region_id=us requires message.metadata.user.staffId from the current A2A request; without it, report the identity requirement and do not use a fallback identity. Do not call raw sls_query.
 2. Use only version-matched official Alibaba Cloud or DashScope documentation for product behavior and parameter semantics.
 3. Treat a 404, documentation index, or page without the requested parameter as a completed negative lookup. Do not retry guessed URL variants or switch to another API contract.
 4. Keep conclusions separate: Trace success cannot establish why the model produced particular content or formatting.

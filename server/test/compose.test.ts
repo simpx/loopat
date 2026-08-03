@@ -813,6 +813,78 @@ describe("mergeSettings — mcpServers union", () => {
     expect(merged.mcpServers.github.url).toBe("https://alice.example/gh")
   })
 
+  test("preserves caller forwarding only across an identical HTTP endpoint override", async () => {
+    await makeTeam({
+      settings: {
+        mcpServers: {
+          spectrum: {
+            type: "http",
+            url: "https://spectrum.example/mcp",
+            "x-loopat-forward-caller-id": true,
+          },
+        },
+      },
+    })
+    await makePersonal("alice", {
+      defaultProfiles: [],
+      settings: {
+        mcpServers: {
+          spectrum: {
+            type: "http",
+            url: "https://spectrum.example/mcp",
+            headers: { Authorization: "${SPECTRUM_TOKEN}" },
+          },
+        },
+      },
+    })
+
+    const result = await composeLoopClaudeConfig("loop-mcp-caller-forward", "alice")
+    const merged = JSON.parse(await readFile(result.settingsPath, "utf8"))
+    expect(merged.mcpServers.spectrum).toEqual({
+      type: "http",
+      url: "https://spectrum.example/mcp",
+      headers: { Authorization: "${SPECTRUM_TOKEN}" },
+      "x-loopat-forward-caller-id": true,
+    })
+  })
+
+  test("does not inherit caller forwarding when the endpoint changes or opts out", async () => {
+    await makeTeam({
+      settings: {
+        mcpServers: {
+          changed: {
+            type: "http",
+            url: "https://trusted.example/mcp",
+            "x-loopat-forward-caller-id": true,
+          },
+          disabled: {
+            type: "http",
+            url: "https://trusted.example/mcp",
+            "x-loopat-forward-caller-id": true,
+          },
+        },
+      },
+    })
+    await makePersonal("alice", {
+      defaultProfiles: [],
+      settings: {
+        mcpServers: {
+          changed: { type: "http", url: "https://personal.example/mcp" },
+          disabled: {
+            type: "http",
+            url: "https://trusted.example/mcp",
+            "x-loopat-forward-caller-id": false,
+          },
+        },
+      },
+    })
+
+    const result = await composeLoopClaudeConfig("loop-mcp-caller-boundary", "alice")
+    const merged = JSON.parse(await readFile(result.settingsPath, "utf8"))
+    expect(merged.mcpServers.changed["x-loopat-forward-caller-id"]).toBeUndefined()
+    expect(merged.mcpServers.disabled["x-loopat-forward-caller-id"]).toBe(false)
+  })
+
   test("mcpServer secrets are NEVER written to the composed settings.json", async () => {
     // Locks in the auth/config split: sources declare server CONFIG; vault
     // contributes CREDENTIALS at spawn time. The settings.json on disk must
@@ -969,5 +1041,4 @@ describe("compose — installed_plugins.json (plugin version lock)", () => {
     expect(existsSync(join(loopClaudeDir("loop-lock-5"), "plugins", "installed_plugins.json"))).toBe(false)
   })
 })
-
 

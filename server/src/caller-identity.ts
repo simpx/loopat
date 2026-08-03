@@ -4,9 +4,88 @@ export const LOOPAT_CALLER_ID_HEADER = "X-Loopat-Caller-Id"
 export const LOOPAT_FORWARD_CALLER_ID_MARKER = "x-loopat-forward-caller-id"
 
 const EMPLOYEE_ID_RE = /^[0-9]{1,32}$/
+const A2A_TURN_ID_RE = /^[A-Za-z0-9._:-]{1,160}$/
+const A2A_CALLER_TTL_MS = 5 * 60 * 1000
+
+type A2ATurnCaller = {
+  callerId: string | null
+  expiresAt: number
+}
+
+export type A2ATurnCallerContext = Readonly<{ callerId: string | null }>
+
+// A2A reaches /api/v1 over loopback HTTP. Carry the A2A marker and optional
+// format-validated caller across that boundary by an unguessable per-turn id
+// instead of placing either in a public body/header an API client could forge.
+const a2aTurnCallers = new Map<string, A2ATurnCaller>()
 
 export function isValidEmployeeId(value: unknown): value is string {
   return typeof value === "string" && EMPLOYEE_ID_RE.test(value)
+}
+
+/**
+ * Extract the human caller supplied by the authenticated A2A request. UnitRace
+ * remains responsible for checking whether that employee may read the target
+ * trace; Loopat only validates the employee-id format before forwarding it.
+ */
+export function callerIdFromA2AMetadata(
+  metadata: Record<string, unknown> | undefined,
+): string | null {
+  const user = metadata?.user
+  if (!user || typeof user !== "object" || Array.isArray(user)) return null
+  const staffId = (user as Record<string, unknown>).staffId
+  return isValidEmployeeId(staffId) ? staffId : null
+}
+
+function sweepA2ATurnCallers(now = Date.now()): void {
+  for (const [turnId, entry] of a2aTurnCallers) {
+    if (entry.expiresAt <= now) a2aTurnCallers.delete(turnId)
+  }
+}
+
+/** Stage an A2A marker and optional validated caller for one loopback request. */
+export function registerA2ATurnCallerContext(
+  turnId: string,
+  callerId: string | null,
+  now = Date.now(),
+): void {
+  sweepA2ATurnCallers(now)
+  a2aTurnCallers.delete(turnId)
+  if (!A2A_TURN_ID_RE.test(turnId)) return
+  a2aTurnCallers.set(turnId, {
+    callerId: isValidEmployeeId(callerId) ? callerId : null,
+    expiresAt: now + A2A_CALLER_TTL_MS,
+  })
+}
+
+/** Consume the A2A marker and optional caller exactly once at the API boundary. */
+export function consumeA2ATurnCallerContext(
+  turnId: string | undefined,
+  now = Date.now(),
+): A2ATurnCallerContext | null {
+  sweepA2ATurnCallers(now)
+  if (!turnId) return null
+  const entry = a2aTurnCallers.get(turnId)
+  a2aTurnCallers.delete(turnId)
+  return entry && entry.expiresAt > now ? { callerId: entry.callerId } : null
+}
+
+/**
+ * US UniTrace must always carry the human identity asserted in the current A2A
+ * message. Deliberately do not accept another Loopat/Aone fallback identity:
+ * without message.metadata.user.staffId the tool call must fail closed.
+ */
+export function a2aUniTraceCallerDenial(
+  toolName: string,
+  toolInput: unknown,
+  a2aCallerId: string | null,
+): string | null {
+  if (!/(?:^|__)uni_trace$/i.test(toolName)) return null
+  if (!toolInput || typeof toolInput !== "object" || Array.isArray(toolInput)) return null
+  const regionId = (toolInput as Record<string, unknown>).region_id
+  if (typeof regionId !== "string" || regionId.trim().toLowerCase() !== "us") return null
+  if (isValidEmployeeId(a2aCallerId)) return null
+  return "uni_trace with region_id=us requires message.metadata.user.staffId from the current A2A request. The tool call was not sent."
 }
 
 /**

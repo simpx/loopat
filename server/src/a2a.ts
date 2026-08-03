@@ -26,6 +26,10 @@ import { routeA2ATurn, type A2AExecutionAudience, type A2AExecutionRoute } from 
 import { sanitizeResponseText, type ResponseRedactionPolicy } from "./a2a-redaction"
 import { A2AProgressTracker, buildA2AStartProgress } from "./a2a-progress"
 import { A2AEvidenceCollector, applyA2AAnswerEvidenceGate } from "./a2a-evidence-gate"
+import {
+  callerIdFromA2AMetadata,
+  registerA2ATurnCallerContext,
+} from "./caller-identity"
 export { sanitizeResponseText as sanitizeA2AOutput } from "./a2a-redaction"
 import {
   createImport as importsCreate,
@@ -994,7 +998,8 @@ function recordA2AFirstResponse(
 async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig, tokenId: string) {
   const requestStartedAt = Date.now()
   const traceTurnId = randomUUID()
-  console.log(`[a2a] message/stream metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"}`)
+  const a2aCallerId = callerIdFromA2AMetadata(parsed.rawMetadata)
+  console.log(`[a2a] message/stream metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"} caller_staff_id=${a2aCallerId ? "present" : "missing"}`)
   const prepared = prepareA2ATurn(parsed, cfg)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   return streamSSE(c, async (stream) => {
@@ -1087,6 +1092,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
         await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, "", true, true, { fromAoneAi })) })
         await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "completed", true)) })
       }
+      registerA2ATurnCallerContext(traceTurnId, a2aCallerId)
       for await (const ev of loopbackTurn(
         loopId,
         wrapForAoneAi(withA2ADataBoundary(prepared.text, cfg, prepared), fromAoneAi),
@@ -1204,7 +1210,8 @@ async function runSendTurnIntoStore(
 async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig, tokenId: string) {
   const requestStartedAt = Date.now()
   const traceTurnId = randomUUID()
-  console.log(`[a2a] message/send metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"}`)
+  const a2aCallerId = callerIdFromA2AMetadata(parsed.rawMetadata)
+  console.log(`[a2a] message/send metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"} caller_staff_id=${a2aCallerId ? "present" : "missing"}`)
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
   const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
   const fromAoneAi = parsed.source === "aone-ai"
@@ -1270,6 +1277,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
     const rec: A2ATaskRecord = { state: "working", contextId, loopId, artifacts: [], updatedAt: Date.now() }
     recordA2ARequest(loopId, traceTurnId, requestStartedAt, prepared, cfg)
     taskStore.set(taskId, rec)
+    registerA2ATurnCallerContext(traceTurnId, a2aCallerId)
     const exec = runSendTurnIntoStore(
       taskId,
       loopId,

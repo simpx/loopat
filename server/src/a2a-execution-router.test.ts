@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import { routeA2ATurn } from "./a2a-execution-router"
+import { executionPolicyDenial } from "./turn-execution-policy"
 
 describe("routeA2ATurn", () => {
   test("routes model availability with structured parameters to fast path", () => {
@@ -37,6 +38,8 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("fast_mode=false")
     expect(route.prompt).not.toContain("fast_mode=true")
     expect(route.prompt).toContain("merge_log=true")
+    expect(route.prompt).toContain("region_id=us requires message.metadata.user.staffId")
+    expect(route.prompt).toContain("do not retry or use a fallback identity")
     expect(route.prompt).toContain("never reject it based on its format")
     expect(route.prompt).toContain("Do not run shell commands merely to announce")
     expect(route.prompt).toContain("Do not repeat a query whose result is already present")
@@ -44,6 +47,14 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("does not prove a successful retry")
     expect(route.prompt).toContain("A successful child span or model completion does not rule out an upstream timeout")
     expect(route.executionPolicy?.maxConsecutivePolicyDenials).toBe(3)
+    expect(route.executionPolicy?.allowedToolCapabilities).toContain("uni_trace")
+    expect(executionPolicyDenial(
+      route.executionPolicy,
+      "mcp__spectrum-mcp__uni_trace",
+      { request_id: id },
+      2,
+      { acceptedToolCapabilities: ["trace_request"] },
+    )).toBeNull()
     expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
   })
 
@@ -216,6 +227,7 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("If the wrapper result is saved because it is too large")
     expect(route.prompt).toContain("Name a client, proxy, workflow or platform component as the initiator only")
     expect(route.executionPolicy?.allowedToolCapabilities).toContain("trace_request")
+    expect(route.executionPolicy?.allowedToolCapabilities).toContain("uni_trace")
     expect(route.executionPolicy?.deniedToolCapabilities).toContain("sls_query")
     expect(route.executionPolicy?.allowedTools).toEqual(["Bash", "Read", "Grep", "Glob"])
     expect(route.executionPolicy?.toolResultReadOnly).toBe(true)
