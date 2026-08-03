@@ -33,7 +33,6 @@ import {
   personalSkillsDir,
 } from "./paths"
 import { resolveLoopPlan, type LoopPlan } from "./profiles"
-import { V_HOME } from "./podman"
 import { withSpan } from "./tracer"
 
 /** Read JSON, return null if missing/malformed. */
@@ -44,27 +43,6 @@ async function readJson<T = unknown>(path: string): Promise<T | null> {
   } catch {
     return null
   }
-}
-
-// The sandbox's $HOME is hardwired to V_HOME (/home/loopat, see podman.ts:105),
-// and the host's whole ~/.claude/plugins tree (incl. cache/ with plugin bodies)
-// is bind-mounted RO under it → a body living on disk at
-// <hostHome>/.claude/plugins/cache/<market>/<name>/<ver>/ is visible INSIDE the
-// container at /home/loopat/.claude/plugins/cache/<market>/<name>/<ver>/.
-//
-// But installed_plugins.json records `installPath` as a HOST-absolute path (CC
-// wrote it on the host, e.g. mac: /Users/<u>/.claude/plugins/cache/...). Copied
-// verbatim into the loop's lock, the inner SDK would existsSync() that host path
-// — which does NOT exist inside the sandbox — and fail to resolve the plugin.
-// This hits git and url/aone sources alike: both land in cache/ and both record
-// a host-absolute installPath. Re-anchor the ".../.claude/plugins" prefix to the
-// container's plugins root so the pinned body resolves. On Linux prod (host home
-// already /home/loopat) the prefix matches and this is a no-op (idempotent).
-// Only installPath is rewritten; version/gitCommitSha/scope/etc. are preserved.
-const CONTAINER_PLUGINS_ROOT = join(V_HOME(""), ".claude", "plugins")
-function rewriteInstallPathToSandbox(installPath: unknown): unknown {
-  if (typeof installPath !== "string") return installPath
-  return installPath.replace(/^.*\/\.claude\/plugins(?=\/|$)/, CONTAINER_PLUGINS_ROOT)
 }
 
 /**
@@ -456,13 +434,7 @@ export async function composeFromPlan(loopId: string, plan: LoopPlan): Promise<C
       mergedInstalledPlugins = { version: obj.version ?? 1, plugins: {} }
     }
     for (const [spec, entries] of Object.entries(obj.plugins ?? {})) {
-      // per-spec last-wins; each entry's installPath is re-anchored from the
-      // host prefix to the sandbox plugins root (see rewriteInstallPathToSandbox)
-      mergedInstalledPlugins.plugins![spec] = (entries as any[]).map((e) =>
-        e && typeof e === "object" && "installPath" in e
-          ? { ...e, installPath: rewriteInstallPathToSandbox((e as { installPath: unknown }).installPath) }
-          : e,
-      )
+      mergedInstalledPlugins.plugins![spec] = entries // per-spec last-wins
     }
   }
   let installedPluginsPath: string | null = null
