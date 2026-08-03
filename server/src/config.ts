@@ -315,7 +315,8 @@ export type PersonalConfigDisk = {
 }
 
 export type PersonalConfig = {
-  /** Active provider name. On disk this lives at `providers.default`. */
+  /** Active provider/model selector. It may reference a personal provider or
+   *  a workspace provider. On disk this lives at `providers.default`. */
   default: string
   providers: Record<string, ProviderConfig>
   /**
@@ -554,10 +555,6 @@ export async function loadPersonalConfig(
     if (name === "default") continue
     if (val && typeof val === "object") providerEntries.push([name, val as ProviderConfigDisk])
   }
-  if (defaultProviderName && !providerEntries.some(([n]) => n === defaultProviderName)) {
-    console.warn(`[loopat] personal config: default "${rawDefault}" provider "${defaultProviderName}" not in providers (ignored)`)
-  }
-
   const providers: Record<string, ProviderConfig> = {}
   for (const [name, p] of providerEntries) {
     let apiKey = ""
@@ -584,7 +581,11 @@ export async function loadPersonalConfig(
   }
 
   const cfg: PersonalConfig = {
-    default: defaultProviderName && providers[defaultProviderName] ? rawDefault : "",
+    // A personal default is also allowed to point at a workspace provider.
+    // Resolution happens later, once both configs are available (pickProvider,
+    // buildLoopEnv, API model state). Keep the selector even when there is no
+    // same-named provider in the personal file.
+    default: defaultProviderName ? rawDefault : "",
     providers,
     vaultEnvs,
     repos: Array.isArray(disk.repos) ? disk.repos : [],
@@ -852,9 +853,17 @@ export async function savePersonalDisk(
     }
     const defName = patch.providers.default
     if (typeof defName === "string" && defName) {
-      const { providerName } = parseDefault(defName)
-      const exists = Object.entries(patch.providers).some(([n, v]) => n !== "default" && n === providerName && typeof v === "object")
-      if (!exists) return { ok: false, error: `default "${defName}" provider "${providerName}" not in providers` }
+      const { providerName, modelId } = parseDefault(defName)
+      const existsInPersonal = Object.entries(patch.providers).some(([n, v]) => n !== "default" && n === providerName && typeof v === "object")
+      const workspace = existsInPersonal ? null : await loadConfig()
+      const workspaceProvider = workspace?.providers?.[providerName]
+      const existsInWorkspace = !!workspaceProvider
+      if (!existsInPersonal && !existsInWorkspace) {
+        return { ok: false, error: `default "${defName}" provider "${providerName}" not in personal or workspace providers` }
+      }
+      if (workspaceProvider && modelId && !workspaceProvider.models.some((model) => model.id === modelId)) {
+        return { ok: false, error: `default "${defName}" model "${modelId}" not in workspace provider "${providerName}"` }
+      }
     }
     // Force enabled: false for providers without an apiKey reference.
     for (const [name, val] of Object.entries(patch.providers)) {

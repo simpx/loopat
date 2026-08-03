@@ -44,7 +44,7 @@ import {
 } from "./paths"
 import type { RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
-import { clearPersonalCache, loadConfig, loadPersonalConfig, loadKnowledgeConfig, writeVaultEnv } from "./config"
+import { clearPersonalCache, loadConfig, loadPersonalConfig, loadKnowledgeConfig, parseDefault, pickProvider, writeVaultEnv } from "./config"
 import { findUser, setInitialPassword } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
@@ -151,6 +151,12 @@ export type LoopMeta = {
   /** Commit each context component was materialized at — pass back to reproduce. */
   versions?: { personal: string | null; knowledge: string | null; notes: string | null }
   config?: {
+    /**
+     * Provider/model snapshot captured when the loop is created. Changing a
+     * user's default later only affects subsequently-created loops; an
+     * existing loop keeps this selection until it is explicitly changed via
+     * the per-loop model picker.
+     */
     default_model?: string
     default_model_source?: "personal" | "workspace"
     default_model_id?: string
@@ -2706,6 +2712,60 @@ async function initSubmodules(wd: string, repoName: string, userSsh: string) {
   }
 }
 
+type DefaultModelSnapshot = Pick<
+  NonNullable<LoopMeta["config"]>,
+  "default_model" | "default_model_source" | "default_model_id"
+>
+
+async function resolveDefaultModelSnapshot(userId: string, vault: string): Promise<DefaultModelSnapshot> {
+  const personalConfig = await loadPersonalConfig(userId, vault)
+  const workspaceConfig = await loadConfig()
+  const resolvedDefault = pickProvider(personalConfig, workspaceConfig, [], true)
+  if (!resolvedDefault) return {}
+
+  const personalDefault = parseDefault(personalConfig.default)
+  const workspaceDefault = parseDefault(workspaceConfig.default ?? "")
+  const selectedDefault = personalDefault.providerName === resolvedDefault.name
+    ? personalDefault
+    : workspaceDefault.providerName === resolvedDefault.name
+      ? workspaceDefault
+      : { providerName: resolvedDefault.name }
+  const selectedModel = (selectedDefault.modelId
+    ? resolvedDefault.provider.models.find((model) => model.id === selectedDefault.modelId)?.id
+    : undefined)
+    ?? resolvedDefault.provider.models.find((model) => model.enabled !== false)?.id
+    ?? resolvedDefault.provider.models[0]?.id
+
+  return {
+    default_model: resolvedDefault.name,
+    default_model_source: Object.prototype.hasOwnProperty.call(personalConfig.providers, resolvedDefault.name)
+      ? "personal"
+      : "workspace",
+    ...(selectedModel ? { default_model_id: selectedModel } : {}),
+  }
+}
+
+/**
+ * Upgrade unfinished pre-snapshot loops before a personal settings write.
+ * This preserves the default that was in effect immediately before the write,
+ * so legacy loops get the same stable semantics as newly-created loops.
+ */
+export async function pinUnpinnedLoopDefaults(userId: string): Promise<number> {
+  const unpinned = (await listLoops()).filter((meta) =>
+    !meta.archived
+    && effectiveDriver(meta) === userId
+    && !meta.config?.default_model,
+  )
+  let pinned = 0
+  for (const meta of unpinned) {
+    const snapshot = await resolveDefaultModelSnapshot(userId, meta.config?.vault ?? "default")
+    if (!snapshot.default_model) continue
+    const updated = await patchLoopMeta(meta.id, { config: snapshot })
+    if (updated) pinned++
+  }
+  return pinned
+}
+
 export async function createLoop(opts: {
   title: string
   repo?: string
@@ -2727,6 +2787,12 @@ export async function createLoop(opts: {
   const personalRefreshWarning = await refreshPersonalForLoop(opts.createdBy).catch(
     (e: any) => `personal refresh failed: ${e?.message ?? e}`,
   )
+  // A default is a creation-time preference, not a live reference. Persist the
+  // exact resolved provider/model so an unfinished loop does not silently move
+  // to a different model when the user later changes Settings. If no usable
+  // provider exists yet (notably during onboarding), leave the fields absent;
+  // the normal runtime fallback can resolve one after setup is complete.
+  const defaultModelSnapshot = await resolveDefaultModelSnapshot(opts.createdBy, opts.vault ?? "default")
   const id = randomUUID()
   const createdAt = new Date().toISOString()
   const meta: LoopMeta = {
@@ -2736,6 +2802,9 @@ export async function createLoop(opts: {
     createdBy: opts.createdBy,
     driver: opts.createdBy,
     driverHistory: [{ driver: opts.createdBy, since: createdAt }],
+  }
+  if (defaultModelSnapshot.default_model) {
+    meta.config = { ...defaultModelSnapshot }
   }
   if (opts.metadata && Object.keys(opts.metadata).length > 0) {
     meta.metadata = opts.metadata

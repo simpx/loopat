@@ -1766,6 +1766,16 @@
         "description": "按计划在 Loop 中运行 prompt（一次 / 间隔 / 每天 / cron）。"
       }
     },
+    "providers": {
+      "workspaceTitle": "Workspace 提供的模型",
+      "workspaceReadOnlyDescription": "这些服务商和模型由管理员统一配置。你只能查看，并可选择一个模型作为自己的默认模型。",
+      "readOnly": "只读",
+      "managedByAdmin": "管理员配置",
+      "available": "可用",
+      "unavailable": "不可用",
+      "workspaceDefault": "Workspace 默认",
+      "saveDefault": "保存默认模型"
+    },
     "shell": {
       "default": {
         "label": "默认（bash）",

@@ -6,7 +6,7 @@ import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { promisify } from "node:util"
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll } from "./loops"
+import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, pinUnpinnedLoopDefaults, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll } from "./loops"
 import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage, buildPodmanExecArgs, ensureContainer, containerName, startCniLeaseGc, startIdleContainerReaper, V_LOOP_WORKDIR } from "./podman"
 import { listLoopAgents } from "./compose"
 import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, mcpRequiredEnvs, parseTemplateVars, type OAuthSupport } from "./mcp-oauth"
@@ -59,7 +59,7 @@ import {
   personalReposDir,
   loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, clampA2ARouterRolloutPercent, type ProviderConfig, type ModelEntry, type A2ASkill } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, parseDefault, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, clampA2ARouterRolloutPercent, type ProviderConfig, type ModelEntry, type A2ASkill } from "./config"
 import type { ResponseRedactionPolicy } from "./a2a-redaction"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
 import {
@@ -384,7 +384,10 @@ app.get("/api/providers", requireAuth, async (c) => {
         }
       }
     }
-    active = pCfg.default || active
+    const personalDefault = parseDefault(pCfg.default)
+    if (personalDefault.providerName && providers[personalDefault.providerName]) {
+      active = pCfg.default
+    }
   } catch {}
   return c.json({ providers, default: active })
 })
@@ -893,6 +896,9 @@ app.put("/api/settings/personal", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
   try {
+    // Backward compatibility for loops created before model snapshots existed:
+    // freeze their current selection before changing the user's live default.
+    await pinUnpinnedLoopDefaults(userId)
     await savePersonalConfig(userId, {
       default: typeof body.default === "string" ? body.default : undefined,
       providers: body.providers,
@@ -934,6 +940,9 @@ app.get("/api/settings/personal/disk", requireAuth, async (c) => {
 app.put("/api/settings/personal/disk", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
+  // The rich Settings page writes providers/default through this endpoint.
+  // Pin legacy unfinished loops against the pre-write config first.
+  await pinUnpinnedLoopDefaults(userId)
   const r = await savePersonalDisk(userId, body)
   if (!r.ok) return c.json({ error: r.error }, 400)
   return c.json({ ok: true })
@@ -1313,7 +1322,7 @@ app.post("/api/plugins/refresh", requireAuth, async (c) => {
   return c.json({ ok: true, added: r.added })
 })
 
-app.get("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
+app.get("/api/settings/workspace", requireAuth, async (c) => {
   const cfg = await loadConfig()
   const providers: Record<string, { models: ModelEntry[]; baseUrl: string; hasKey: boolean; enabled: boolean }> = {}
   if (cfg.providers) {
@@ -1321,7 +1330,13 @@ app.get("/api/settings/workspace", requireAuth, requireAdmin, async (c) => {
       providers[name] = { models: p.models, baseUrl: p.baseUrl, hasKey: !!(p as any).apiKey, enabled: p.enabled }
     }
   }
-  const tokenUsage = queryWorkspaceTokenUsage()
+  // Provider metadata is visible to every authenticated workspace member so
+  // they can inspect admin-managed models and choose one as their personal
+  // default. Secrets are never returned. Workspace-wide usage remains admin
+  // only even though this read endpoint is shared.
+  const userId = c.get("userId") as string
+  const user = await findUser(userId)
+  const tokenUsage = user?.role === "admin" ? queryWorkspaceTokenUsage() : {}
   return c.json({
     providers,
     default: cfg.default ?? "",
