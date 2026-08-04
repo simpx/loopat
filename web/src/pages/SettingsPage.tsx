@@ -15,11 +15,9 @@ import { useTranslation } from "react-i18next"
 import { useNavigate, useParams } from "react-router-dom"
 import {
   getPersonalStatus,
-  getPersonalDisk,
+  refreshPersonalDisk,
   savePersonalDisk,
   writeVaultEnv,
-  pushPersonalVault,
-  pullPersonalVault,
   testProviderConnection,
   getWorkspaceSettings,
   listApiTokens,
@@ -111,7 +109,7 @@ export function SettingsPage() {
 
   const refresh = useCallback(async () => {
     setLoading(true)
-    const [status, diskRes] = await Promise.all([getPersonalStatus(), getPersonalDisk()])
+    const [status, diskRes] = await Promise.all([getPersonalStatus(), refreshPersonalDisk()])
     const ready = !!status && !!status.personalRepo && status.imported
     setStatusReady(ready)
     setStatusReason(
@@ -128,10 +126,10 @@ export function SettingsPage() {
     setLoading(false)
   }, [])
 
-  // On opening Settings, pull personal from the remote once (best-effort) so
-  // config edits made on another host show up, then load.
+  // Pull + read happen in one backend request so they cannot be split across
+  // different process-local personal checkouts by the load balancer.
   useEffect(() => {
-    pullPersonalVault().catch(() => {}).finally(() => { refresh() })
+    refresh()
   }, [refresh])
 
   // If the active tab is gated and personal repo isn't ready, bounce to the
@@ -339,7 +337,10 @@ export function SettingsPage() {
                     <ProvidersSection
                       disk={disk}
                       refExists={refExists}
-                      onChanged={refresh}
+                      onSaved={(next) => {
+                        setDisk(next.disk)
+                        setRefExists(next.refExists)
+                      }}
                       disabled={isGatedAndLocked}
                       showWorkspaceProviders={!isAdmin}
                       canManageProviders={isAdmin}
@@ -407,10 +408,10 @@ type ProvidersDraft = {
   }>
 }
 
-function ProvidersSection({ disk, refExists, onChanged, disabled, showWorkspaceProviders, canManageProviders = true }: {
+function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspaceProviders, canManageProviders = true }: {
   disk: PersonalConfigDisk | null
   refExists: RefExistsMap
-  onChanged: () => Promise<void>
+  onSaved: (next: { disk: PersonalConfigDisk; refExists: RefExistsMap }) => void
   disabled?: boolean
   showWorkspaceProviders?: boolean
   canManageProviders?: boolean
@@ -653,30 +654,18 @@ function ProvidersSection({ disk, refExists, onChanged, disabled, showWorkspaceP
       }
     }
     const r = await savePersonalDisk({ providers: providersOut })
-    if (!r.ok) { setSaving(false); setErr(r.error ?? "save failed"); return }
-    // Write-through: personal is a per-user repo — push the change to the remote
-    // right away. Best-effort: the save already landed locally; if the remote
-    // moved ahead, ask the user to pull rather than failing the save.
-    const pushRes = await pushPersonalVault()
-    if (!pushRes.ok) {
-      setErr(pushRes.conflict
-        ? "Saved locally, but it conflicts with the remote — your edit is kept, not lost. Resolve it in Settings → Personal repo (take remote, or in a loop)."
-        : pushRes.needsPull
-          ? "Saved locally — remote moved while pushing. Save again to retry."
-          : `Saved locally, but push to remote failed: ${pushRes.error ?? "unknown"}`)
+    if (!r.ok) {
+      setErr(r.conflict
+        ? "The personal remote conflicts with this edit. Resolve it in Settings → Personal repo (take remote, or in a loop), then save again."
+        : r.needsPull
+          ? "The personal remote moved while saving. Save again to retry."
+          : r.error)
       setSaving(false)
       return
     }
-    // Confirm the server's post-write state before claiming success. API reads
-    // bypass caches, so a removed provider cannot be resurrected by a stale
-    // response while the button already says "saved".
-    try {
-      await onChanged()
-    } catch (e: any) {
-      setErr(`Saved and pushed, but refresh failed: ${e?.message ?? e}`)
-      setSaving(false)
-      return
-    }
+    // The same response contains the exact post-push disk from the process that
+    // performed the write; do not issue a load-balanced GET that may be stale.
+    onSaved({ disk: r.disk, refExists: r.refExists })
     setSaving(false)
     setSaved(true)
     setTimeout(() => setSaved(false), 2500)

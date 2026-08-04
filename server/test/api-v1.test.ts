@@ -23,9 +23,11 @@ await writeFile(join(HOME, "config.json"), JSON.stringify({
     "test-provider": {
       baseUrl: "https://provider.example.test",
       apiKey: "sk-test",
+      maxContextTokens: 1_000_000,
       models: [
         { id: "model-a", maxContextTokens: 12345 },
         { id: "model-b", maxContextTokens: 67890 },
+        { id: "model-provider-limit" },
       ],
     },
     "no-key": {
@@ -433,6 +435,15 @@ describe("loop CRUD (/loops)", () => {
     expect(uj.provider).toBe("test-provider")
     expect(uj.model).toBe("model-b")
     expect(uj.context_window).toBe(67890)
+
+    const providerLimit = await app.request(`/api/v1/loops/${id}/model`, {
+      method: "PUT",
+      headers: { "content-type": "application/json", ...cookieHeader(SESSION_A) },
+      body: JSON.stringify({ provider: "test-provider", model: "model-provider-limit" }),
+    })
+    expect(providerLimit.status).toBe(200)
+    const pj = await providerLimit.json()
+    expect(pj.context_window).toBe(1_000_000)
   })
 
   test("PUT /loops/{id}/model rejects missing key and unknown model", async () => {
