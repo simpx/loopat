@@ -97,6 +97,32 @@ describe("prepareA2ATurn", () => {
     expect(prepared.text).not.toContain("Execution template: request diagnosis")
   })
 
+  test("forces the unified boundary when Agent Card clients omit source metadata", () => {
+    const id = "4e2302b4-4337-9bea-9d45-bfbe4b6a9793"
+    const text = `排查百炼应用请求问题，request_id=${id}\n\n[structured input]\n- category: application`
+    const cases = [
+      { source: undefined, cfg: { a2aRouterEnabled: true, a2aRouterRolloutPercent: 100 } },
+      { source: "other", cfg: { a2aRouterEnabled: false, a2aRouterRolloutPercent: 0 } },
+    ]
+
+    for (const { source, cfg } of cases) {
+      const prepared = prepareA2ATurn({
+        text,
+        source,
+        importParts: [],
+      }, {
+        ...cfg,
+        profiles: ["sre"],
+        card: { name: "Bailian-SRE", description: "internal diagnostics" },
+      })
+
+      expect(prepared.routing.routed).toBe(true)
+      expect(prepared.route?.executionPolicy?.requiredInitialToolCapability).toBe("uni_trace")
+      expect(prepared.route?.executionPolicy?.allowedToolCapabilities).toEqual(["uni_trace", "sls_query"])
+      expect(prepared.text).toContain("Bailian application, MCP and Agent diagnosis")
+    }
+  })
+
   test("does not apply the unified contract to an unrelated Bailian-SRE request", () => {
     const id = "4e2302b4-4337-9bea-9d45-bfbe4b6a9793"
     const prepared = prepareA2ATurn({

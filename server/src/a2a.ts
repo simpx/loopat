@@ -496,15 +496,17 @@ export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA
       })
     : undefined
   const enforceUsUnitraceBoundary = candidateRoute?.executionPolicy?.label.endsWith(":us-unitrace-only") === true
+  const enforceBailianUnifiedBoundary = candidateRoute?.executionPolicy?.label.endsWith(":bailian-unitrace") === true
 
-  // The US request boundary is fail-closed policy, not an experimental router
-  // behavior. Never let feature opt-outs, rollout buckets, or caller-source
-  // eligibility fall back to an unrestricted turn that can reach legacy Trace
-  // or raw SLS. Operationally disabling the general router must still leave
-  // concrete US request IDs on UniTrace only.
-  if (candidateRoute && enforceUsUnitraceBoundary) {
+  // These are fail-closed policies, not experimental router behavior. Never
+  // let feature opt-outs, rollout buckets, or optional caller-source metadata
+  // fall back to an unrestricted turn that can reuse stale evidence or reach
+  // legacy Trace/raw SLS. The A2A token authenticates the caller; `source` is
+  // only a routing hint and is omitted by some Agent Card clients.
+  if (candidateRoute && (enforceUsUnitraceBoundary || enforceBailianUnifiedBoundary)) {
     const bucket = a2aRouterRolloutBucket(rolloutKey(parsed) || parsed.text)
-    debugA2ARouter(`[a2a:router] forced-us-unitrace-boundary profile=${candidateRoute.profile} intent=${candidateRoute.intent} mode=${candidateRoute.mode} bucket=${bucket}`)
+    const boundary = enforceUsUnitraceBoundary ? "us-unitrace" : "bailian-unitrace"
+    debugA2ARouter(`[a2a:router] forced-${boundary}-boundary profile=${candidateRoute.profile} intent=${candidateRoute.intent} mode=${candidateRoute.mode} bucket=${bucket}`)
     return {
       text: candidateRoute.prompt,
       route: candidateRoute,
