@@ -188,12 +188,25 @@ describe("createLoop", () => {
     const seed = join(root, "seed")
     const personal = join(home, "personal", "alice")
     const envRel = join(".loopat", "vaults", "default", "envs", "ASDF_API_KEY")
+    const configRel = join(".loopat", "config.json")
     const localRel = join(".loopat", "local-note.txt")
 
     await mkdir(join(seed, ".loopat", "vaults", "default", "envs"), { recursive: true })
     await writeFile(
-      join(seed, ".loopat", "config.json"),
-      JSON.stringify({ providers: { default: "" }, knowledge: { git: "" }, repos: [] }, null, 2),
+      join(seed, configRel),
+      JSON.stringify({
+        providers: {
+          default: "bailian/qwen3.7-plus",
+          bailian: {
+            baseUrl: "https://provider.example.test",
+            apiKey: "${ASDF_API_KEY}",
+            models: [{ id: "qwen3.7-plus", maxContextTokens: 1_000_000 }],
+            maxContextTokens: 1_000_000,
+          },
+        },
+        knowledge: { git: "" },
+        repos: [],
+      }, null, 2),
     )
     await writeFile(join(seed, envRel), "before\n")
     await run(["git", "init", "-b", "main"], seed)
@@ -210,6 +223,10 @@ describe("createLoop", () => {
     await mkdir(join(home, "personal"), { recursive: true })
     await run(["git", "clone", origin, personal])
     await writeFile(join(personal, localRel), "preserve me\n")
+    const staleConfig = JSON.parse(await Bun.file(join(personal, configRel)).text())
+    staleConfig.providers.bailian.maxContextTokens = 200_000
+    staleConfig.providers.bailian.models = [{ id: "qwen3.7-plus" }]
+    await writeFile(join(personal, configRel), JSON.stringify(staleConfig, null, 2) + "\n")
 
     await writeFile(join(seed, envRel), "after-value\n")
     await run(["git", "add", envRel], seed)
@@ -221,6 +238,7 @@ describe("createLoop", () => {
 
     const script = `
       const { createLoop } = await import(${JSON.stringify(join(import.meta.dir, "loops.ts"))});
+      const { loadPersonalConfig } = await import(${JSON.stringify(join(import.meta.dir, "config.ts"))});
       const { buildLoopEnv } = await import(${JSON.stringify(join(import.meta.dir, "podman.ts"))});
       const { loopContextPersonal } = await import(${JSON.stringify(join(import.meta.dir, "paths.ts"))});
       const meta = await createLoop({ title: "dirty vault refresh", createdBy: "alice" });
@@ -230,6 +248,11 @@ describe("createLoop", () => {
       const env = await buildLoopEnv({ loopId: meta.id, driver: "alice", vault: "default" });
       if (env.ASDF_API_KEY !== "after-value") {
         throw new Error("expected the remote env update after rebase");
+      }
+      const config = await loadPersonalConfig("alice", "default");
+      const provider = config.providers.bailian;
+      if (provider.maxContextTokens !== 1_000_000 || provider.models[0]?.maxContextTokens !== 1_000_000) {
+        throw new Error(\`expected remote-authoritative 1M config, got \${JSON.stringify(provider)}\`);
       }
       const localNote = await Bun.file(loopContextPersonal(meta.id) + "/" + ${JSON.stringify(localRel)}).text();
       if (localNote.trim() !== "preserve me") {
