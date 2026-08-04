@@ -35,7 +35,13 @@ import {
   findCuratedKnowledgeEvidence,
   prependCuratedKnowledgeEvidence,
 } from "./a2a-knowledge-evidence"
-import { buildPtuTraceTriageContext, PTU_TRACE_TRIAGE_INSTRUCTIONS } from "./a2a-ptu-triage"
+import {
+  buildPtuTraceTriageContext,
+  ensurePtuApiRequestTimeBounds,
+  extractPtuTraceEventEpoch,
+  isCanonicalPtuApiRequestQueryInput,
+  PTU_TRACE_TRIAGE_INSTRUCTIONS,
+} from "./a2a-ptu-triage"
 import {
   A2A_REQUIRED_CAPABILITY_UNAVAILABLE_CODE,
   requiredCapabilityPreflightFailure,
@@ -64,6 +70,34 @@ function getClaudeBinary(): string {
   return process.env.LOOPAT_CLAUDE_BIN || resolveSandboxClaudeBinary()
 }
 const DEBUG = !!process.env.LOOPAT_DEBUG || !!process.env.LOOPAT_DEBUG_SPAWN
+
+async function ptuTraceEpochFromToolResponse(value: unknown, loopId: string): Promise<number | undefined> {
+  const direct = extractPtuTraceEventEpoch(value)
+  if (direct !== undefined) return direct
+
+  const text = typeof value === "string" ? value : JSON.stringify(value ?? "")
+  const virtualPrefix = `/loopat/loop/${loopId}/`
+  const start = text.indexOf(virtualPrefix)
+  if (start < 0) return undefined
+  const rawVirtualPath = text.slice(start).split(/\s/, 1)[0] ?? ""
+  const virtualPath = rawVirtualPath.replace(/[.,;:'"\])}]+$/g, "")
+  const relativePath = virtualPath.slice(virtualPrefix.length)
+  const pathParts = relativePath.split("/")
+  if (
+    !relativePath.startsWith(".claude/projects/")
+    || !relativePath.includes("/tool-results/")
+    || !/trace_request/i.test(pathParts.at(-1) ?? "")
+    || pathParts.some((part) => !part || part === "." || part === "..")
+  ) return undefined
+
+  try {
+    const content = await readFile(join(loopDir(loopId), relativePath), "utf8")
+    if (Buffer.byteLength(content, "utf8") > 2 * 1024 * 1024) return undefined
+    return extractPtuTraceEventEpoch(content)
+  } catch {
+    return undefined
+  }
+}
 
 export function isExpectedSdkCleanupError(
   resultReceived: boolean,
@@ -399,6 +433,7 @@ class LoopSession {
   private currentRemediationKnowledgeRequired = false
   private currentInjectedKnowledgeEvidence = false
   private currentInjectedPostInitialToolContext = false
+  private currentPtuTraceEpoch: number | undefined
   private readonly currentInjectedKnowledgeByToolUseId = new Map<string, string>()
   private readonly currentAcceptedToolCapabilities = new Set<string>()
   private readonly currentToolNames = new Map<string, string>()
@@ -1079,6 +1114,18 @@ class LoopSession {
                   },
                 }
               }
+              const boundedPtuSlsInput = policy?.label?.includes(":quota_request_diagnosis")
+                && toolCapability(pi.tool_name) === "sls_query"
+                ? ensurePtuApiRequestTimeBounds(pi.tool_input, undefined, this.currentPtuTraceEpoch)
+                : undefined
+              if (boundedPtuSlsInput) {
+                return {
+                  hookSpecificOutput: {
+                    hookEventName: "PreToolUse" as const,
+                    updatedInput: boundedPtuSlsInput,
+                  },
+                }
+              }
               return { continue: true }
             }],
           }],
@@ -1100,6 +1147,13 @@ class LoopSession {
               const additionalContext: string[] = []
               if (
                 policy?.label?.includes(":quota_request_diagnosis")
+                && (capability === "trace_request" || isToolResultReader(pi.tool_name))
+              ) {
+                this.currentPtuTraceEpoch = await ptuTraceEpochFromToolResponse(pi.tool_response, loopId)
+                  ?? this.currentPtuTraceEpoch
+              }
+              if (
+                policy?.label?.includes(":quota_request_diagnosis")
                 && !this.currentInjectedPostInitialToolContext
                 && capability === "trace_request"
                 && capability === policy.requiredInitialToolCapability
@@ -1113,6 +1167,15 @@ class LoopSession {
                 && isToolResultReader(pi.tool_name)
               ) {
                 additionalContext.push(buildPtuTraceTriageContext(pi.tool_response))
+              }
+              if (
+                policy?.label?.includes(":quota_request_diagnosis")
+                && capability === "sls_query"
+              ) {
+                additionalContext.push(isCanonicalPtuApiRequestQueryInput(pi.tool_input)
+                  ? buildPtuTraceTriageContext(pi.tool_response, "api_request_log")
+                  : `[Loopat server-side PTU request-log scan]
+This sls_query did not use the canonical exact ds-api-req request_id query, so its fallback fields are not accepted as PTU overflow evidence. If budget remains, correct the project/region/logstore/exact request_id and replicated filters once; otherwise return cannot confirm.`)
               }
 
               let updatedToolResponse: unknown
@@ -2154,6 +2217,7 @@ class LoopSession {
     this.currentRemediationKnowledgeRequired = false
     this.currentInjectedKnowledgeEvidence = false
     this.currentInjectedPostInitialToolContext = false
+    this.currentPtuTraceEpoch = undefined
     this.currentInjectedKnowledgeByToolUseId.clear()
     this.currentAcceptedToolCapabilities.clear()
     this.currentToolNames.clear()

@@ -17,7 +17,9 @@ describe("prepareA2ATurn", () => {
 
     expect(prepared.routing).toMatchObject({ routed: true, intent: "quota_request_diagnosis" })
     expect(prepared.route?.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: true, merge_log: true })
-    expect(prepared.text).toContain("compact trace is the first and normally only runtime query")
+    expect(prepared.text).toContain("Use Trace only to establish topology/request time")
+    expect(prepared.text).toContain("make exactly one targeted spectrum-mcp sls_query")
+    expect(prepared.text).toContain("ds-api-req")
   })
 
   test("routes aone-ai customer-support turns when enabled", () => {

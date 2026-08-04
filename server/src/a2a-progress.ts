@@ -48,7 +48,7 @@ function initialDirection(route?: A2AExecutionRoute): string {
     case "request_diagnosis":
       return "会先查看请求的调用链路和返回状态。"
     case "quota_request_diagnosis":
-      return "会先查看紧凑调用链路，再核对 PTU 和共享池的显式路由标记。"
+      return "会先定位调用链路，再从精确请求日志核对 PTU 溢出决策和原因。"
     case "model_availability":
       return "会查看请求成功情况、错误分布和影响时间。"
     case "ttft_comparison":

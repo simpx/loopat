@@ -1,13 +1,19 @@
 import type { A2AExecutionRoute } from "./a2a-execution-router"
 import { isDocumentationLookupMiss, isKnowledgeReader, toolCapability } from "./turn-execution-policy"
 import { extractCuratedKnowledgeEvidence } from "./a2a-knowledge-evidence"
-import { summarizePtuTraceEvidence, type PtuTraceTriage } from "./a2a-ptu-triage"
+import {
+  isCanonicalPtuApiRequestQueryInput,
+  ptuApiRequestQueryRequestId,
+  summarizePtuTraceEvidence,
+  type PtuTraceTriage,
+} from "./a2a-ptu-triage"
 
 type ToolEvidence = {
   name: string
   input?: unknown
   output?: unknown
   ok?: boolean
+  truncated?: boolean
 }
 
 export type A2AEvidenceSummary = {
@@ -48,8 +54,8 @@ const RUNTIME_TOOL_RE = /(?:(?:trace_(?:request|query)|uni_trace)|sls_query|depl
 const OFFICIAL_SOURCE_RE = /(?:https?:\/\/)?(?:help\.aliyun\.com|www\.alibabacloud\.com\/help|aliyun\.com\/product|dashscope\.aliyuncs\.com)\b/i
 const SUCCESS_RE = /\b(?:success|succeeded|completed|complete|ok|normal|passed|200|2\d\d)\b/i
 const FAILURE_RE = /\b(?:429|5\d\d|failed|failure|error|timeout|timed[_ -]?out|throttl|ratequota|burst(?:rate)?|allocationquota|reject(?:ed|_reason)?|cancelled|disconnect)\b/i
-const CAUSE_FIELD_RE = /^(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|status_?code|status_?name|diagnosis|responsibility)$/i
-const CAUSAL_FIELD_RE = /^(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|diagnosis)$/i
+const CAUSE_FIELD_RE = /^(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|status_?code|status_?name|retried_status_(?:code|name)|diagnosis|responsibility)$/i
+const CAUSAL_FIELD_RE = /^(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|retried_status_(?:code|name)|diagnosis)$/i
 const RESPONSIBILITY_FIELD_RE = /^(?:responsibility|responsible_?(?:party|component)|initiated_?by|caused_?by|owner)$/i
 const RECOMMENDATION_FIELD_RE = /^(?:next_?action|recommendation|remediation|suggestion)$/i
 
@@ -150,12 +156,43 @@ function ptuAnswerOutcomeClaim(text: string): PtuTraceTriage["outcome"] | undefi
   return undefined
 }
 
-function combinedPtuTraceTriage(records: ToolEvidence[]): PtuTraceTriage {
-  const summaries = records.map((record) => summarizePtuTraceEvidence(record.output))
+function isExactPtuApiRequestQuery(
+  record: ToolEvidence,
+  expectedRequestIds: string[],
+  expectedWorkspaceId?: string,
+): boolean {
+  if (!/sls_query$/i.test(record.name) || !isCanonicalPtuApiRequestQueryInput(record.input)) return false
+  const requestId = ptuApiRequestQueryRequestId(record.input)?.toLowerCase()
+  if (expectedRequestIds.length > 0 && !expectedRequestIds.some((id) => id.toLowerCase() === requestId)) return false
+  if (expectedWorkspaceId) {
+    const workspaceId = (record.input as Record<string, unknown>).workspace_id
+    if (workspaceId !== expectedWorkspaceId) return false
+  }
+  return true
+}
+
+function combinedPtuTraceTriage(
+  records: ToolEvidence[],
+  expectedRequestIds: string[],
+  expectedWorkspaceId?: string,
+): PtuTraceTriage {
+  const classified = records.map((record) => {
+    const apiRequestLog = isExactPtuApiRequestQuery(record, expectedRequestIds, expectedWorkspaceId)
+    return {
+      apiRequestLog,
+      summary: summarizePtuTraceEvidence(record.output, apiRequestLog ? "api_request_log" : "trace"),
+    }
+  })
+  const summaries = classified.map(({ summary }) => summary)
+  const decisionSummaries = classified
+    .filter(({ apiRequestLog }, index) => apiRequestLog && records[index]?.truncated !== true)
+    .map(({ summary }) => summary)
   const ptuRouteMarker = summaries.some((summary) => summary.ptuRouteMarker)
   const sharedPoolMarker = summaries.some((summary) => summary.sharedPoolMarker)
-  const explicitOverflowMarker = summaries.some((summary) => summary.explicitOverflowMarker)
-  const explicitNoOverflowMarker = summaries.some((summary) => summary.explicitNoOverflowMarker)
+  // Even an explicit-looking field in Trace is not enough for this route:
+  // PTU overflow and no-overflow decisions must come from ds-api-req.
+  const explicitOverflowMarker = decisionSummaries.some((summary) => summary.explicitOverflowMarker)
+  const explicitNoOverflowMarker = decisionSummaries.some((summary) => summary.explicitNoOverflowMarker)
   const outcome = ptuRouteMarker && explicitOverflowMarker && !explicitNoOverflowMarker
     ? "confirmed_overflow"
     : ptuRouteMarker && explicitNoOverflowMarker && !explicitOverflowMarker
@@ -353,10 +390,11 @@ export class A2AEvidenceCollector {
       input: existing?.input,
       output: record.output,
       ok: record.ok === true,
+      truncated: record.truncated === true,
     })
   }
 
-  summarize(): A2AEvidenceSummary {
+  summarize(expectedPtuRequestIds: string[] = [], expectedPtuWorkspaceId?: string): A2AEvidenceSummary {
     const records = [...this.calls.values()]
     const successful = records.filter((record) => record.ok)
     const hasTraceCall = records.some((record) => TRACE_TOOL_RE.test(record.name))
@@ -386,7 +424,9 @@ export class A2AEvidenceCollector {
       inspected.terminalObservations.forEach((observation) => terminalObservations.add(observation))
     }
     const traceText = traceRecords.map((record) => safeString(record.output)).join("\n")
-    const ptuTraceTriage = combinedPtuTraceTriage(traceRecords)
+    // PTU route topology comes from Trace, while the authoritative fallback
+    // decision and cause come from the exact ds-api-req sls_query row.
+    const ptuTraceTriage = combinedPtuTraceTriage(runtimeRecords, expectedPtuRequestIds, expectedPtuWorkspaceId)
     const hasTraceEvidence = traceRecords.length > 0
     const traceSuccessOnly = hasTraceEvidence
       && SUCCESS_RE.test(traceText)
@@ -481,10 +521,10 @@ function safeFallback(
   if (reasons.some((reason) => reason.startsWith("ptu_overflow_claim_"))) {
     const triage = evidence.ptuTraceTriage
     if (triage.outcome === "confirmed_overflow") {
-      return "调用链路包含明确的 PTU 到共享池溢出决策，因此确认已溢出到共享池。"
+      return "精确请求日志包含 PTU fallback 决策，因此确认已溢出到共享池。"
     }
     if (triage.outcome === "confirmed_no_overflow") {
-      return "调用链路包含明确的未溢出决策，因此确认未溢出到共享池。"
+      return "精确请求日志包含 PTU fallback=0 决策，因此确认未溢出到共享池。"
     }
     const routeMarker = triage.ptuRouteMarker
       ? "已观察到可核验的 PTU 路由标记"
@@ -492,7 +532,7 @@ function safeFallback(
     const sharedMarker = triage.sharedPoolMarker
       ? "；同时出现了共享池路由标记，但没有显式的溢出关联"
       : ""
-    return `${routeMarker}${sharedMarker}，且没有明确的共享池溢出或未溢出决策，因此当前调用链路无法确认该请求是否溢出到共享池。`
+    return `${routeMarker}${sharedMarker}，但缺少精确 ds-api-req PTU 行中的 fallback 决策，因此当前证据无法确认该请求是否溢出到共享池。`
   }
   if (reasons.includes("required_runtime_tool_not_called")) {
     return "这次没有查到请求的调用情况，因此暂时无法判断具体原因。"
@@ -528,7 +568,7 @@ export function applyA2AAnswerEvidenceGate(
   route: A2AExecutionRoute | undefined,
   collector: A2AEvidenceCollector,
 ): A2AAnswerGateResult {
-  const evidence = collector.summarize()
+  const evidence = collector.summarize(route?.params.requestIds ?? [], route?.params.workspaceId)
   if (!route || !answer.trim()) return { text: answer, action: "pass", reasons: [], evidence }
 
   const normalizedClaims = normalizeAnswerClaims(answer)
@@ -573,6 +613,9 @@ export function applyA2AAnswerEvidenceGate(
   const diagnosisIntent = ["request_diagnosis", "quota_request_diagnosis", "model_availability", "ttft_comparison", "throttling_analysis", "mixed"].includes(route.intent)
   const downstreamObservationWithoutRoot = evidence.terminalObservations.length > 0
     && !evidence.hasUpstreamCallerRootEvidence
+  const confirmedPtuFallbackCause = route.intent === "quota_request_diagnosis"
+    && evidence.ptuTraceTriage.outcome === "confirmed_overflow"
+    && !responsibility
 
   if (
     diagnosisIntent
@@ -598,6 +641,10 @@ export function applyA2AAnswerEvidenceGate(
     diagnosisIntent
     && downstreamObservationWithoutRoot
     && (definiteCause || unsupportedLikelyCause || responsibility)
+    // retried_status_* is the PTU attempt's direct rejection cause. A sibling
+    // ClientDisconnect/LastPacketFailure does not require caller-root evidence
+    // unless the answer also assigns responsibility for that disconnect.
+    && !confirmedPtuFallbackCause
   ) {
     reasons.push("downstream_observation_without_upstream_root")
   }

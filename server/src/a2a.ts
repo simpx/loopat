@@ -951,6 +951,37 @@ async function* loopbackTurn(
   const ev = flush(); if (ev) yield ev
 }
 
+/**
+ * The public loop SSE intentionally caps tool results at 2 KB. The A2A
+ * evidence gate runs as the authenticated loop owner, so it can hydrate a
+ * truncated event through the bounded tool-detail endpoint before deciding
+ * whether a diagnosis is supported. If the detail endpoint still reports
+ * truncation, the collector keeps that marker and rejects decisive evidence.
+ */
+async function hydrateTruncatedToolResult(
+  loopId: string,
+  data: Record<string, unknown>,
+  callerAuth: string,
+): Promise<Record<string, unknown>> {
+  if (data.truncated !== true || typeof data.tool_use_id !== "string") return data
+  try {
+    const res = await fetch(
+      `${SELF_BASE}/api/v1/loops/${encodeURIComponent(loopId)}/tools/${encodeURIComponent(data.tool_use_id)}`,
+      { headers: { authorization: callerAuth } },
+    )
+    if (!res.ok) return data
+    const detail = await res.json() as Record<string, unknown>
+    return {
+      ...data,
+      output: detail.output,
+      ok: detail.ok,
+      truncated: detail.truncated === true,
+    }
+  } catch {
+    return data
+  }
+}
+
 function extractAssistantText(d: any): string | null {
   if (!d || d.type !== "assistant") return null
   const content = d.message?.content
@@ -1178,8 +1209,9 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           semanticProgress?.onToolCall(ev.data)
           evidenceCollector.onToolCall(ev.data)
         } else if (ev.event === "tool_result") {
-          semanticProgress?.onToolResult(ev.data)
-          evidenceCollector.onToolResult(ev.data)
+          const evidenceData = await hydrateTruncatedToolResult(loopId, ev.data, callerAuth)
+          semanticProgress?.onToolResult(evidenceData)
+          evidenceCollector.onToolResult(evidenceData)
           await emitProgress(semanticProgress?.takeEvidenceProgress() ?? null)
         } else if (ev.event === "sdk_message") {
           const t = extractAssistantText(ev.data); if (t) fallbackText = t
@@ -1238,7 +1270,9 @@ async function runSendTurnIntoStore(
     )) {
       if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
       else if (ev.event === "tool_call") evidenceCollector.onToolCall(ev.data)
-      else if (ev.event === "tool_result") evidenceCollector.onToolResult(ev.data)
+      else if (ev.event === "tool_result") {
+        evidenceCollector.onToolResult(await hydrateTruncatedToolResult(loopId, ev.data, callerAuth))
+      }
       else if (ev.event === "sdk_message") {
         const t = extractAssistantText(ev.data); if (t) fallbackText = t
         const e = resultError(ev.data); if (e) errMsg = e

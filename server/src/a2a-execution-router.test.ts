@@ -184,7 +184,7 @@ describe("routeA2ATurn", () => {
     expect(route.params.requestIds).toEqual([id])
   })
 
-  test("routes a PTU shared-pool request through compact trace-first triage", () => {
+  test("routes a PTU shared-pool request through Trace plus exact ds-api-req triage", () => {
     const id = "15ace74a-18a0-4f65-aadb-7d9e7c31f947"
     const route = routeA2ATurn(`诊断 request_id=${id} 对应请求是否溢出到了共享池，请提供溢出判断依据和路由路径分析。`, {
       skillId: "quota_throttling_diagnose",
@@ -200,8 +200,25 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("coexisting ptu-chat/tpm-chat nodes")
     expect(route.executionPolicy?.requiredInitialToolCapability).toBe("trace_request")
     expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: true, merge_log: true })
-    expect(route.prompt).toContain("explicit linked transition/decision")
+    expect(route.prompt).toContain("logstore=ds-api-req")
+    expect(route.prompt).toContain('query=request_id: "<current-id>"')
+    expect(route.prompt).toContain("any matching fallback_retry_count>0 confirms fallback/overflow")
+    expect(route.prompt).toContain("server derives a narrow window from verified Trace span time")
+    expect(route.prompt).toContain("14-day maximum query window")
+    expect(route.prompt).toContain("retried_status_code and retried_status_name")
+    expect(route.prompt).toContain("does not prove the configured strategy was enable")
+    expect(route.prompt).toContain("Reserve the second current-loop tool-result read for sls_query")
     expect(route.executionPolicy?.label).toBe("a2a-route:sre-diagnostics:quota_request_diagnosis")
+  })
+
+  test("extracts a structured workspace for the PTU ds-api-req lookup", () => {
+    const route = routeA2ATurn(`诊断 request_id=15ace74a-18a0-4f65-aadb-7d9e7c31f947 是否 PTU 溢出\n- workspace_id: 670185ef`, {
+      cardName: "Bailian-SRE",
+    })
+
+    expect(route.intent).toBe("quota_request_diagnosis")
+    expect(route.params.workspaceId).toBe("670185ef")
+    expect(route.prompt).toContain('"workspaceId":"670185ef"')
   })
 
   test("keeps aggregate model throttling separate from per-request PTU triage", () => {
