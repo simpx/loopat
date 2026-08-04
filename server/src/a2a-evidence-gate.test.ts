@@ -654,4 +654,47 @@ describe("A2A answer evidence gate", () => {
     expect(evidence.knowledgeIdentifiers).not.toContain("batching-backend")
     expect(evidence.knowledgeIdentifiers).not.toContain("qwen3.6-plus")
   })
+
+  test("downgrades a definite no-overflow claim when Trace has no explicit negative decision", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-ptu-unknown",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-ptu-unknown", fast_mode: true, merge_log: true },
+      { service_tier: "ptu_reserved", nodes: [{ app: "ptu-chat", status: "Success" }] },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "诊断结论：确认未溢出到共享池，因为 Trace 中没有共享池节点。",
+      route("quota_request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("ptu_overflow_claim_without_explicit_decision")
+    expect(result.evidence.ptuTraceTriage.outcome).toBe("cannot_confirm")
+    expect(result.text).toContain("无法确认")
+    expect(result.text).not.toContain("确认未溢出")
+  })
+
+  test("passes a no-overflow conclusion backed by an explicit negative decision", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-ptu-no-overflow",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-ptu-no-overflow", fast_mode: true, merge_log: true },
+      { service_tier: "ptu_reserved", overflowed_to_shared_pool: false },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "结论：确认未溢出到共享池；依据是 overflowed_to_shared_pool=false。",
+      route("quota_request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.ptuTraceTriage.outcome).toBe("confirmed_no_overflow")
+  })
 })

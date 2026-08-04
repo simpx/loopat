@@ -40,6 +40,7 @@ import {
 import { detectSecretsInText } from "./secret-detector"
 import { recordEvent } from "./tool-events"
 import { A2A_POLICY_NO_PROGRESS_CODE } from "./turn-execution-policy"
+import { A2A_REQUIRED_CAPABILITY_UNAVAILABLE_CODE } from "./mcp-capability-preflight"
 
 const A2A_PROTOCOL_VERSION = "0.3.0"
 const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 10001}`
@@ -959,6 +960,10 @@ function extractAssistantText(d: any): string | null {
 }
 
 export function normalizeA2AExecutionError(message: string): string {
+  if (message.includes(A2A_REQUIRED_CAPABILITY_UNAVAILABLE_CODE)) {
+    const capability = message.match(/capability=([A-Za-z0-9_.-]+)/)?.[1] ?? "所需诊断"
+    return `诊断能力暂不可用：当前 Loop 未连接或未暴露 ${capability} 能力。本次未启动无证据排查，也不输出技术根因；请检查 Spectrum MCP 配置与认证后重试。`
+  }
   if (!message.includes(A2A_POLICY_NO_PROGRESS_CODE)) return message
   if (message.includes(`${A2A_POLICY_NO_PROGRESS_CODE}:before_evidence`)) {
     return "诊断执行异常：未成功取得 Trace 证据，本次不输出技术根因。问题已记录，请重试或转研发处理。"

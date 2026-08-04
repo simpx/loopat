@@ -1,6 +1,7 @@
 import type { A2AExecutionRoute } from "./a2a-execution-router"
 import { isDocumentationLookupMiss, isKnowledgeReader, toolCapability } from "./turn-execution-policy"
 import { extractCuratedKnowledgeEvidence } from "./a2a-knowledge-evidence"
+import { summarizePtuTraceEvidence, type PtuTraceTriage } from "./a2a-ptu-triage"
 
 type ToolEvidence = {
   name: string
@@ -32,6 +33,7 @@ export type A2AEvidenceSummary = {
   documentedParameters: string[]
   knowledgeIdentifiers: string[]
   knowledgeRemediationSignals: string[]
+  ptuTraceTriage: PtuTraceTriage
 }
 
 export type A2AAnswerGateResult = {
@@ -65,6 +67,9 @@ const PARAMETER_IDENTIFIER_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gi
 const TECHNICAL_IDENTIFIER_RE = /\b(?:x-[a-z0-9]+(?:-[a-z0-9]+)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+|[a-z][a-z0-9]+(?:-[a-z0-9]+)+)\b/gi
 const REMEDIATION_CLAIM_RE = /(?:(?:建议|下一步|处理方式|修复方式|解决方式|需要|应当|应该).{0,160}|请\s*)(?:检查|确认|开通|启用|关闭|移除|删除|替换|重签|重新签名|调整|修改|配置|核对)(?:.{0,120}(?:权限|请求头|header|签名|令牌|token|地域|region|配置|参数))?/is
 const KNOWLEDGE_MISS_RE = /(?:no matches found|no files found|not found|没有匹配|未找到|不存在|无法读取|permission denied|enoent)/i
+const PTU_UNCERTAIN_ANSWER_RE = /(?:(?:无法|不能|不可|尚不能|未能|证据不足).{0,36}(?:确认|判断)?.{0,24}溢出|溢出.{0,36}(?:无法|不能|不可|尚不能|未能|证据不足)|cannot\s+confirm.{0,36}overflow|insufficient\s+evidence.{0,36}overflow)/i
+const PTU_NO_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?)?.{0,16}(?:未|没有|无)(?:发生)?(?:到)?(?:共享池)?溢出|(?:did\s+not|no)\s+overflow)/i
+const PTU_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?).{0,20}(?:已|发生)?(?:到)?(?:共享池)?溢出|(?:已|发生了?|存在).{0,12}(?:到)?(?:共享池)?溢出|overflowed?\s+to\s+(?:the\s+)?shared)/i
 const GENERIC_TECHNICAL_IDENTIFIERS = new Set([
   "fast_mode",
   "merge_log",
@@ -136,6 +141,27 @@ function normalizeAnswerClaims(text: string): string {
     .replace(/<\/?[^>]+>/g, " ")
     .replace(/[*_~`>#]/g, "")
     .replace(/[ \t]+/g, " ")
+}
+
+function ptuAnswerOutcomeClaim(text: string): PtuTraceTriage["outcome"] | undefined {
+  if (PTU_UNCERTAIN_ANSWER_RE.test(text)) return "cannot_confirm"
+  if (PTU_NO_OVERFLOW_ANSWER_RE.test(text)) return "confirmed_no_overflow"
+  if (PTU_OVERFLOW_ANSWER_RE.test(text)) return "confirmed_overflow"
+  return undefined
+}
+
+function combinedPtuTraceTriage(records: ToolEvidence[]): PtuTraceTriage {
+  const summaries = records.map((record) => summarizePtuTraceEvidence(record.output))
+  const ptuRouteMarker = summaries.some((summary) => summary.ptuRouteMarker)
+  const sharedPoolMarker = summaries.some((summary) => summary.sharedPoolMarker)
+  const explicitOverflowMarker = summaries.some((summary) => summary.explicitOverflowMarker)
+  const explicitNoOverflowMarker = summaries.some((summary) => summary.explicitNoOverflowMarker)
+  const outcome = ptuRouteMarker && explicitOverflowMarker && !explicitNoOverflowMarker
+    ? "confirmed_overflow"
+    : ptuRouteMarker && explicitNoOverflowMarker && !explicitOverflowMarker
+      ? "confirmed_no_overflow"
+      : "cannot_confirm"
+  return { ptuRouteMarker, sharedPoolMarker, explicitOverflowMarker, explicitNoOverflowMarker, outcome }
 }
 
 function isFailureValue(value: unknown): boolean {
@@ -360,6 +386,7 @@ export class A2AEvidenceCollector {
       inspected.terminalObservations.forEach((observation) => terminalObservations.add(observation))
     }
     const traceText = traceRecords.map((record) => safeString(record.output)).join("\n")
+    const ptuTraceTriage = combinedPtuTraceTriage(traceRecords)
     const hasTraceEvidence = traceRecords.length > 0
     const traceSuccessOnly = hasTraceEvidence
       && SUCCESS_RE.test(traceText)
@@ -418,6 +445,7 @@ export class A2AEvidenceCollector {
       documentedParameters,
       knowledgeIdentifiers,
       knowledgeRemediationSignals,
+      ptuTraceTriage,
     }
   }
 }
@@ -450,6 +478,22 @@ function safeFallback(
   evidence: A2AEvidenceSummary,
   reasons: string[],
 ): string {
+  if (reasons.some((reason) => reason.startsWith("ptu_overflow_claim_"))) {
+    const triage = evidence.ptuTraceTriage
+    if (triage.outcome === "confirmed_overflow") {
+      return "调用链路包含明确的 PTU 到共享池溢出决策，因此确认已溢出到共享池。"
+    }
+    if (triage.outcome === "confirmed_no_overflow") {
+      return "调用链路包含明确的未溢出决策，因此确认未溢出到共享池。"
+    }
+    const routeMarker = triage.ptuRouteMarker
+      ? "已观察到可核验的 PTU 路由标记"
+      : "未观察到可核验的 PTU 路由标记"
+    const sharedMarker = triage.sharedPoolMarker
+      ? "；同时出现了共享池路由标记，但没有显式的溢出关联"
+      : ""
+    return `${routeMarker}${sharedMarker}，且没有明确的共享池溢出或未溢出决策，因此当前调用链路无法确认该请求是否溢出到共享池。`
+  }
   if (reasons.includes("required_runtime_tool_not_called")) {
     return "这次没有查到请求的调用情况，因此暂时无法判断具体原因。"
   }
@@ -507,6 +551,18 @@ export function applyA2AAnswerEvidenceGate(
     (parameter) => !evidence.documentedParameters.includes(parameter),
   )
   const reasons: string[] = []
+  const ptuAnswerClaim = route.intent === "quota_request_diagnosis"
+    ? ptuAnswerOutcomeClaim(normalizedClaims)
+    : undefined
+  if (
+    ptuAnswerClaim
+    && ptuAnswerClaim !== "cannot_confirm"
+    && ptuAnswerClaim !== evidence.ptuTraceTriage.outcome
+  ) {
+    reasons.push(evidence.ptuTraceTriage.outcome === "cannot_confirm"
+      ? "ptu_overflow_claim_without_explicit_decision"
+      : "ptu_overflow_claim_conflicts_with_trace")
+  }
   const requiredCapability = route.executionPolicy?.requiredInitialToolCapability
   if (
     requiredCapability
@@ -514,7 +570,7 @@ export function applyA2AAnswerEvidenceGate(
   ) {
     reasons.push("required_runtime_tool_not_called")
   }
-  const diagnosisIntent = ["request_diagnosis", "model_availability", "ttft_comparison", "throttling_analysis", "mixed"].includes(route.intent)
+  const diagnosisIntent = ["request_diagnosis", "quota_request_diagnosis", "model_availability", "ttft_comparison", "throttling_analysis", "mixed"].includes(route.intent)
   const downstreamObservationWithoutRoot = evidence.terminalObservations.length > 0
     && !evidence.hasUpstreamCallerRootEvidence
 

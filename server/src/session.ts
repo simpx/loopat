@@ -35,6 +35,11 @@ import {
   findCuratedKnowledgeEvidence,
   prependCuratedKnowledgeEvidence,
 } from "./a2a-knowledge-evidence"
+import { buildPtuTraceTriageContext, PTU_TRACE_TRIAGE_INSTRUCTIONS } from "./a2a-ptu-triage"
+import {
+  A2A_REQUIRED_CAPABILITY_UNAVAILABLE_CODE,
+  requiredCapabilityPreflightFailure,
+} from "./mcp-capability-preflight"
 import {
   a2aUniTraceCallerDenial,
   callerIdFromLoopBinding,
@@ -393,6 +398,7 @@ class LoopSession {
   private currentDocumentationLookupMisses = 0
   private currentRemediationKnowledgeRequired = false
   private currentInjectedKnowledgeEvidence = false
+  private currentInjectedPostInitialToolContext = false
   private readonly currentInjectedKnowledgeByToolUseId = new Map<string, string>()
   private readonly currentAcceptedToolCapabilities = new Set<string>()
   private readonly currentToolNames = new Map<string, string>()
@@ -1079,40 +1085,70 @@ class LoopSession {
           PostToolUse: [{
             hooks: [async (input) => {
               const pi = input as PostToolUseHookInput
+              const policy = this.currentExecutionPolicy
+              const capability = toolCapability(pi.tool_name)
               const needsRemediationKnowledge = requiresRemediationKnowledgeLookup(pi.tool_name, pi.tool_response)
-              if (this.currentExecutionPolicy?.label?.startsWith("a2a-route:")) {
+              if (policy?.label?.startsWith("a2a-route:")) {
                 const responseLength = typeof pi.tool_response === "string"
                   ? pi.tool_response.length
                   : JSON.stringify(pi.tool_response ?? "").length
                 console.log(
-                  `[a2a-evidence] post-tool loop=${loopId.slice(0, 8)} capability=${toolCapability(pi.tool_name)} response_bytes=${responseLength} remediation=${needsRemediationKnowledge}`,
+                  `[a2a-evidence] post-tool loop=${loopId.slice(0, 8)} capability=${capability} response_bytes=${responseLength} remediation=${needsRemediationKnowledge}`,
                 )
               }
+
+              const additionalContext: string[] = []
               if (
-                !this.currentExecutionPolicy?.knowledgeReadOnly
-                || this.currentInjectedKnowledgeEvidence
-                || !["trace_request", "trace_query", "uni_trace"].includes(toolCapability(pi.tool_name))
-                || !needsRemediationKnowledge
+                policy?.label?.includes(":quota_request_diagnosis")
+                && !this.currentInjectedPostInitialToolContext
+                && capability === "trace_request"
+                && capability === policy.requiredInitialToolCapability
               ) {
-                return { continue: true }
+                this.currentInjectedPostInitialToolContext = true
+                additionalContext.push(PTU_TRACE_TRIAGE_INSTRUCTIONS)
+                additionalContext.push(buildPtuTraceTriageContext(pi.tool_response))
               }
-              const evidence = await findCuratedKnowledgeEvidence(
-                loopContextKnowledge(loopId),
-                pi.tool_response,
-              )
-              if (!evidence) return { continue: true }
-              this.currentInjectedKnowledgeEvidence = true
-              this.currentRemediationKnowledgeRequired = false
-              this.currentInjectedKnowledgeByToolUseId.set(pi.tool_use_id, evidence.context)
-              console.log(
-                `[a2a-evidence] injected loop=${loopId.slice(0, 8)} source=${evidence.source} matches=${evidence.matchedIdentifiers.join(",")}`,
-              )
+              if (
+                policy?.label?.includes(":quota_request_diagnosis")
+                && isToolResultReader(pi.tool_name)
+              ) {
+                additionalContext.push(buildPtuTraceTriageContext(pi.tool_response))
+              }
+
+              let updatedToolResponse: unknown
+              if (
+                policy?.knowledgeReadOnly
+                && !this.currentInjectedKnowledgeEvidence
+                && ["trace_request", "trace_query", "uni_trace"].includes(capability)
+                && needsRemediationKnowledge
+              ) {
+                const evidence = await findCuratedKnowledgeEvidence(
+                  loopContextKnowledge(loopId),
+                  pi.tool_response,
+                )
+                if (evidence) {
+                  this.currentInjectedKnowledgeEvidence = true
+                  this.currentRemediationKnowledgeRequired = false
+                  this.currentInjectedKnowledgeByToolUseId.set(pi.tool_use_id, evidence.context)
+                  additionalContext.push(evidence.context)
+                  updatedToolResponse = prependCuratedKnowledgeEvidence(pi.tool_response, evidence.context)
+                  console.log(
+                    `[a2a-evidence] injected loop=${loopId.slice(0, 8)} source=${evidence.source} matches=${evidence.matchedIdentifiers.join(",")}`,
+                  )
+                }
+              }
+
+              if (additionalContext.length === 0) return { continue: true }
               return {
                 hookSpecificOutput: {
                   hookEventName: "PostToolUse" as const,
-                  additionalContext: evidence.context,
-                  updatedToolOutput: prependCuratedKnowledgeEvidence(pi.tool_response, evidence.context),
-                  updatedMCPToolOutput: prependCuratedKnowledgeEvidence(pi.tool_response, evidence.context),
+                  additionalContext: additionalContext.join("\n\n"),
+                  ...(updatedToolResponse === undefined
+                    ? {}
+                    : {
+                        updatedToolOutput: updatedToolResponse,
+                        updatedMCPToolOutput: updatedToolResponse,
+                      }),
                 },
               }
             }],
@@ -1128,11 +1164,7 @@ class LoopSession {
                 if (!si.stop_hook_active) {
                   return {
                     decision: "block" as const,
-                    reason: `The current turn must call ${requiredCapability} before finishing.`,
-                    hookSpecificOutput: {
-                      hookEventName: "Stop" as const,
-                      additionalContext: `Do not reuse evidence or errors from an earlier turn. Call the current turn's ${requiredCapability} tool directly now.`,
-                    },
+                    reason: `The current turn must call ${requiredCapability} before finishing. Do not reuse evidence or errors from an earlier turn. Call the current turn's ${requiredCapability} tool directly now.`,
                   }
                 }
                 this.currentPolicyBreakerError = `${A2A_POLICY_NO_PROGRESS_CODE}:before_evidence`
@@ -2121,6 +2153,7 @@ class LoopSession {
     this.currentDocumentationLookupMisses = 0
     this.currentRemediationKnowledgeRequired = false
     this.currentInjectedKnowledgeEvidence = false
+    this.currentInjectedPostInitialToolContext = false
     this.currentInjectedKnowledgeByToolUseId.clear()
     this.currentAcceptedToolCapabilities.clear()
     this.currentToolNames.clear()
@@ -2184,6 +2217,23 @@ class LoopSession {
       await patchLoopMeta(this.id, { pendingDriverNote: undefined }).catch(() => {})
     }
     await this.ensureStarted()
+    const requiredCapability = executionPolicy?.requiredInitialToolCapability
+    if (requiredCapability && this.q) {
+      let preflightFailure: string | null
+      try {
+        const statuses = await this.q.mcpServerStatus()
+        preflightFailure = requiredCapabilityPreflightFailure(requiredCapability, statuses)
+      } catch {
+        preflightFailure = `${A2A_REQUIRED_CAPABILITY_UNAVAILABLE_CODE}:capability=${requiredCapability};reason=status_check_failed;servers=unknown`
+      }
+      if (preflightFailure) {
+        console.warn(
+          `[a2a-policy] capability preflight failed loop=${this.id.slice(0, 8)} capability=${requiredCapability}`,
+        )
+        this.restartOnNextMessage()
+        throw new Error(preflightFailure)
+      }
+    }
     // Trace: open a new turn. id + reset seq + capture driver/profiles for the
     // tool_use/turn_end events emitted from consume(). recordEvent is non-blocking.
     this.traceTurnId = traceTurnId ?? randomUUID()

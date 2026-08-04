@@ -1,6 +1,7 @@
 export type A2AExecutionIntent =
   | "model_availability"
   | "request_diagnosis"
+  | "quota_request_diagnosis"
   | "ttft_comparison"
   | "throttling_analysis"
   | "product_behavior"
@@ -394,6 +395,24 @@ function classify(text: string, requestIds: string[], skillId: string | undefine
     return { intent: "mixed", confidence: 0.96 }
   }
 
+  const ptuRoutingQuestion = has(
+    "ptu",
+    "ptu-chat",
+    "tpm-chat",
+    "共享池",
+    "shared pool",
+    "shared_pool",
+    "溢出",
+    "overflow",
+    "service_tier",
+  )
+  if (
+    (requestIds.length > 0 && ptuRoutingQuestion)
+    || (ptuRoutingQuestion && has("共享池", "shared pool", "shared_pool", "溢出", "overflow"))
+  ) {
+    return { intent: "quota_request_diagnosis", confidence: requestIds.length > 0 ? 0.99 : 0.94 }
+  }
+
   // Strong request semantics beat coarse Agent Card skill ids. Customer-facing
   // cards intentionally keep skills broad, so a service_status_check turn may
   // still ask for throttling or TTFT diagnostics.
@@ -430,6 +449,7 @@ function missingFor(intent: A2AExecutionIntent, models: string[], requestIds: st
     case "model_availability":
       return [...(models.length ? [] : ["model"]), ...(timeRange ? [] : ["time_range"])]
     case "request_diagnosis":
+    case "quota_request_diagnosis":
       return requestIds.length ? [] : ["request_id"]
     case "ttft_comparison":
       return models.length ? [] : ["model"]
@@ -528,6 +548,17 @@ Execution template: request diagnosis
 9. Stop when the current question is answered or when the trace-first plus exact-row absence condition is established. Separate facts from inference.
 ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `,
+  quota_request_diagnosis: `
+Execution template: per-request PTU, quota and shared-pool diagnosis
+0. Trace-first invariant: for every extracted request_id/x-request-id, call spectrum-mcp trace_request with fast_mode=true and merge_log=true. This compact trace is the first and normally only runtime query. A UUID-shaped request_id is valid input.
+1. After the trace returns, determine whether it contains an exact PTU route/tier marker (ptu-chat or service_tier=ptu_*), then determine whether it contains an explicit shared-pool transition or decision.
+2. Confirm overflow only from an explicit linked transition/decision: for example overflowed_to_shared_pool=true, overflow/fallback target=tpm-chat/shared_pool, or a linked source PTU attempt and named shared-pool target. Cite that exact field.
+3. Confirm no overflow only from an explicit negative decision such as overflowed_to_shared_pool=false. Absence of a shared-pool node, route or transition is not proof of no overflow; without an explicit positive or negative decision, the outcome is cannot confirm.
+4. Do not infer overflow or a successful retry from retry_count, fallback_retry_count, coexisting ptu-chat/tpm-chat nodes, temporal adjacency, or a later Success node.
+5. If the compact result lacks exactly one decisive transition field, make at most one targeted trace_query or full trace_request for that named field. Do not start a broad SLS search or inspect unrelated nodes.
+6. Return one of: confirmed overflow, confirmed no overflow, or cannot confirm from the current trace. If the server-side scan says cannot_confirm, do not use "未溢出", "没有溢出", or an equivalent definite negative conclusion. Also state the observed PTU/shared-pool route markers and one next action.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
+`,
   ttft_comparison: `
 Execution template: TTFT comparison
 1. Call spectrum-mcp sls_query against ${DEFAULT_SLS_PROJECT}/${DEFAULT_SLS_REGION}. Use the verified TTFT field for the selected log source; state the logstore, field and unit.
@@ -592,6 +623,15 @@ Execution template: customer-safe request diagnosis
 6. Separate facts from inference. For retry questions, only discuss retry/fallback if the safe wrapper summary includes it.
 7. If the wrapper reports an authentication/permission error, request header, signature, region-scoped token, configuration or parameter and the customer answer will recommend a remediation, run one exact Grep for the returned error/header/parameter under /loopat/context/knowledge, then Read at most one exact matching file. This separate knowledge budget is two calls total. The Trace establishes the runtime failure; curated knowledge may support only the remediation.
 8. If no matching knowledge entry is found, report the confirmed runtime error but say that the specific remediation is unverified. Do not guess that a permission must be opened, a header removed, a token replaced or a region changed.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
+`,
+  quota_request_diagnosis: `
+Execution template: customer-safe per-request PTU, quota and shared-pool diagnosis
+1. Call the customer-safe trace_request wrapper for every request_id with fast_mode=true and merge_log=true. Do not call raw sls_query.
+2. Use only its redacted route/tier and retry/fallback evidence. Confirm PTU only from an exact ptu-chat or service_tier=ptu_* marker.
+3. Confirm shared-pool overflow only from an explicit linked transition/decision naming the shared-pool target. retry_count, coexisting route names, timing adjacency, or a later Success result is insufficient.
+4. If the compact trace lacks the decisive transition field, make at most one targeted safe trace follow-up. If no safe follow-up is exposed, return "cannot confirm from the current trace" and stop.
+5. Return the conclusion, the exact redacted marker that supports it, and one next action. Do not expose raw rows or infrastructure identifiers.
 ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `,
   ttft_comparison: `
@@ -664,7 +704,9 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     : templateFor(route.intent, route.audience)
   const toolGuidance = toolAccessGuidance(route.audience, route.intent, usUnitraceOnly)
   const audience = audienceBoundary(route.audience)
-  const missing = route.missingParams.length
+  const missing = route.intent === "quota_request_diagnosis" && route.missingParams.includes("request_id")
+    ? "Missing parameter: request_id. Do not call a diagnostic tool and do not reuse an identifier from an earlier turn. State that a complete current request_id is required for PTU/shared-pool route diagnosis."
+    : route.missingParams.length
     ? `Missing parameters: ${route.missingParams.join(", ")}. Infer them only when the user supplied an unambiguous relative value; otherwise use the safest documented default and disclose it.`
     : "All required routing parameters were extracted. Do not re-discover them from prior turns."
   return `[Loopat A2A execution policy]
@@ -698,6 +740,7 @@ function executionPolicyFor(
   intent: A2AExecutionIntent,
   audience: A2AExecutionAudience,
   usUnitraceOnly = false,
+  hasRequestId = false,
 ): A2AExecutionRoute["executionPolicy"] {
   if (intent === "general" && !usUnitraceOnly) return undefined
   const profile = diagnosticProfileFor(audience)
@@ -744,6 +787,11 @@ function executionPolicyFor(
       ? {
           requiredInitialToolCapability: "uni_trace",
           requiredInitialToolInput: { region_id: "us", fast_mode: false },
+        }
+      : intent === "quota_request_diagnosis" && hasRequestId
+      ? {
+          requiredInitialToolCapability: "trace_request",
+          requiredInitialToolInput: { fast_mode: true, merge_log: true },
         }
       : intent === "request_diagnosis" || mixed
       ? {
@@ -795,7 +843,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
       timeRange,
     },
     missingParams,
-    executionPolicy: executionPolicyFor(intent, audience, usUnitraceOnly),
+    executionPolicy: executionPolicyFor(intent, audience, usUnitraceOnly, requestIds.length > 0),
   }
   return { ...base, prompt: buildPrompt(text, base) }
 }

@@ -2,6 +2,24 @@ import { describe, expect, test } from "bun:test"
 import { prepareA2ATurn } from "./a2a"
 
 describe("prepareA2ATurn", () => {
+  test("routes a PTU shared-pool request even when the caller omits skillId", () => {
+    const id = "15ace74a-18a0-4f65-aadb-7d9e7c31f947"
+    const prepared = prepareA2ATurn({
+      text: `诊断 request_id=${id} 对应请求是否溢出到了共享池，请提供溢出判断依据和路由路径分析。`,
+      source: "aone-ai",
+      cardName: "Bailian-SRE",
+      importParts: [],
+    }, {
+      a2aRouterEnabled: true,
+      a2aRouterRolloutPercent: 100,
+      profiles: ["sre"],
+    })
+
+    expect(prepared.routing).toMatchObject({ routed: true, intent: "quota_request_diagnosis" })
+    expect(prepared.route?.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: true, merge_log: true })
+    expect(prepared.text).toContain("compact trace is the first and normally only runtime query")
+  })
+
   test("routes aone-ai customer-support turns when enabled", () => {
     const prepared = prepareA2ATurn({
       text: "glm-5.2模型的增速限流配置",
