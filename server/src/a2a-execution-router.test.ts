@@ -58,6 +58,65 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
   })
 
+  test("routes the unified Bailian diagnosis skill through UniTrace and targeted SLS only", () => {
+    const id = "4e2302b4-4337-9bea-9d45-bfbe4b6a9793"
+    const route = routeA2ATurn(`排查百炼应用请求失败原因，request_id=${id}`, {
+      skillId: "bailian_app_mcp_agent_diagnose",
+      cardName: "Bailian-SRE",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.audience).toBe("internal")
+    expect(route.prompt).toContain("Bailian application, MCP and Agent diagnosis")
+    expect(route.prompt).toContain("call spectrum-mcp uni_trace first")
+    expect(route.prompt).toContain("dashscope-restful-api-app-task-log")
+    expect(route.prompt).toContain("broadscope-bailian-online/cn-beijing/orchestra-monitor")
+    expect(route.prompt).toContain("Never query logs-from-bailian")
+    expect(route.prompt).toContain("Do not generate or inline HTML")
+    expect(route.prompt).not.toContain("call spectrum-mcp trace_request before any raw SLS query")
+    expect(route.prompt).not.toContain("/current-loop/LOOP_ID/tool-results")
+    expect(route.executionPolicy?.allowedTools).toEqual([])
+    expect(route.executionPolicy?.allowedToolCapabilities).toEqual(["uni_trace", "sls_query"])
+    expect(route.executionPolicy?.deniedToolCapabilities).toEqual(["trace_request", "trace_query"])
+    expect(route.executionPolicy?.maxToolResultReadCalls).toBe(0)
+    expect(route.executionPolicy?.requiredInitialToolCapability).toBe("uni_trace")
+    expect(route.executionPolicy?.requiredInitialToolInput).toEqual({
+      region_id: "cn",
+      fast_mode: true,
+      merge_log: true,
+    })
+    expect(route.executionPolicy?.label).toBe("a2a-route:sre-diagnostics:request_diagnosis:bailian-unitrace")
+
+    expect(executionPolicyDenial(
+      route.executionPolicy,
+      "mcp__spectrum-mcp__uni_trace",
+      { request_id: id, region_id: "cn", fast_mode: true, merge_log: true },
+      1,
+    )).toBeNull()
+    expect(executionPolicyDenial(
+      route.executionPolicy,
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: id, fast_mode: false, merge_log: true },
+      1,
+    )).toContain("Call uni_trace before any other tool")
+  })
+
+  test("keeps explicit unified Bailian PTU questions on the UniTrace contract", () => {
+    const id = "15ace74a-18a0-4f65-aadb-7d9e7c31f947"
+    const route = routeA2ATurn(`排查百炼应用 PTU overflow，request_id=${id}`, {
+      skillId: "bailian_app_mcp_agent_diagnose",
+      cardName: "Bailian-SRE",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.prompt).toContain("Bailian application, MCP and Agent diagnosis")
+    expect(route.prompt).not.toContain("per-request PTU, quota and shared-pool diagnosis")
+    expect(route.executionPolicy?.requiredInitialToolCapability).toBe("uni_trace")
+    expect(route.executionPolicy?.label).toBe("a2a-route:sre-diagnostics:request_diagnosis:bailian-unitrace")
+  })
+
   test("routes structured US request diagnosis through UniTrace only", () => {
     const id = "b4f287bb-9256-4bcc-af2b-37b4f55c79ab"
     const route = routeA2ATurn(`诊断美国区域百炼调用异常的原因
