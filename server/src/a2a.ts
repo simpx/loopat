@@ -497,15 +497,23 @@ export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA
     : undefined
   const enforceUsUnitraceBoundary = candidateRoute?.executionPolicy?.label.endsWith(":us-unitrace-only") === true
   const enforceBailianUnifiedBoundary = candidateRoute?.executionPolicy?.label.endsWith(":bailian-unitrace") === true
+  const enforceCiReportBoundary = candidateRoute?.intent === "ci_report_diagnosis"
+    && !!(candidateRoute.params.ciReportUrl || candidateRoute.params.ciReportFile)
 
   // These are fail-closed policies, not experimental router behavior. Never
   // let feature opt-outs, rollout buckets, or optional caller-source metadata
   // fall back to an unrestricted turn that can reuse stale evidence or reach
-  // legacy Trace/raw SLS. The A2A token authenticates the caller; `source` is
-  // only a routing hint and is omitted by some Agent Card clients.
-  if (candidateRoute && (enforceUsUnitraceBoundary || enforceBailianUnifiedBoundary)) {
+  // legacy Trace/raw SLS. Explicit CI report links also need this boundary:
+  // legacy pipeline_diagnosis ignores cnm and can diagnose an unrelated latest
+  // run. The A2A token authenticates the caller; `source` is only a routing
+  // hint and is omitted by some Agent Card clients.
+  if (candidateRoute && (enforceUsUnitraceBoundary || enforceBailianUnifiedBoundary || enforceCiReportBoundary)) {
     const bucket = a2aRouterRolloutBucket(rolloutKey(parsed) || parsed.text)
-    const boundary = enforceUsUnitraceBoundary ? "us-unitrace" : "bailian-unitrace"
+    const boundary = enforceUsUnitraceBoundary
+      ? "us-unitrace"
+      : enforceBailianUnifiedBoundary
+        ? "bailian-unitrace"
+        : "ci-report"
     debugA2ARouter(`[a2a:router] forced-${boundary}-boundary profile=${candidateRoute.profile} intent=${candidateRoute.intent} mode=${candidateRoute.mode} bucket=${bucket}`)
     return {
       text: candidateRoute.prompt,

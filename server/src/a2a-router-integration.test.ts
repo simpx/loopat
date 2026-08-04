@@ -11,18 +11,42 @@ describe("prepareA2ATurn", () => {
       cardName: "研小喵",
       importParts: [],
     }, {
-      a2aRouterEnabled: true,
-      a2aRouterRolloutPercent: 100,
+      a2aRouterEnabled: false,
+      a2aRouterRolloutPercent: 0,
       profiles: ["sre"],
     })
 
     expect(prepared.routing).toMatchObject({ routed: true, intent: "ci_report_diagnosis" })
+    expect(prepared.routing.rolloutPercent).toBe(0)
     expect(prepared.route?.params.ciReportFile).toBe(report)
     expect(prepared.route?.params.workspaceId).toBe("670185ef")
     expect(prepared.route?.executionPolicy?.allowedToolCapabilities).toEqual(["trace_request"])
     expect(prepared.text).toContain("complete CI report failed-case diagnosis")
     expect(prepared.text).toContain("Do not stop after the first batch of four")
     expect(prepared.text).toContain("Do not invoke STAROps")
+  })
+
+  test("does not force incomplete pipeline diagnosis without a report reference", () => {
+    const text = "帮我看看这次 CI 流水线为什么失败"
+    const prepared = prepareA2ATurn({
+      text,
+      source: "aone-ai",
+      skillId: "pipeline_diagnose",
+      importParts: [],
+    }, {
+      a2aRouterEnabled: true,
+      a2aRouterRolloutPercent: 0,
+      profiles: ["sre"],
+    })
+
+    expect(prepared.text).toBe(text)
+    expect(prepared.route).toBeUndefined()
+    expect(prepared.routing).toMatchObject({
+      eligible: true,
+      routed: false,
+      intent: "ci_report_diagnosis",
+      reason: "rollout_control",
+    })
   })
 
   test("routes a PTU shared-pool request even when the caller omits skillId", () => {
