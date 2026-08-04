@@ -1772,6 +1772,83 @@ async function commitLocalChanges(
 }
 
 /**
+ * config.json is remote-authoritative once a personal remote exists. Older
+ * Loopat processes can retain an uncommitted settings file even after another
+ * process pushed newer settings; generic pull/rebase deliberately preserves
+ * that working-tree edit and can therefore keep returning stale config.
+ *
+ * Align only config.json to origin and record the correction locally. Other
+ * personal files remain preserved by the normal commit/rebase flow.
+ */
+async function alignPersonalConfigToOrigin(
+  dir: string,
+  branch: string,
+): Promise<{ ok: true; changed: boolean } | { ok: false; error: string }> {
+  const remoteRef = `origin/${branch}`
+  const configPath = ".loopat/config.json"
+  try {
+    await execFileP("git", ["-C", dir, "cat-file", "-e", `${remoteRef}:${configPath}`])
+  } catch {
+    return { ok: true, changed: false }
+  }
+
+  try {
+    await execFileP("git", ["-C", dir, "restore", "--source", remoteRef, "--worktree", "--", configPath])
+    const { stdout } = await execFileP("git", ["-C", dir, "status", "--porcelain", "--", configPath])
+    if (!stdout.trim()) return { ok: true, changed: false }
+    const committed = await commitLocalChanges(dir, "loopat: align personal config to remote")
+    if (!committed.ok) return committed
+    return { ok: true, changed: committed.committed }
+  } catch (e: any) {
+    return { ok: false, error: `config alignment failed: ${e?.stderr ?? e?.message ?? e}` }
+  }
+}
+
+type PersonalConfigRemotePreparation =
+  | { ok: true; hasRemote: false }
+  | { ok: true; hasRemote: true; branch: string }
+  | { ok: false; error: string }
+
+/** Fetch origin and discard only a stale local config.json before generic
+ * personal pull/rebase gets a chance to preserve it as a new local commit. */
+async function preparePersonalConfigFromRemote(
+  userId: string,
+): Promise<PersonalConfigRemotePreparation> {
+  const dir = personalDir(userId)
+  if (!existsSyncBase(join(dir, ".git"))) return { ok: true, hasRemote: false }
+  try {
+    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
+  } catch {
+    return { ok: true, hasRemote: false }
+  }
+
+  let branch = "main"
+  try {
+    const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
+    if (stdout.trim()) branch = stdout.trim()
+  } catch {}
+
+  try {
+    await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"], {
+      env: {
+        ...process.env,
+        GIT_TERMINAL_PROMPT: "0",
+        GCM_INTERACTIVE: "never",
+        GIT_SSH_COMMAND: personalSshCommand(userId),
+      },
+      timeout: 30_000,
+    })
+  } catch (e: any) {
+    return { ok: false, error: `fetch failed: ${e?.stderr ?? e?.message ?? e}` }
+  }
+
+  const aligned = await alignPersonalConfigToOrigin(dir, branch)
+  if (!aligned.ok) return aligned
+  clearPersonalCache(userId)
+  return { ok: true, hasRemote: true, branch }
+}
+
+/**
  * Pull = align this checkout to origin (the SoT). Commits local edits, rebases
  * them onto origin/<branch> (held back on real conflict). With `force`, discards
  * local entirely and takes the remote — the "take remote" escape hatch.
@@ -1849,75 +1926,22 @@ export async function pullPersonalFromRemote(
  */
 async function refreshPersonalForLoop(userId: string): Promise<string | null> {
   return withPersonalRepoLock(userId, async () => {
-    const dir = personalDir(userId)
     try {
-      if (!existsSyncBase(join(dir, ".git"))) return null
+      const prepared = await preparePersonalConfigFromRemote(userId)
+      if (!prepared.ok) return `personal refresh failed: ${prepared.error}`
+      if (!prepared.hasRemote) return null
 
-      let branch = "main"
-      try {
-        const { stdout } = await execFileP("git", ["-C", dir, "symbolic-ref", "--short", "HEAD"])
-        if (stdout.trim()) branch = stdout.trim()
-      } catch {}
-
-      try {
-        await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
-      } catch {
-        return null
-      }
-
-      const gitEnv = {
-        ...process.env,
-        GIT_TERMINAL_PROMPT: "0",
-        GCM_INTERACTIVE: "never",
-        GIT_SSH_COMMAND: personalSshCommand(userId),
-      }
-      try {
-        await execFileP("git", ["-C", dir, "fetch", "--quiet", "origin"], {
-          env: gitEnv,
-          timeout: 30_000,
-        })
-      } catch (e: any) {
-        return `personal refresh failed: ${e?.stderr ?? e?.message ?? e}`
-      }
-
-      try {
-        await execFileP("git", ["-C", dir, "rev-parse", "--verify", "--quiet", `origin/${branch}^{commit}`])
-      } catch {
-        return null
-      }
-
-      const { stdout: status } = await execFileP("git", ["-C", dir, "status", "--porcelain"])
-      if (status.trim()) {
-        const localHead = await execFileP("git", ["-C", dir, "rev-parse", "HEAD"])
-          .then(({ stdout }) => stdout.trim())
-          .catch(() => "")
-        const remoteHead = await execFileP("git", ["-C", dir, "rev-parse", `origin/${branch}`])
-          .then(({ stdout }) => stdout.trim())
-          .catch(() => "")
-        if (localHead && localHead === remoteHead) return null
-
-        const committed = await commitLocalChanges(dir, "loopat: preserve personal edits before refresh")
-        if (!committed.ok) return `personal refresh failed: ${committed.error}`
-        const rebased = await rebaseOntoOrigin(dir, branch, personalSshCommand(userId))
-        if (!rebased.ok) {
-          if ("conflict" in rebased) {
-            const detail = rebased.files.length ? `: ${rebased.files.join(", ")}` : ""
-            return `personal refresh conflicts with remote${detail}`
-          }
-          return `personal refresh failed: ${rebased.error}`
+      const pulled = await pullPersonalFromRemoteUnlocked(userId)
+      if (!pulled.ok) {
+        if (pulled.conflict) {
+          const detail = pulled.files?.length ? `: ${pulled.files.join(", ")}` : ""
+          return `personal refresh conflicts with remote${detail}`
         }
-        return null
+        return `personal refresh failed: ${pulled.error}`
       }
 
-      try {
-        await execFileP("git", ["-C", dir, "merge", "--ff-only", `origin/${branch}`], {
-          env: gitEnv,
-          timeout: 30_000,
-        })
-      } catch (e: any) {
-        return `personal refresh could not fast-forward: ${e?.stderr ?? e?.message ?? e}`
-      }
-      return null
+      const aligned = await alignPersonalConfigToOrigin(personalDir(userId), prepared.branch)
+      return aligned.ok ? null : `personal refresh failed: ${aligned.error}`
     } finally {
       clearPersonalCache(userId)
     }
@@ -1971,17 +1995,6 @@ async function pushPersonalToRemoteUnlocked(
   return { ok: true, message: c.committed ? "committed and pushed" : "pushed" }
 }
 
-async function personalRepoHasRemote(userId: string): Promise<boolean> {
-  const dir = personalDir(userId)
-  if (!existsSyncBase(join(dir, ".git"))) return false
-  try {
-    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
-    return true
-  } catch {
-    return false
-  }
-}
-
 export type PersonalDiskRefreshResult = {
   disk: PersonalConfigDisk
   synced: boolean
@@ -2002,14 +2015,19 @@ export async function refreshPersonalDiskFromRemote(
   userId: string,
 ): Promise<PersonalDiskRefreshResult> {
   return withPersonalRepoLock(userId, async () => {
-    const hasRemote = await personalRepoHasRemote(userId)
+    const prepared = await preparePersonalConfigFromRemote(userId)
+    const hasRemote = prepared.ok && prepared.hasRemote
     let syncError: string | undefined
     let conflict: boolean | undefined
     let files: string[] | undefined
 
-    if (hasRemote) {
+    if (!prepared.ok) {
+      syncError = prepared.error
+    } else if (prepared.hasRemote) {
       const pulled = await pullPersonalFromRemoteUnlocked(userId)
       if (pulled.ok) {
+        const aligned = await alignPersonalConfigToOrigin(personalDir(userId), prepared.branch)
+        if (!aligned.ok) syncError = aligned.error
         clearPersonalCache(userId)
       } else {
         syncError = pulled.error
@@ -2044,8 +2062,10 @@ export async function savePersonalDiskAndPush(
   patch: Partial<PersonalConfigDisk>,
 ): Promise<PersonalDiskSaveResult> {
   return withPersonalRepoLock(userId, async () => {
-    const hasRemote = await personalRepoHasRemote(userId)
-    if (hasRemote) {
+    const prepared = await preparePersonalConfigFromRemote(userId)
+    if (!prepared.ok) return { ok: false, error: prepared.error }
+    const hasRemote = prepared.hasRemote
+    if (prepared.hasRemote) {
       const pulled = await pullPersonalFromRemoteUnlocked(userId)
       if (!pulled.ok) {
         return {
@@ -2056,6 +2076,8 @@ export async function savePersonalDiskAndPush(
         }
       }
       clearPersonalCache(userId)
+      const aligned = await alignPersonalConfigToOrigin(personalDir(userId), prepared.branch)
+      if (!aligned.ok) return { ok: false, error: aligned.error }
     }
 
     // Freeze legacy loops against the pre-write default only after this

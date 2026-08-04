@@ -265,6 +265,28 @@ describe("PUT /api/settings/personal/disk — config.json structural patch", () 
     const refreshed = await refresh.json() as any
     expect(refreshed.synced).toBe(true)
     expect(refreshed.disk.providers.bailian.maxContextTokens).toBe(1_000_000)
+
+    // Exact production regression: this replica has already caught up to the
+    // remote commit, but its working tree still carries an old settings file.
+    // Generic pull/rebase preserves that file unless config.json is explicitly
+    // treated as remote-authoritative.
+    const staleDisk = JSON.parse(await Bun.file(join(repo, ".loopat", "config.json")).text())
+    staleDisk.providers.bailian.maxContextTokens = 200_000
+    staleDisk.providers.bailian.models = [{ id: "qwen3.7-plus" }]
+    await writeFile(join(repo, ".loopat", "config.json"), JSON.stringify(staleDisk, null, 2) + "\n")
+    clearPersonalCache(SYNC_USER)
+
+    const dirtyRefresh = await app.request("/api/settings/personal/disk/refresh", {
+      method: "POST",
+      headers: { Cookie: `${COOKIE_NAME}=${SYNC_COOKIE}` },
+    })
+    expect(dirtyRefresh.status).toBe(200)
+    const dirtyRefreshed = await dirtyRefresh.json() as any
+    expect(dirtyRefreshed.synced).toBe(true)
+    expect(dirtyRefreshed.disk.providers.bailian.maxContextTokens).toBe(1_000_000)
+    expect(dirtyRefreshed.disk.providers.bailian.models[0].maxContextTokens).toBe(1_000_000)
+    const status = (await execFileP("git", ["-C", repo, "status", "--porcelain"])).stdout.trim()
+    expect(status).toBe("")
   })
 
   test("removing a provider stays removed on the next GET", async () => {
