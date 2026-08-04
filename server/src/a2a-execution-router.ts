@@ -150,6 +150,22 @@ const CUSTOMER_SUPPORT_SKILLS = new Set([
 ])
 
 const BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID = "bailian_app_mcp_agent_diagnose"
+const BAILIAN_UNIFIED_CATEGORY_RE = /^\s*-\s*category\s*:\s*(?:application|workflow|agent(?:1\.0|2\.0)?|mcp)\s*$/im
+const BAILIAN_UNIFIED_COMPONENT_RE = /(?:百炼\s*应用|百炼\s*(?:workflow|工作流|agent(?:\s*[12]\.0)?|mcp)|(?:workflow|工作流|agent\s*[12]\.0|mcp).{0,16}(?:排查|诊断|问题)|(?:排查|诊断).{0,16}(?:workflow|工作流|agent\s*[12]\.0|mcp))/i
+
+function isBailianSreCard(cardName: string | undefined): boolean {
+  return cardName?.trim().toLowerCase().replace(/[^a-z0-9]+/g, "") === "bailiansre"
+}
+
+function isBailianUnifiedDiagnosis(
+  text: string,
+  requestIds: string[],
+  context: Pick<A2ARoutingContext, "skillId" | "cardName">,
+): boolean {
+  if (normalizeSkillId(context.skillId) === BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID) return true
+  if (!requestIds.length || !isBailianSreCard(context.cardName)) return false
+  return BAILIAN_UNIFIED_CATEGORY_RE.test(text) || BAILIAN_UNIFIED_COMPONENT_RE.test(text)
+}
 
 const INTERNAL_SRE_SKILLS = new Set([
   BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID,
@@ -681,7 +697,7 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
   const resolvedRelativeRange = resolveRelativeRange(route.params.timeRange, now)
   const resolvedAbsoluteRange = resolveAbsoluteTimestamp(route.params.timeRange)
   const usUnitraceOnly = isUsRequest(route.params.requestIds, route.params.regions)
-  const bailianUnifiedDiagnosis = route.params.skillId === BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID && !usUnitraceOnly
+  const bailianUnifiedDiagnosis = isBailianUnifiedDiagnosis(original, route.params.requestIds, route.params) && !usUnitraceOnly
   const execution = usUnitraceOnly
     ? US_UNITRACE_ONLY_TEMPLATE
     : bailianUnifiedDiagnosis
@@ -819,7 +835,13 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     confidence = 0
   }
   const usUnitraceOnly = isUsRequest(requestIds, regions)
-  const bailianUnifiedDiagnosis = skillId === BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID && !usUnitraceOnly
+  // Some Agent Card clients select the unified skill but omit skillId from the
+  // A2A message. Fail closed to the same contract when the dedicated internal
+  // card plus its structured category/component semantics identify that route.
+  const bailianUnifiedDiagnosis = isBailianUnifiedDiagnosis(text, requestIds, {
+    skillId,
+    cardName: context.cardName,
+  }) && !usUnitraceOnly
   const missingParams = missingFor(intent, models, requestIds, timeRange)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
