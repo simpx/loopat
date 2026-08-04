@@ -208,6 +208,11 @@ function inspectStructuredEvidence(value: unknown): RuntimeSemantics {
     if (depth > 8 || current === null || current === undefined || seen.has(current)) return
     if (typeof current !== "object") {
       const text = safeString(current)
+      // SLS rows commonly carry their real business payload as a JSON string
+      // in `content`. Inspect that nested object as evidence instead of seeing
+      // only the outer query envelope and status code.
+      const nested = parsedValue(current)
+      if (nested !== current) visit(nested, depth + 1)
       for (const match of text.matchAll(TERMINAL_OBSERVATION_RE)) {
         terminalObservations.add(match[0].toLowerCase() === "clientdisconnect" ? "ClientDisconnect" : "LastPacketFailure")
       }
@@ -445,6 +450,43 @@ function userFacingTerminology(text: string, route: A2AExecutionRoute): string {
     .replace(/(?:上游调用方|上游)?根\s*Span/gi, "最上游调用记录")
 }
 
+function markdownSectionHeading(line: string): string | undefined {
+  const bold = line.match(/^\s*\*\*(.+?)\*\*\s*[:：]?/)
+  const hash = line.match(/^\s*#{1,6}\s+(.+?)\s*$/)
+  const heading = (bold?.[1] ?? hash?.[1])?.trim()
+  if (!heading) return undefined
+  const numbered = heading.match(/^\s*\d+[.、]\s*(.+)$/)
+  if (numbered) return numbered[1].trim()
+  return /^(?:结论|根因定位|链路分解|调用链路|涉及组件|证据|根因|责任(?:归属|判断|分析)?|(?:修复|处理|处置)?建议|下一步|行动|置信度|影响)$/i.test(heading)
+    ? heading
+    : undefined
+}
+
+function stripMarkdownSections(text: string, sectionPattern: RegExp): string {
+  const kept: string[] = []
+  let dropping = false
+  for (const line of text.split("\n")) {
+    const heading = markdownSectionHeading(line)
+    if (heading !== undefined) {
+      dropping = sectionPattern.test(heading)
+      if (dropping) continue
+    }
+    if (!dropping) kept.push(line)
+  }
+  return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim()
+}
+
+function pruneUnsupportedBailianSections(answer: string, reasons: string[]): string {
+  let pruned = answer
+  if (reasons.some((reason) => ["missing_remediation_knowledge", "remediation_not_present_in_knowledge"].includes(reason))) {
+    pruned = stripMarkdownSections(pruned, /^(?:修复|处理|处置)?建议|^下一步|^行动/i)
+  }
+  if (reasons.includes("missing_responsibility_evidence")) {
+    pruned = stripMarkdownSections(pruned, /^责任(?:归属|判断|分析)?$/i)
+  }
+  return pruned
+}
+
 function safeFallback(
   route: A2AExecutionRoute,
   evidence: A2AEvidenceSummary,
@@ -597,6 +639,25 @@ export function applyA2AAnswerEvidenceGate(
 
   if (reasons.length === 0) {
     return { text: userFacingTerminology(answer, route), action: "pass", reasons, evidence }
+  }
+
+  // The unified Bailian route intentionally forbids filesystem knowledge
+  // reads. When the model includes a clearly separated but unsupported
+  // remediation or responsibility section, remove only those sections and
+  // preserve the independently supported runtime root cause. Re-run the same
+  // gate on the reduced answer so no unsupported causal claim slips through.
+  if (route.executionPolicy?.label?.endsWith(":bailian-unitrace")) {
+    const pruned = pruneUnsupportedBailianSections(answer, reasons)
+    if (pruned && pruned !== answer) {
+      const rechecked = applyA2AAnswerEvidenceGate(pruned, route, collector)
+      if (rechecked.action === "pass") {
+        return {
+          ...rechecked,
+          action: "downgrade",
+          reasons: [...new Set(reasons)],
+        }
+      }
+    }
   }
   return {
     text: userFacingTerminology(safeFallback(route, evidence, reasons), route),

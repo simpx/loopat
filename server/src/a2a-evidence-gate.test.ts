@@ -170,6 +170,61 @@ describe("A2A answer evidence gate", () => {
     expect(result.text).toBe("调用链路显示请求失败，返回 403 AccessDenied。")
   })
 
+  test("keeps the supported Bailian root cause while pruning unsupported answer sections", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "unitrace-bailian",
+      "mcp__spectrum-ops-mcp-server__uni_trace",
+      { request_id: "request-bailian", region_id: "cn", fast_mode: true, merge_log: true },
+      { status: { name: "InternalError", message: "InternalError" } },
+    )
+    addTool(
+      collector,
+      "sls-bailian",
+      "mcp__spectrum-ops-mcp-server__sls_query",
+      { workspace_id: "workspace", logstore: "dashscope-restful-api-app-task-log" },
+      JSON.stringify({
+        rows: [{
+          content: JSON.stringify({
+            status_code: 500,
+            error_code: "InternalError",
+            error_message: "Qwen API call failed: <400> InternalError.Algo.InvalidParameter: Failed to download multimodal content",
+          }),
+        }],
+      }),
+    )
+    const bailianRoute = route("request_diagnosis")
+    bailianRoute.audience = "internal"
+    bailianRoute.executionPolicy = {
+      label: "a2a-route:sre-diagnostics:request_diagnosis:bailian-unitrace",
+      requiredInitialToolCapability: "uni_trace",
+    } as unknown as A2AExecutionRoute["executionPolicy"]
+
+    const result = applyA2AAnswerEvidenceGate([
+      "**根因定位**：百炼 Workflow 的大模型节点调用失败。",
+      "",
+      "**2. 根因**：预处理器无法下载请求中的多模态内容，导致下游返回 400，应用编排层包装为 500。",
+      "",
+      "**3. 责任归属**：客户侧 URL 不可访问。",
+      "",
+      "**4. 修复建议**：建议文件小于 10MB，并把下载超时调整为 120s。",
+      "",
+      "**5. 置信度**：高。",
+    ].join("\n"), bailianRoute, collector)
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("missing_remediation_knowledge")
+    expect(result.reasons).toContain("missing_responsibility_evidence")
+    expect(result.evidence.hasCausalEvidence).toBe(true)
+    expect(result.text).toContain("无法下载请求中的多模态内容")
+    expect(result.text).toContain("下游返回 400")
+    expect(result.text).toContain("应用编排层包装为 500")
+    expect(result.text).not.toContain("责任归属")
+    expect(result.text).not.toContain("10MB")
+    expect(result.text).not.toContain("120s")
+  })
+
   test("answers an API Key lookup request without exposing an identifier", () => {
     const collector = new A2AEvidenceCollector()
     addTool(
