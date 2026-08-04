@@ -55,6 +55,45 @@ describe("prepareA2ATurn", () => {
     expect(prepared.text).not.toContain("call spectrum-mcp trace_request before any raw SLS query")
   })
 
+  test("keeps Agent Card clients on the unified contract when they omit skillId", () => {
+    const id = "4e2302b4-4337-9bea-9d45-bfbe4b6a9793"
+    const prepared = prepareA2ATurn({
+      text: `排查百炼应用请求问题，request_id=${id}\n\n[structured input]\n- request_ids: ${id}\n- category: application`,
+      source: "aone-ai",
+      importParts: [],
+    }, {
+      a2aRouterEnabled: true,
+      a2aRouterRolloutPercent: 100,
+      profiles: ["sre"],
+      card: { name: "Bailian-SRE", description: "internal diagnostics" },
+    })
+
+    expect(prepared.routing.routed).toBe(true)
+    expect(prepared.route?.params.skillId).toBeUndefined()
+    expect(prepared.route?.executionPolicy?.requiredInitialToolCapability).toBe("uni_trace")
+    expect(prepared.route?.executionPolicy?.allowedToolCapabilities).toEqual(["uni_trace", "sls_query"])
+    expect(prepared.route?.executionPolicy?.allowedTools).toEqual([])
+    expect(prepared.text).toContain("Bailian application, MCP and Agent diagnosis")
+    expect(prepared.text).not.toContain("Execution template: request diagnosis")
+  })
+
+  test("does not apply the unified contract to an unrelated Bailian-SRE request", () => {
+    const id = "4e2302b4-4337-9bea-9d45-bfbe4b6a9793"
+    const prepared = prepareA2ATurn({
+      text: `排查模型请求失败，request_id=${id}`,
+      source: "aone-ai",
+      cardName: "Bailian-SRE",
+      importParts: [],
+    }, {
+      a2aRouterEnabled: true,
+      a2aRouterRolloutPercent: 100,
+      profiles: ["sre"],
+    })
+
+    expect(prepared.route?.executionPolicy?.requiredInitialToolCapability).toBe("trace_request")
+    expect(prepared.text).toContain("Execution template: request diagnosis")
+  })
+
   test("enforces the US UniTrace boundary outside rollout and router eligibility", () => {
     const id = "b4f287bb-9256-4bcc-af2b-37b4f55c79ab"
     const text = `检查美国站点请求 ${id} 的接入参数\nregion: us`
