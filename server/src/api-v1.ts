@@ -135,6 +135,7 @@ export function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | unde
     toolResultReadOnly: raw.toolResultReadOnly === true,
     knowledgeReadOnly: raw.knowledgeReadOnly === true,
     stopDocumentationLookupAfterMiss: raw.stopDocumentationLookupAfterMiss === true,
+    protectBashSecrets: raw.protectBashSecrets === true,
     maxToolResultReadCalls: Number.isInteger(raw.maxToolResultReadCalls)
       ? Math.max(
         EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN,

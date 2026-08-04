@@ -1,5 +1,6 @@
 import { Hono } from "hono"
 
+import { sanitizeResponseText } from "./a2a-redaction"
 import { distillLoop, getLoop, listLoops, patchLoopMeta, type LoopMeta } from "./loops"
 import { getSession, peekSession, readHistoryFromDisk } from "./session"
 import {
@@ -214,7 +215,7 @@ export function sanitizeHistoryForEvaluation(messages: unknown[]): unknown[] {
   for (const entry of messages) {
     if (!isRecord(entry) || !["user", "assistant", "result"].includes(String(entry.type))) continue
     if (entry.type === "result") {
-      const result = boundedText(entry.result, 16_000)
+      const result = sanitizeResponseText(boundedText(entry.result, 16_000))
       if (result) sanitized.push({ type: "result", result })
       continue
     }
@@ -223,7 +224,10 @@ export function sanitizeHistoryForEvaluation(messages: unknown[]): unknown[] {
     if (role !== "user" && role !== "assistant") continue
     const rawContent = entry.message.content
     if (typeof rawContent === "string") {
-      sanitized.push({ type: entry.type, message: { role, content: rawContent.slice(0, 16_000) } })
+      sanitized.push({
+        type: entry.type,
+        message: { role, content: sanitizeResponseText(rawContent.slice(0, 16_000)) },
+      })
       continue
     }
     if (!Array.isArray(rawContent)) continue
@@ -231,7 +235,7 @@ export function sanitizeHistoryForEvaluation(messages: unknown[]): unknown[] {
     for (const block of rawContent) {
       if (!isRecord(block)) continue
       if (block.type === "text") {
-        const text = boundedText(block.text, 16_000)
+        const text = sanitizeResponseText(boundedText(block.text, 16_000))
         if (text) content.push({ type: "text", text })
       } else if (role === "assistant" && block.type === "tool_use") {
         const id = boundedText(block.id, 200)
@@ -243,7 +247,7 @@ export function sanitizeHistoryForEvaluation(messages: unknown[]): unknown[] {
           content.push({
             type: "tool_result",
             tool_use_id: toolUseId,
-            content: block.content,
+            content: redactEvaluationValue(block.content),
           })
         }
       }
@@ -255,6 +259,18 @@ export function sanitizeHistoryForEvaluation(messages: unknown[]): unknown[] {
     })
   }
   return sanitized
+}
+
+const EVALUATION_SECRET_KEY_RE = /(?:^|_)(?:api_?key|access_?key|auth|credential|password|secret|token)(?:_|$)/i
+
+function redactEvaluationValue(value: unknown): unknown {
+  if (typeof value === "string") return sanitizeResponseText(value.slice(0, 16_000))
+  if (Array.isArray(value)) return value.slice(0, 100).map(redactEvaluationValue)
+  if (!isRecord(value)) return value
+  return Object.fromEntries(Object.entries(value).map(([key, item]) => [
+    key,
+    EVALUATION_SECRET_KEY_RE.test(key) ? "[redacted]" : redactEvaluationValue(item),
+  ]))
 }
 
 function boundedText(value: unknown, maxLength: number): string {

@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { prepareA2ATurn } from "./a2a"
+import { isolateCiReportTurn, prepareA2ATurn } from "./a2a"
 
 describe("prepareA2ATurn", () => {
   test("injects the complete CI failed-case contract for 研小喵", () => {
@@ -20,10 +20,45 @@ describe("prepareA2ATurn", () => {
     expect(prepared.routing.rolloutPercent).toBe(0)
     expect(prepared.route?.params.ciReportFile).toBe(report)
     expect(prepared.route?.params.workspaceId).toBe("670185ef")
-    expect(prepared.route?.executionPolicy?.allowedToolCapabilities).toEqual(["trace_request"])
+    expect(prepared.route?.executionPolicy?.allowedToolCapabilities).toEqual([])
+    expect(prepared.route?.executionPolicy?.deniedToolCapabilities).toContain("trace_request")
+    expect(prepared.route?.executionPolicy?.protectBashSecrets).toBe(true)
     expect(prepared.text).toContain("complete CI report failed-case diagnosis")
     expect(prepared.text).toContain("Do not stop after the first batch of four")
     expect(prepared.text).toContain("Do not invoke STAROps")
+  })
+
+  test("isolates each explicit CI report from unrelated A2A conversation history", () => {
+    const report = "unici_chimp_nightly_chat-ms_unici-v2-glm-5.2-ci-for-modelcicd_20260804_202608031600-ed31.yaml"
+    const parsed = {
+      text: `诊断：https://dashscope-spectrum.alibaba-inc.com/console/devops/ci-summary/detail?cnm=${report}&wid=670185ef`,
+      source: "aone-ai",
+      contextId: "shared-group-context",
+      sessionId: "old-loop-id",
+      rawMetadata: { source: "aone-ai" },
+      importParts: [],
+    }
+    const prepared = prepareA2ATurn(parsed, { profiles: ["sre"] })
+    const isolated = isolateCiReportTurn(parsed, prepared, "5844ee6c-336a-49c4-88a2-d2e6394733db")
+
+    expect(isolated.contextId).toBe("ctx_ci_5844ee6c-336a-49c4-88a2-d2e6394733db")
+    expect(isolated.sessionId).toBeUndefined()
+    expect(isolated.rawMetadata).toMatchObject({
+      parentContextId: "shared-group-context",
+      parentSessionId: "old-loop-id",
+    })
+  })
+
+  test("keeps ordinary routed turns in their caller context", () => {
+    const parsed = {
+      text: "查询 qwen3.7-plus 的可用性",
+      source: "aone-ai",
+      contextId: "shared-group-context",
+      importParts: [],
+    }
+    const prepared = prepareA2ATurn(parsed, { profiles: ["sre"] })
+
+    expect(isolateCiReportTurn(parsed, prepared, "turn-id")).toBe(parsed)
   })
 
   test("does not force incomplete pipeline diagnosis without a report reference", () => {
