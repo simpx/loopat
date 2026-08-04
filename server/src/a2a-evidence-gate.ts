@@ -1,12 +1,19 @@
 import type { A2AExecutionRoute } from "./a2a-execution-router"
 import { isDocumentationLookupMiss, isKnowledgeReader, toolCapability } from "./turn-execution-policy"
 import { extractCuratedKnowledgeEvidence } from "./a2a-knowledge-evidence"
+import {
+  isCanonicalPtuApiRequestQueryInput,
+  ptuApiRequestQueryRequestId,
+  summarizePtuTraceEvidence,
+  type PtuTraceTriage,
+} from "./a2a-ptu-triage"
 
 type ToolEvidence = {
   name: string
   input?: unknown
   output?: unknown
   ok?: boolean
+  truncated?: boolean
 }
 
 export type A2AEvidenceSummary = {
@@ -32,6 +39,7 @@ export type A2AEvidenceSummary = {
   documentedParameters: string[]
   knowledgeIdentifiers: string[]
   knowledgeRemediationSignals: string[]
+  ptuTraceTriage: PtuTraceTriage
 }
 
 export type A2AAnswerGateResult = {
@@ -46,8 +54,8 @@ const RUNTIME_TOOL_RE = /(?:(?:trace_(?:request|query)|uni_trace)|sls_query|depl
 const OFFICIAL_SOURCE_RE = /(?:https?:\/\/)?(?:help\.aliyun\.com|www\.alibabacloud\.com\/help|aliyun\.com\/product|dashscope\.aliyuncs\.com)\b/i
 const SUCCESS_RE = /\b(?:success|succeeded|completed|complete|ok|normal|passed|200|2\d\d)\b/i
 const FAILURE_RE = /\b(?:429|5\d\d|failed|failure|error|timeout|timed[_ -]?out|throttl|ratequota|burst(?:rate)?|allocationquota|reject(?:ed|_reason)?|cancelled|disconnect)\b/i
-const CAUSE_FIELD_RE = /^(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|status_?code|status_?name|diagnosis|responsibility)$/i
-const CAUSAL_FIELD_RE = /^(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|diagnosis)$/i
+const CAUSE_FIELD_RE = /^(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|status_?code|status_?name|retried_status_(?:code|name)|diagnosis|responsibility)$/i
+const CAUSAL_FIELD_RE = /^(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|retried_status_(?:code|name)|diagnosis)$/i
 const RESPONSIBILITY_FIELD_RE = /^(?:responsibility|responsible_?(?:party|component)|initiated_?by|caused_?by|owner)$/i
 const RECOMMENDATION_FIELD_RE = /^(?:next_?action|recommendation|remediation|suggestion)$/i
 
@@ -65,6 +73,9 @@ const PARAMETER_IDENTIFIER_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gi
 const TECHNICAL_IDENTIFIER_RE = /\b(?:x-[a-z0-9]+(?:-[a-z0-9]+)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+|[a-z][a-z0-9]+(?:-[a-z0-9]+)+)\b/gi
 const REMEDIATION_CLAIM_RE = /(?:(?:建议|下一步|处理方式|修复方式|解决方式|需要|应当|应该).{0,160}|请\s*)(?:检查|确认|开通|启用|关闭|移除|删除|替换|重签|重新签名|调整|修改|配置|核对)(?:.{0,120}(?:权限|请求头|header|签名|令牌|token|地域|region|配置|参数))?/is
 const KNOWLEDGE_MISS_RE = /(?:no matches found|no files found|not found|没有匹配|未找到|不存在|无法读取|permission denied|enoent)/i
+const PTU_UNCERTAIN_ANSWER_RE = /(?:(?:无法|不能|不可|尚不能|未能|证据不足).{0,36}(?:确认|判断)?.{0,24}溢出|溢出.{0,36}(?:无法|不能|不可|尚不能|未能|证据不足)|cannot\s+confirm.{0,36}overflow|insufficient\s+evidence.{0,36}overflow)/i
+const PTU_NO_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?)?.{0,16}(?:未|没有|无)(?:发生)?(?:到)?(?:共享池)?溢出|(?:did\s+not|no)\s+overflow)/i
+const PTU_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?).{0,20}(?:已|发生)?(?:到)?(?:共享池)?溢出|(?:已|发生了?|存在).{0,12}(?:到)?(?:共享池)?溢出|overflowed?\s+to\s+(?:the\s+)?shared)/i
 const GENERIC_TECHNICAL_IDENTIFIERS = new Set([
   "fast_mode",
   "merge_log",
@@ -136,6 +147,58 @@ function normalizeAnswerClaims(text: string): string {
     .replace(/<\/?[^>]+>/g, " ")
     .replace(/[*_~`>#]/g, "")
     .replace(/[ \t]+/g, " ")
+}
+
+function ptuAnswerOutcomeClaim(text: string): PtuTraceTriage["outcome"] | undefined {
+  if (PTU_UNCERTAIN_ANSWER_RE.test(text)) return "cannot_confirm"
+  if (PTU_NO_OVERFLOW_ANSWER_RE.test(text)) return "confirmed_no_overflow"
+  if (PTU_OVERFLOW_ANSWER_RE.test(text)) return "confirmed_overflow"
+  return undefined
+}
+
+function isExactPtuApiRequestQuery(
+  record: ToolEvidence,
+  expectedRequestIds: string[],
+  expectedWorkspaceId?: string,
+): boolean {
+  if (!/sls_query$/i.test(record.name) || !isCanonicalPtuApiRequestQueryInput(record.input)) return false
+  const requestId = ptuApiRequestQueryRequestId(record.input)?.toLowerCase()
+  if (expectedRequestIds.length > 0 && !expectedRequestIds.some((id) => id.toLowerCase() === requestId)) return false
+  if (expectedWorkspaceId) {
+    const workspaceId = (record.input as Record<string, unknown>).workspace_id
+    if (workspaceId !== expectedWorkspaceId) return false
+  }
+  return true
+}
+
+function combinedPtuTraceTriage(
+  records: ToolEvidence[],
+  expectedRequestIds: string[],
+  expectedWorkspaceId?: string,
+): PtuTraceTriage {
+  const classified = records.map((record) => {
+    const apiRequestLog = isExactPtuApiRequestQuery(record, expectedRequestIds, expectedWorkspaceId)
+    return {
+      apiRequestLog,
+      summary: summarizePtuTraceEvidence(record.output, apiRequestLog ? "api_request_log" : "trace"),
+    }
+  })
+  const summaries = classified.map(({ summary }) => summary)
+  const decisionSummaries = classified
+    .filter(({ apiRequestLog }, index) => apiRequestLog && records[index]?.truncated !== true)
+    .map(({ summary }) => summary)
+  const ptuRouteMarker = summaries.some((summary) => summary.ptuRouteMarker)
+  const sharedPoolMarker = summaries.some((summary) => summary.sharedPoolMarker)
+  // Even an explicit-looking field in Trace is not enough for this route:
+  // PTU overflow and no-overflow decisions must come from ds-api-req.
+  const explicitOverflowMarker = decisionSummaries.some((summary) => summary.explicitOverflowMarker)
+  const explicitNoOverflowMarker = decisionSummaries.some((summary) => summary.explicitNoOverflowMarker)
+  const outcome = ptuRouteMarker && explicitOverflowMarker && !explicitNoOverflowMarker
+    ? "confirmed_overflow"
+    : ptuRouteMarker && explicitNoOverflowMarker && !explicitOverflowMarker
+      ? "confirmed_no_overflow"
+      : "cannot_confirm"
+  return { ptuRouteMarker, sharedPoolMarker, explicitOverflowMarker, explicitNoOverflowMarker, outcome }
 }
 
 function isFailureValue(value: unknown): boolean {
@@ -332,10 +395,11 @@ export class A2AEvidenceCollector {
       input: existing?.input,
       output: record.output,
       ok: record.ok === true,
+      truncated: record.truncated === true,
     })
   }
 
-  summarize(): A2AEvidenceSummary {
+  summarize(expectedPtuRequestIds: string[] = [], expectedPtuWorkspaceId?: string): A2AEvidenceSummary {
     const records = [...this.calls.values()]
     const successful = records.filter((record) => record.ok)
     const hasTraceCall = records.some((record) => TRACE_TOOL_RE.test(record.name))
@@ -365,6 +429,9 @@ export class A2AEvidenceCollector {
       inspected.terminalObservations.forEach((observation) => terminalObservations.add(observation))
     }
     const traceText = traceRecords.map((record) => safeString(record.output)).join("\n")
+    // PTU route topology comes from Trace, while the authoritative fallback
+    // decision and cause come from the exact ds-api-req sls_query row.
+    const ptuTraceTriage = combinedPtuTraceTriage(runtimeRecords, expectedPtuRequestIds, expectedPtuWorkspaceId)
     const hasTraceEvidence = traceRecords.length > 0
     const traceSuccessOnly = hasTraceEvidence
       && SUCCESS_RE.test(traceText)
@@ -423,6 +490,7 @@ export class A2AEvidenceCollector {
       documentedParameters,
       knowledgeIdentifiers,
       knowledgeRemediationSignals,
+      ptuTraceTriage,
     }
   }
 }
@@ -492,6 +560,22 @@ function safeFallback(
   evidence: A2AEvidenceSummary,
   reasons: string[],
 ): string {
+  if (reasons.some((reason) => reason.startsWith("ptu_overflow_claim_"))) {
+    const triage = evidence.ptuTraceTriage
+    if (triage.outcome === "confirmed_overflow") {
+      return "精确请求日志包含 PTU fallback 决策，因此确认已溢出到共享池。"
+    }
+    if (triage.outcome === "confirmed_no_overflow") {
+      return "精确请求日志包含 PTU fallback=0 决策，因此确认未溢出到共享池。"
+    }
+    const routeMarker = triage.ptuRouteMarker
+      ? "已观察到可核验的 PTU 路由标记"
+      : "未观察到可核验的 PTU 路由标记"
+    const sharedMarker = triage.sharedPoolMarker
+      ? "；同时出现了共享池路由标记，但没有显式的溢出关联"
+      : ""
+    return `${routeMarker}${sharedMarker}，但缺少精确 ds-api-req PTU 行中的 fallback 决策，因此当前证据无法确认该请求是否溢出到共享池。`
+  }
   if (reasons.includes("required_runtime_tool_not_called")) {
     return "这次没有查到请求的调用情况，因此暂时无法判断具体原因。"
   }
@@ -526,7 +610,7 @@ export function applyA2AAnswerEvidenceGate(
   route: A2AExecutionRoute | undefined,
   collector: A2AEvidenceCollector,
 ): A2AAnswerGateResult {
-  const evidence = collector.summarize()
+  const evidence = collector.summarize(route?.params.requestIds ?? [], route?.params.workspaceId)
   if (!route || !answer.trim()) return { text: answer, action: "pass", reasons: [], evidence }
 
   const normalizedClaims = normalizeAnswerClaims(answer)
@@ -549,6 +633,18 @@ export function applyA2AAnswerEvidenceGate(
     (parameter) => !evidence.documentedParameters.includes(parameter),
   )
   const reasons: string[] = []
+  const ptuAnswerClaim = route.intent === "quota_request_diagnosis"
+    ? ptuAnswerOutcomeClaim(normalizedClaims)
+    : undefined
+  if (
+    ptuAnswerClaim
+    && ptuAnswerClaim !== "cannot_confirm"
+    && ptuAnswerClaim !== evidence.ptuTraceTriage.outcome
+  ) {
+    reasons.push(evidence.ptuTraceTriage.outcome === "cannot_confirm"
+      ? "ptu_overflow_claim_without_explicit_decision"
+      : "ptu_overflow_claim_conflicts_with_trace")
+  }
   const requiredCapability = route.executionPolicy?.requiredInitialToolCapability
   if (
     requiredCapability
@@ -556,9 +652,12 @@ export function applyA2AAnswerEvidenceGate(
   ) {
     reasons.push("required_runtime_tool_not_called")
   }
-  const diagnosisIntent = ["request_diagnosis", "model_availability", "ttft_comparison", "throttling_analysis", "mixed"].includes(route.intent)
+  const diagnosisIntent = ["request_diagnosis", "quota_request_diagnosis", "model_availability", "ttft_comparison", "throttling_analysis", "mixed"].includes(route.intent)
   const downstreamObservationWithoutRoot = evidence.terminalObservations.length > 0
     && !evidence.hasUpstreamCallerRootEvidence
+  const confirmedPtuFallbackCause = route.intent === "quota_request_diagnosis"
+    && evidence.ptuTraceTriage.outcome === "confirmed_overflow"
+    && !responsibility
 
   if (
     diagnosisIntent
@@ -584,6 +683,10 @@ export function applyA2AAnswerEvidenceGate(
     diagnosisIntent
     && downstreamObservationWithoutRoot
     && (definiteCause || unsupportedLikelyCause || responsibility)
+    // retried_status_* is the PTU attempt's direct rejection cause. A sibling
+    // ClientDisconnect/LastPacketFailure does not require caller-root evidence
+    // unless the answer also assigns responsibility for that disconnect.
+    && !confirmedPtuFallbackCause
   ) {
     reasons.push("downstream_observation_without_upstream_root")
   }

@@ -102,6 +102,21 @@ describe("routeA2ATurn", () => {
     )).toContain("Call uni_trace before any other tool")
   })
 
+  test("keeps explicit unified Bailian PTU questions on the UniTrace contract", () => {
+    const id = "15ace74a-18a0-4f65-aadb-7d9e7c31f947"
+    const route = routeA2ATurn(`排查百炼应用 PTU overflow，request_id=${id}`, {
+      skillId: "bailian_app_mcp_agent_diagnose",
+      cardName: "Bailian-SRE",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.prompt).toContain("Bailian application, MCP and Agent diagnosis")
+    expect(route.prompt).not.toContain("per-request PTU, quota and shared-pool diagnosis")
+    expect(route.executionPolicy?.requiredInitialToolCapability).toBe("uni_trace")
+    expect(route.executionPolicy?.label).toBe("a2a-route:sre-diagnostics:request_diagnosis:bailian-unitrace")
+  })
+
   test("routes structured US request diagnosis through UniTrace only", () => {
     const id = "b4f287bb-9256-4bcc-af2b-37b4f55c79ab"
     const route = routeA2ATurn(`诊断美国区域百炼调用异常的原因
@@ -226,6 +241,73 @@ describe("routeA2ATurn", () => {
     expect(route.intent).toBe("request_diagnosis")
     expect(route.mode).toBe("fast_path")
     expect(route.params.requestIds).toEqual([id])
+  })
+
+  test("routes a PTU shared-pool request through Trace plus exact ds-api-req triage", () => {
+    const id = "15ace74a-18a0-4f65-aadb-7d9e7c31f947"
+    const route = routeA2ATurn(`诊断 request_id=${id} 对应请求是否溢出到了共享池，请提供溢出判断依据和路由路径分析。`, {
+      skillId: "quota_throttling_diagnose",
+      cardName: "Bailian-SRE",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("quota_request_diagnosis")
+    expect(route.mode).toBe("fast_path")
+    expect(route.params.requestIds).toEqual([id])
+    expect(route.prompt).toContain("per-request PTU, quota and shared-pool diagnosis")
+    expect(route.prompt).toContain("fast_mode=true and merge_log=true")
+    expect(route.prompt).toContain("coexisting ptu-chat/tpm-chat nodes")
+    expect(route.executionPolicy?.requiredInitialToolCapability).toBe("trace_request")
+    expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: true, merge_log: true })
+    expect(route.prompt).toContain("logstore=ds-api-req")
+    expect(route.prompt).toContain('query=request_id: "<current-id>"')
+    expect(route.prompt).toContain("any matching fallback_retry_count>0 confirms fallback/overflow")
+    expect(route.prompt).toContain("server derives a narrow window from verified Trace span time")
+    expect(route.prompt).toContain("14-day maximum query window")
+    expect(route.prompt).toContain("retried_status_code and retried_status_name")
+    expect(route.prompt).toContain("does not prove the configured strategy was enable")
+    expect(route.prompt).toContain("Reserve the second current-loop tool-result read for sls_query")
+    expect(route.executionPolicy?.label).toBe("a2a-route:sre-diagnostics:quota_request_diagnosis")
+  })
+
+  test("extracts a structured workspace for the PTU ds-api-req lookup", () => {
+    const route = routeA2ATurn(`诊断 request_id=15ace74a-18a0-4f65-aadb-7d9e7c31f947 是否 PTU 溢出\n- workspace_id: 670185ef`, {
+      cardName: "Bailian-SRE",
+    })
+
+    expect(route.intent).toBe("quota_request_diagnosis")
+    expect(route.params.workspaceId).toBe("670185ef")
+    expect(route.prompt).toContain('"workspaceId":"670185ef"')
+  })
+
+  test("keeps aggregate model throttling separate from per-request PTU triage", () => {
+    const aggregate = routeA2ATurn("分析 qwen-plus PTU 限流", {
+      skillId: "quota_throttling_diagnose",
+      cardName: "Bailian-SRE",
+    })
+    const missingRequest = routeA2ATurn("PTU 429 为什么没有溢出共享池？", {
+      skillId: "quota_throttling_diagnose",
+      cardName: "Bailian-SRE",
+    })
+
+    expect(aggregate.intent).toBe("throttling_analysis")
+    expect(aggregate.mode).toBe("fast_path")
+    expect(missingRequest.intent).toBe("quota_request_diagnosis")
+    expect(missingRequest.mode).toBe("slow_path")
+    expect(missingRequest.missingParams).toEqual(["request_id"])
+    expect(missingRequest.executionPolicy?.requiredInitialToolCapability).toBeUndefined()
+    expect(missingRequest.prompt).toContain("Do not call a diagnostic tool")
+  })
+
+  test("does not force an unrelated quota-card request into PTU triage", () => {
+    const id = "48cc5885-c66f-9084-9a3a-36f536d12f71"
+    const route = routeA2ATurn(`排查请求 ${id} 的普通 429 限流原因`, {
+      skillId: "quota_throttling_diagnose",
+      cardName: "Bailian-SRE",
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: false, merge_log: true })
   })
 
   test("records API Key ID as a requested diagnostic field", () => {

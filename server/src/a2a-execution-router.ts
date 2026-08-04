@@ -1,6 +1,7 @@
 export type A2AExecutionIntent =
   | "model_availability"
   | "request_diagnosis"
+  | "quota_request_diagnosis"
   | "ttft_comparison"
   | "throttling_analysis"
   | "product_behavior"
@@ -21,6 +22,7 @@ export type A2AExecutionRoute = {
     models: string[]
     requestIds: string[]
     regions: string[]
+    workspaceId?: string
     skillId?: string
     cardName?: string
     timeRange?: string
@@ -286,6 +288,16 @@ function extractRegions(text: string): string[] {
   return unique(candidates.filter(isKnownRegion))
 }
 
+function extractWorkspaceId(text: string): string | undefined {
+  const candidates = [
+    ...extractLabeledValues(text, "workspace_id"),
+    ...extractLabeledValues(text, "workspaceId"),
+    ...extractLabeledValues(text, "workspace id"),
+    ...extractLabeledValues(text, "workspace"),
+  ]
+  return unique(candidates.map((value) => value.trim()).filter((value) => /^[a-z0-9][a-z0-9_-]{3,127}$/i.test(value)))[0]
+}
+
 function extractRequestedFields(text: string): string[] {
   const fields: string[] = []
   if (/(?:api\s*key|apikey)(?:\s*(?:id|编号))?/i.test(text)) fields.push("api_key_id")
@@ -414,6 +426,24 @@ function classify(text: string, requestIds: string[], skillId: string | undefine
     return { intent: "mixed", confidence: 0.96 }
   }
 
+  const ptuRoutingQuestion = has(
+    "ptu",
+    "ptu-chat",
+    "tpm-chat",
+    "共享池",
+    "shared pool",
+    "shared_pool",
+    "溢出",
+    "overflow",
+    "service_tier",
+  )
+  if (
+    (requestIds.length > 0 && ptuRoutingQuestion)
+    || (ptuRoutingQuestion && has("共享池", "shared pool", "shared_pool", "溢出", "overflow"))
+  ) {
+    return { intent: "quota_request_diagnosis", confidence: requestIds.length > 0 ? 0.99 : 0.94 }
+  }
+
   // Strong request semantics beat coarse Agent Card skill ids. Customer-facing
   // cards intentionally keep skills broad, so a service_status_check turn may
   // still ask for throttling or TTFT diagnostics.
@@ -450,6 +480,7 @@ function missingFor(intent: A2AExecutionIntent, models: string[], requestIds: st
     case "model_availability":
       return [...(models.length ? [] : ["model"]), ...(timeRange ? [] : ["time_range"])]
     case "request_diagnosis":
+    case "quota_request_diagnosis":
       return requestIds.length ? [] : ["request_id"]
     case "ttft_comparison":
       return models.length ? [] : ["model"]
@@ -548,6 +579,18 @@ Execution template: request diagnosis
 9. Stop when the current question is answered or when the trace-first plus exact-row absence condition is established. Separate facts from inference.
 ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `,
+  quota_request_diagnosis: `
+Execution template: per-request PTU, quota and shared-pool diagnosis
+0. Trace-first invariant: for every extracted request_id/x-request-id, first call spectrum-mcp trace_request with fast_mode=true and merge_log=true. A UUID-shaped request_id is valid input. Use Trace only to establish topology/request time and obtain a trusted workspace_id when it is not already present in structured input.
+1. After Trace, make exactly one targeted spectrum-mcp sls_query with project=${DEFAULT_SLS_PROJECT}, region=${DEFAULT_SLS_REGION}, logstore=${API_REQUEST_LOGSTORE}, limit=20 and reverse=true. Use search mode query=request_id: "<current-id>" AND NOT replicated: "true" AND NOT replicated_v2: "true" exactly; do not use full-text variants, SQL aggregation, another logstore or another region. Always include from_epoch/to_epoch: the server derives a narrow window from verified Trace span time when available, otherwise it enforces the 14-day maximum query window printed below. Never omit, recalculate or replace those bounds.
+2. workspace_id for sls_query must come from extracted structured input, Trace or trusted object metadata. Never guess or reuse a personal default. If it is unavailable after the single compact Trace projection, stop with cannot confirm and name the missing workspace_id as the blocker.
+3. Use exact ds-api-req PTU rows as the decision source: x-dashscope-inner-model-type=PTU_BASE_MODEL_FOR_USER confirms PTU; any matching fallback_retry_count>0 confirms fallback/overflow. fallback_retry_count=0 confirms no overflow only when no matching PTU row has a positive count. fallback_service_id identifies the public-pool target. A similarly named counter in Trace is not decisive.
+4. Read overflow_strategy from x-dashscope-inner-model-meta.ptu_limit when present. If ptu_limit/overflow_strategy is absent, report the strategy as unknown: fallback_retry_count>0 proves that fallback happened but does not prove the configured strategy was enable. Read retried_status_code and retried_status_name as the PTU-side rejection and overflow root cause. Explain observed values directly; for example Throttling.UserInputToken/UserOutputToken is PTU token-capacity pressure, while InternalError.* indicates a PTU deployment/internal failure. Do not invent an unobserved TPM cause.
+5. If overflow_strategy=disable but fallback_retry_count>0, flag an abnormal configuration/routing violation. If strategy=enable and fallback occurred, distinguish a normal capacity-triggered overflow from an internal-error-triggered abnormal overflow. Analyze the final status separately because retried_status_* describes the rejected PTU attempt, not the public-pool result.
+6. Do not infer overflow or successful delivery from coexisting ptu-chat/tpm-chat nodes, temporal adjacency or a later Success node. Do not call trace_query or a second trace_request in place of ds-api-req.
+7. Return one of: confirmed overflow, confirmed no overflow, or cannot confirm. Cite fallback_retry_count, fallback_service_id, retried_status_code/name and overflow_strategy from the decisive row when present. If exact ds-api-req PTU rows are missing or incomplete, keep the conclusion cannot confirm and state the precise missing field.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
+`,
   ttft_comparison: `
 Execution template: TTFT comparison
 1. Call spectrum-mcp sls_query against ${DEFAULT_SLS_PROJECT}/${DEFAULT_SLS_REGION}. Use the verified TTFT field for the selected log source; state the logstore, field and unit.
@@ -612,6 +655,15 @@ Execution template: customer-safe request diagnosis
 6. Separate facts from inference. For retry questions, only discuss retry/fallback if the safe wrapper summary includes it.
 7. If the wrapper reports an authentication/permission error, request header, signature, region-scoped token, configuration or parameter and the customer answer will recommend a remediation, run one exact Grep for the returned error/header/parameter under /loopat/context/knowledge, then Read at most one exact matching file. This separate knowledge budget is two calls total. The Trace establishes the runtime failure; curated knowledge may support only the remediation.
 8. If no matching knowledge entry is found, report the confirmed runtime error but say that the specific remediation is unverified. Do not guess that a permission must be opened, a header removed, a token replaced or a region changed.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
+`,
+  quota_request_diagnosis: `
+Execution template: customer-safe per-request PTU, quota and shared-pool diagnosis
+1. Call the customer-safe trace_request wrapper for every request_id with fast_mode=true and merge_log=true. Do not call raw sls_query.
+2. A raw Trace topology is not authoritative for PTU overflow. Confirm overflow only when a customer-safe wrapper returns the redacted equivalents of the exact PTU ds-api-req fields: PTU model type, fallback_retry_count and fallback target; use its redacted retried_status classification for the cause.
+3. retry_count, a Trace-local fallback_retry_count, coexisting ptu-chat/tpm-chat routes, timing adjacency, or a later Success result is insufficient. Absence of a shared-pool node is not proof of no overflow.
+4. Raw sls_query remains forbidden. If no customer-safe wrapper exposes the PTU routing-decision fields, return "cannot confirm with the available customer-safe evidence" and stop; do not substitute another Trace lookup.
+5. Return the conclusion, the redacted decision fields that support it, and one next action. Do not expose raw rows, logstore names, query text or infrastructure identifiers.
 ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `,
   ttft_comparison: `
@@ -694,6 +746,9 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
   const now = new Date()
   const nowEpoch = Math.floor(now.getTime() / 1000)
   const nowCst = formatCst(now)
+  const quotaSlsRange = route.intent === "quota_request_diagnosis" && route.audience !== "customer"
+    ? `Exact ds-api-req fallback lookup bound: from_epoch=${nowEpoch - 14 * 86_400}, to_epoch=${nowEpoch}. This is the tool's 14-day maximum query window. The server replaces it with a narrow Trace-derived window when span time is available; never omit or recalculate the time bound.`
+    : ""
   const resolvedRelativeRange = resolveRelativeRange(route.params.timeRange, now)
   const resolvedAbsoluteRange = resolveAbsoluteTimestamp(route.params.timeRange)
   const usUnitraceOnly = isUsRequest(route.params.requestIds, route.params.regions)
@@ -711,10 +766,15 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     : toolAccessGuidance(route.audience, route.intent, usUnitraceOnly)
   const toolResultGuidance = bailianUnifiedDiagnosis
     ? "Consume Spectrum MCP results directly from the tool response. Filesystem result inspection is disabled for this skill; narrow oversized evidence with fast uni_trace plus one specifically justified sls_query."
+    : route.intent === "quota_request_diagnosis" && route.audience !== "customer"
+    ? `If the compact Trace result is saved because it is too large, use exactly one current-loop jq projection to extract all node app/model/status/span values plus any workspace_id/workspace, request time, service_tier, subtype and PTU marker fields. Do not inspect an individual Trace node and do not spend the second read on Trace details; the Trace cannot establish PTU overflow.
+Reserve the second current-loop tool-result read for sls_query if its result is saved. Project only rows[].request_id, request_attr, fallback_retry_count, fallback_service_id, retried_status_code, retried_status_name, status_code, status_name, model and service/deployment fields in one jq call. Do not probe keys or inspect another file. The two reads are a shared hard budget across Trace and ds-api-req.`
     : `If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
 The current-loop tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. Make that second and final query return the selected node's status, app, model, span, ops and first 10 raw log entries in one projection; do not guess log field names and never query keys afterward. After the second current-loop tool-result Bash/Read/Grep/Glob call, stop inspecting Trace files even if some projected fields are null or the result is denied. The separate two-call /loopat/context/knowledge budget remains available only when the routed execution template requires remediation evidence; otherwise answer immediately. Attempting another Trace-result read only adds latency.`
   const audience = audienceBoundary(route.audience)
-  const missing = route.missingParams.length
+  const missing = route.intent === "quota_request_diagnosis" && route.missingParams.includes("request_id")
+    ? "Missing parameter: request_id. Do not call a diagnostic tool and do not reuse an identifier from an earlier turn. State that a complete current request_id is required for PTU/shared-pool route diagnosis."
+    : route.missingParams.length
     ? `Missing parameters: ${route.missingParams.join(", ")}. Infer them only when the user supplied an unambiguous relative value; otherwise use the safest documented default and disclose it.`
     : "All required routing parameters were extracted. Do not re-discover them from prior turns."
   return `[Loopat A2A execution policy]
@@ -725,6 +785,7 @@ ${audience}
 Routing timestamp: epoch=${nowEpoch}; ${A2A_DIAGNOSTIC_TIME_ZONE}=${nowCst}. For relative ranges, derive from_epoch/to_epoch from this timestamp exactly once. Do not apply an additional timezone offset to epoch values, and do not print a converted clock range unless it has been verified against these values.
 Treat unzoned SLS clock fields such as begin_time and time as ${A2A_DIAGNOSTIC_TIME_ZONE}; do not relabel them as UTC.
 ${resolvedRelativeRange ?? resolvedAbsoluteRange ?? ""}
+${quotaSlsRange}
 ${missing}
 Do not use AskUserQuestion: the A2A caller cannot answer interactively.
 ${toolGuidance}
@@ -748,6 +809,7 @@ function executionPolicyFor(
   audience: A2AExecutionAudience,
   usUnitraceOnly = false,
   bailianUnifiedDiagnosis = false,
+  hasRequestId = false,
 ): A2AExecutionRoute["executionPolicy"] {
   if (intent === "general" && !usUnitraceOnly) return undefined
   const profile = diagnosticProfileFor(audience)
@@ -806,6 +868,11 @@ function executionPolicyFor(
           requiredInitialToolCapability: "uni_trace",
           requiredInitialToolInput: { region_id: "us", fast_mode: false },
         }
+      : intent === "quota_request_diagnosis" && hasRequestId
+      ? {
+          requiredInitialToolCapability: "trace_request",
+          requiredInitialToolInput: { fast_mode: true, merge_log: true },
+        }
       : intent === "request_diagnosis" || mixed
       ? {
           requiredInitialToolCapability: "trace_request",
@@ -826,6 +893,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
   const models = extractModels(text)
   const requestIds = extractRequestIds(text)
   const regions = extractRegions(text)
+  const workspaceId = extractWorkspaceId(text)
   const requestedFields = extractRequestedFields(text)
   const timeRange = extractTimeRange(text)
   const audience = inferAudience(context)
@@ -838,10 +906,18 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
   // Some Agent Card clients select the unified skill but omit skillId from the
   // A2A message. Fail closed to the same contract when the dedicated internal
   // card plus its structured category/component semantics identify that route.
-  const bailianUnifiedDiagnosis = isBailianUnifiedDiagnosis(text, requestIds, {
+  const bailianUnifiedDiagnosisRequested = isBailianUnifiedDiagnosis(text, requestIds, {
     skillId,
     cardName: context.cardName,
-  }) && !usUnitraceOnly
+  })
+  // The dedicated Bailian route is an explicit Agent Card contract. Keep its
+  // intent aligned with the UniTrace evidence policy even when the question
+  // contains PTU/overflow terms that would otherwise select quota triage.
+  if (bailianUnifiedDiagnosisRequested) {
+    intent = "request_diagnosis"
+    confidence = 0.99
+  }
+  const bailianUnifiedDiagnosis = bailianUnifiedDiagnosisRequested && !usUnitraceOnly
   const missingParams = missingFor(intent, models, requestIds, timeRange)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
@@ -857,13 +933,20 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
       models,
       requestIds,
       regions,
+      ...(workspaceId ? { workspaceId } : {}),
       ...(requestedFields.length ? { requestedFields } : {}),
       ...(skillId ? { skillId } : {}),
       ...(context.cardName ? { cardName: context.cardName } : {}),
       timeRange,
     },
     missingParams,
-    executionPolicy: executionPolicyFor(intent, audience, usUnitraceOnly, bailianUnifiedDiagnosis),
+    executionPolicy: executionPolicyFor(
+      intent,
+      audience,
+      usUnitraceOnly,
+      bailianUnifiedDiagnosis,
+      requestIds.length > 0,
+    ),
   }
   return { ...base, prompt: buildPrompt(text, base) }
 }

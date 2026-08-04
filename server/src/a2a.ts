@@ -40,6 +40,7 @@ import {
 import { detectSecretsInText } from "./secret-detector"
 import { recordEvent } from "./tool-events"
 import { A2A_POLICY_NO_PROGRESS_CODE } from "./turn-execution-policy"
+import { A2A_REQUIRED_CAPABILITY_UNAVAILABLE_CODE } from "./mcp-capability-preflight"
 
 const A2A_PROTOCOL_VERSION = "0.3.0"
 const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 10001}`
@@ -950,6 +951,37 @@ async function* loopbackTurn(
   const ev = flush(); if (ev) yield ev
 }
 
+/**
+ * The public loop SSE intentionally caps tool results at 2 KB. The A2A
+ * evidence gate runs as the authenticated loop owner, so it can hydrate a
+ * truncated event through the bounded tool-detail endpoint before deciding
+ * whether a diagnosis is supported. If the detail endpoint still reports
+ * truncation, the collector keeps that marker and rejects decisive evidence.
+ */
+async function hydrateTruncatedToolResult(
+  loopId: string,
+  data: Record<string, unknown>,
+  callerAuth: string,
+): Promise<Record<string, unknown>> {
+  if (data.truncated !== true || typeof data.tool_use_id !== "string") return data
+  try {
+    const res = await fetch(
+      `${SELF_BASE}/api/v1/loops/${encodeURIComponent(loopId)}/tools/${encodeURIComponent(data.tool_use_id)}`,
+      { headers: { authorization: callerAuth } },
+    )
+    if (!res.ok) return data
+    const detail = await res.json() as Record<string, unknown>
+    return {
+      ...data,
+      output: detail.output,
+      ok: detail.ok,
+      truncated: detail.truncated === true,
+    }
+  } catch {
+    return data
+  }
+}
+
 function extractAssistantText(d: any): string | null {
   if (!d || d.type !== "assistant") return null
   const content = d.message?.content
@@ -959,6 +991,10 @@ function extractAssistantText(d: any): string | null {
 }
 
 export function normalizeA2AExecutionError(message: string): string {
+  if (message.includes(A2A_REQUIRED_CAPABILITY_UNAVAILABLE_CODE)) {
+    const capability = message.match(/capability=([A-Za-z0-9_.-]+)/)?.[1] ?? "所需诊断"
+    return `诊断能力暂不可用：当前 Loop 未连接或未暴露 ${capability} 能力。本次未启动无证据排查，也不输出技术根因；请检查 Spectrum MCP 配置与认证后重试。`
+  }
   if (!message.includes(A2A_POLICY_NO_PROGRESS_CODE)) return message
   if (message.includes(`${A2A_POLICY_NO_PROGRESS_CODE}:before_evidence`)) {
     return "诊断执行异常：未成功取得 Trace 证据，本次不输出技术根因。问题已记录，请重试或转研发处理。"
@@ -1173,8 +1209,9 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           semanticProgress?.onToolCall(ev.data)
           evidenceCollector.onToolCall(ev.data)
         } else if (ev.event === "tool_result") {
-          semanticProgress?.onToolResult(ev.data)
-          evidenceCollector.onToolResult(ev.data)
+          const evidenceData = await hydrateTruncatedToolResult(loopId, ev.data, callerAuth)
+          semanticProgress?.onToolResult(evidenceData)
+          evidenceCollector.onToolResult(evidenceData)
           await emitProgress(semanticProgress?.takeEvidenceProgress() ?? null)
         } else if (ev.event === "sdk_message") {
           const t = extractAssistantText(ev.data); if (t) fallbackText = t
@@ -1233,7 +1270,9 @@ async function runSendTurnIntoStore(
     )) {
       if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
       else if (ev.event === "tool_call") evidenceCollector.onToolCall(ev.data)
-      else if (ev.event === "tool_result") evidenceCollector.onToolResult(ev.data)
+      else if (ev.event === "tool_result") {
+        evidenceCollector.onToolResult(await hydrateTruncatedToolResult(loopId, ev.data, callerAuth))
+      }
       else if (ev.event === "sdk_message") {
         const t = extractAssistantText(ev.data); if (t) fallbackText = t
         const e = resultError(ev.data); if (e) errMsg = e

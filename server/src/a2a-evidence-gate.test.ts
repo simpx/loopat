@@ -27,9 +27,10 @@ function addTool(
   input: unknown,
   output: unknown,
   ok = true,
+  truncated = false,
 ) {
   collector.onToolCall({ tool_use_id: id, tool, input })
-  collector.onToolResult({ tool_use_id: id, ok, output })
+  collector.onToolResult({ tool_use_id: id, ok, output, truncated })
 }
 
 describe("A2A answer evidence gate", () => {
@@ -708,5 +709,280 @@ describe("A2A answer evidence gate", () => {
     expect(evidence.hasAuthoritativeKnowledgeEvidence).toBe(true)
     expect(evidence.knowledgeIdentifiers).not.toContain("batching-backend")
     expect(evidence.knowledgeIdentifiers).not.toContain("qwen3.6-plus")
+  })
+
+  test("downgrades a definite no-overflow claim when Trace has no explicit negative decision", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-ptu-unknown",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-ptu-unknown", fast_mode: true, merge_log: true },
+      { service_tier: "ptu_reserved", nodes: [{ app: "ptu-chat", status: "Success" }] },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "诊断结论：确认未溢出到共享池，因为 Trace 中没有共享池节点。",
+      route("quota_request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("ptu_overflow_claim_without_explicit_decision")
+    expect(result.evidence.ptuTraceTriage.outcome).toBe("cannot_confirm")
+    expect(result.text).toContain("无法确认")
+    expect(result.text).not.toContain("确认未溢出")
+  })
+
+  test("does not accept a Trace-only no-overflow field without ds-api-req", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-ptu-no-overflow",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-ptu-no-overflow", fast_mode: true, merge_log: true },
+      { service_tier: "ptu_reserved", overflowed_to_shared_pool: false },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "结论：确认未溢出到共享池；依据是 overflowed_to_shared_pool=false。",
+      route("quota_request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.evidence.ptuTraceTriage.outcome).toBe("cannot_confirm")
+    expect(result.text).toContain("ds-api-req")
+  })
+
+  test("passes a no-overflow conclusion backed by the exact ds-api-req PTU row", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-ptu-route",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-ptu-no-overflow", fast_mode: true, merge_log: true },
+      { service_tier: "ptu_reserved", app: "ptu-chat" },
+    )
+    addTool(
+      collector,
+      "sls-ptu-no-overflow",
+      "mcp__spectrum-mcp__sls_query",
+      {
+        workspace_id: "670185ef",
+        project: "dashscope-all-region-prod",
+        region: "cn-beijing",
+        logstore: "ds-api-req",
+        query: 'request_id: "request-ptu-no-overflow" AND NOT replicated: "true" AND NOT replicated_v2: "true"',
+      },
+      {
+        rows: [{
+          request_attr: '{"x-dashscope-inner-model-type":"PTU_BASE_MODEL_FOR_USER"}',
+          fallback_retry_count: 0,
+        }],
+      },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "结论：确认未溢出到共享池；依据是 ds-api-req fallback_retry_count=0。",
+      route("quota_request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.ptuTraceTriage.outcome).toBe("confirmed_no_overflow")
+  })
+
+  test("passes an overflow conclusion backed by ds-api-req fallback and cause fields", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-ptu-overflow",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-ptu-overflow", fast_mode: true, merge_log: true },
+      { app: "ptu-chat", status: "Success", sibling_status: "ClientDisconnect" },
+    )
+    addTool(
+      collector,
+      "sls-ptu-overflow",
+      "mcp__spectrum-mcp__sls_query",
+      {
+        workspace_id: "670185ef",
+        project: "dashscope-all-region-prod",
+        region: "cn-beijing",
+        logstore: "ds-api-req",
+        query: 'request_id: "request-ptu-overflow" AND NOT replicated: "true" AND NOT replicated_v2: "true"',
+      },
+      {
+        rows: [{
+          request_attr: '{"x-dashscope-inner-model-type":"PTU_BASE_MODEL_FOR_USER"}',
+          fallback_retry_count: 1,
+          fallback_service_id: "v-public-pool",
+          retried_status_code: 429,
+          retried_status_name: "Throttling.UserOutputToken",
+        }],
+      },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "结论：确认已溢出到共享池；根因是 PTU 侧 retried_status_name=Throttling.UserOutputToken。",
+      route("quota_request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.ptuTraceTriage.outcome).toBe("confirmed_overflow")
+  })
+
+  test("accepts a positive PTU row even when the same request has fallback=0 downstream rows", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-ptu-multi-row",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-ptu-multi-row", fast_mode: true, merge_log: true },
+      { app: "ptu-chat", status: "Success" },
+    )
+    const requestAttr = '{"x-dashscope-inner-model-type":"PTU_BASE_MODEL_FOR_USER"}'
+    addTool(
+      collector,
+      "sls-ptu-multi-row",
+      "mcp__spectrum-mcp__sls_query",
+      {
+        workspace_id: "670185ef",
+        project: "dashscope-all-region-prod",
+        region: "cn-beijing",
+        logstore: "ds-api-req",
+        query: 'request_id: "request-ptu-multi-row" AND NOT replicated: "true" AND NOT replicated_v2: "true"',
+      },
+      { rows: [
+        { request_attr: requestAttr, fallback_retry_count: 0 },
+        {
+          request_attr: requestAttr,
+          fallback_retry_count: 1,
+          fallback_service_id: "v-public-pool",
+          retried_status_code: 429,
+          retried_status_name: "Throttling.UserOutputToken",
+        },
+        { request_attr: requestAttr, fallback_retry_count: 0 },
+      ] },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "结论：确认已溢出到共享池；PTU 侧为 Throttling.UserOutputToken。",
+      route("quota_request_diagnosis"),
+      collector,
+    )
+    expect(result.action).toBe("pass")
+    expect(result.evidence.ptuTraceTriage.outcome).toBe("confirmed_overflow")
+  })
+
+  test("does not accept a canonical request-log decision from a truncated event", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-ptu-truncated",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-ptu-truncated", fast_mode: true, merge_log: true },
+      { app: "ptu-chat" },
+    )
+    addTool(
+      collector,
+      "sls-ptu-truncated",
+      "mcp__spectrum-mcp__sls_query",
+      {
+        workspace_id: "670185ef",
+        project: "dashscope-all-region-prod",
+        region: "cn-beijing",
+        logstore: "ds-api-req",
+        query: 'request_id: "request-ptu-truncated" AND NOT replicated: "true" AND NOT replicated_v2: "true"',
+      },
+      { rows: [{
+        request_attr: '{"x-dashscope-inner-model-type":"PTU_BASE_MODEL_FOR_USER"}',
+        fallback_retry_count: 1,
+      }] },
+      true,
+      true,
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "结论：确认已溢出到共享池。",
+      route("quota_request_diagnosis"),
+      collector,
+    )
+    expect(result.action).toBe("downgrade")
+    expect(result.evidence.ptuTraceTriage.outcome).toBe("cannot_confirm")
+  })
+
+  test("does not accept a canonical request-log row for a different routed request or workspace", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-ptu-target",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-ptu-target", fast_mode: true, merge_log: true },
+      { app: "ptu-chat" },
+    )
+    addTool(
+      collector,
+      "sls-ptu-wrong-target",
+      "mcp__spectrum-mcp__sls_query",
+      {
+        workspace_id: "wrong-workspace",
+        project: "dashscope-all-region-prod",
+        region: "cn-beijing",
+        logstore: "ds-api-req",
+        query: 'request_id: "request-ptu-other" AND NOT replicated: "true" AND NOT replicated_v2: "true"',
+      },
+      { rows: [{
+        request_attr: '{"x-dashscope-inner-model-type":"PTU_BASE_MODEL_FOR_USER"}',
+        fallback_retry_count: 1,
+      }] },
+    )
+    const targetRoute = route("quota_request_diagnosis")
+    targetRoute.params.requestIds = ["request-ptu-target"]
+    targetRoute.params.workspaceId = "expected-workspace"
+
+    const result = applyA2AAnswerEvidenceGate("结论：确认已溢出到共享池。", targetRoute, collector)
+    expect(result.action).toBe("downgrade")
+    expect(result.evidence.ptuTraceTriage.outcome).toBe("cannot_confirm")
+  })
+
+  test("does not accept PTU fallback fields from a non-canonical SLS query", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-ptu-wrong-logstore",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-ptu-wrong-logstore", fast_mode: true, merge_log: true },
+      { app: "ptu-chat" },
+    )
+    addTool(
+      collector,
+      "sls-ptu-wrong-logstore",
+      "mcp__spectrum-mcp__sls_query",
+      {
+        workspace_id: "670185ef",
+        project: "dashscope-all-region-prod",
+        region: "cn-beijing",
+        logstore: "ds-ms-info",
+        query: 'request_id: "request-ptu-wrong-logstore" AND NOT replicated: "true" AND NOT replicated_v2: "true"',
+      },
+      {
+        rows: [{
+          request_attr: '{"x-dashscope-inner-model-type":"PTU_BASE_MODEL_FOR_USER"}',
+          fallback_retry_count: 1,
+        }],
+      },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "结论：确认已溢出到共享池。",
+      route("quota_request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.evidence.ptuTraceTriage.outcome).toBe("cannot_confirm")
   })
 })

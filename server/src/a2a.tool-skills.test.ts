@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { a2aRouterRolloutBucket, agentCard, buildA2ALoopCreateBody, getOrCreateLoop, parseMessage, prepareA2ATurn } from "./a2a"
+import { a2aRouterRolloutBucket, agentCard, buildA2ALoopCreateBody, getOrCreateLoop, normalizeA2AExecutionError, parseMessage, prepareA2ATurn } from "./a2a"
 import type { A2AUserConfig } from "./config"
 
 const BASE = "https://example.test"
@@ -410,5 +410,18 @@ describe("prepareA2ATurn — settings gate", () => {
       if (previous === undefined) delete process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT
       else process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT = previous
     }
+  })
+})
+
+describe("A2A execution blockers", () => {
+  test("turns a missing routed MCP capability into a user-safe blocker", () => {
+    const message = normalizeA2AExecutionError(
+      "A2A_REQUIRED_CAPABILITY_UNAVAILABLE:capability=trace_request;reason=capability_not_exposed;servers=spectrum:connected",
+    )
+
+    expect(message).toContain("诊断能力暂不可用")
+    expect(message).toContain("trace_request")
+    expect(message).toContain("不输出技术根因")
+    expect(message).not.toContain("servers=")
   })
 })
