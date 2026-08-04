@@ -6,7 +6,7 @@ import { createBunWebSocket } from "hono/bun"
 import { existsSync } from "node:fs"
 import { execFile, execFileSync, spawn } from "node:child_process"
 import { promisify } from "node:util"
-import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, pinUnpinnedLoopDefaults, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll } from "./loops"
+import { listLoops, createLoop, getLoop, loopExists, patchLoopMeta, pinUnpinnedLoopDefaults, backfillAllMounts, ensureWorkspaceDirs, provisionUserPersonal, importPersonalFromRepo, setupPersonalViaProvider, listPersonalReposViaProvider, authenticateViaProvider, isPersonalFresh, ensureUiNotesWorktree, syncUiNotes, ffUpdateUiNotes, discardUiNotes, notesBehind, inspectPersonalDirty, syncPersonalToRemote, deletePersonalVault, pullPersonalFromRemote, pushPersonalToRemote, refreshPersonalDiskFromRemote, savePersonalDiskAndPush, ensureContextMounts, effectiveDriver, isDriver, distillLoop, listKnowledgeProposals, knowledgeProposalDiff, mergeKnowledgeProposal, discardKnowledgeProposal, pushKnowledgeProposal, isLocalProposal, inspectRepoSync, pullRepoFromRemote, pushRepoToRemote, ensureUserContext, listVaultPublicKeys, userOnboarding, submitOnboarding, dismissOnboarding, deviceFlowStart, deviceFlowPoll } from "./loops"
 import { getEphemeralHostPort, probePodman, stopAllWorkspaceContainers, ensureServeContainer, ensurePortProxyContainer, ensureSandboxImage, buildPodmanExecArgs, ensureContainer, containerName, startCniLeaseGc, startIdleContainerReaper, V_LOOP_WORKDIR } from "./podman"
 import { listLoopAgents } from "./compose"
 import { startMcpAuth, completeMcpAuth, probeOAuthSupport, evictOAuthProbe, parseBearerEnvName, mcpRequiredEnvs, parseTemplateVars, type OAuthSupport } from "./mcp-oauth"
@@ -59,7 +59,7 @@ import {
   personalReposDir,
   loopsDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, parseDefault, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, clampA2ARouterRolloutPercent, type ProviderConfig, type ModelEntry, type A2ASkill } from "./config"
+import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, parseDefault, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, clampA2ARouterRolloutPercent, type PersonalConfigDisk, type ProviderConfig, type ModelEntry, type A2ASkill } from "./config"
 import type { ResponseRedactionPolicy } from "./a2a-redaction"
 import { queryUserTokenUsage, queryWorkspaceTokenUsage, queryDailyTokenUsage, queryLoopTokenUsage } from "./usage"
 import {
@@ -916,9 +916,7 @@ app.put("/api/settings/personal", requireAuth, async (c) => {
 // The resolved (secret) values are NEVER included — the UI sees structure
 // and existence only.
 
-app.get("/api/settings/personal/disk", requireAuth, async (c) => {
-  const userId = c.get("userId") as string
-  const disk = await readPersonalDiskRaw(userId)
+function personalDiskView(userId: string, disk: PersonalConfigDisk) {
   const refExists: Record<string, { kind: string; exists: boolean; varName?: string }> = {}
   if (disk.providers) {
     for (const [name, val] of Object.entries(disk.providers)) {
@@ -934,18 +932,49 @@ app.get("/api/settings/personal/disk", requireAuth, async (c) => {
       }
     }
   }
-  return c.json({ disk, refExists })
+  return { disk, refExists }
+}
+
+app.get("/api/settings/personal/disk", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const disk = await readPersonalDiskRaw(userId)
+  return c.json(personalDiskView(userId, disk))
+})
+
+// Settings opens with a remote refresh. Keep pull + read on the same backend
+// process so a load-balanced deployment cannot pull replica A and then return
+// replica B's stale checkout from a separate GET.
+app.post("/api/settings/personal/disk/refresh", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const refreshed = await refreshPersonalDiskFromRemote(userId)
+  return c.json({
+    ...personalDiskView(userId, refreshed.disk),
+    synced: refreshed.synced,
+    ...(refreshed.syncError ? { syncError: refreshed.syncError } : {}),
+    ...(refreshed.conflict ? { conflict: true } : {}),
+    ...(refreshed.files?.length ? { files: refreshed.files } : {}),
+  })
 })
 
 app.put("/api/settings/personal/disk", requireAuth, async (c) => {
   const userId = c.get("userId") as string
   const body = await c.req.json().catch(() => ({}))
-  // The rich Settings page writes providers/default through this endpoint.
-  // Pin legacy unfinished loops against the pre-write config first.
-  await pinUnpinnedLoopDefaults(userId)
-  const r = await savePersonalDisk(userId, body)
-  if (!r.ok) return c.json({ error: r.error }, 400)
-  return c.json({ ok: true })
+  // The rich Settings page writes providers/default here. Pull + save + push
+  // happen in one request so load balancing cannot split the write and push
+  // across two process-local personal checkouts.
+  const r = await savePersonalDiskAndPush(userId, body)
+  if (!r.ok) {
+    const status: Record<string, unknown> = { error: r.error }
+    if (r.conflict) { status.conflict = true; status.files = r.files }
+    if (r.needsPull) status.needsPull = true
+    return c.json(status, (r.conflict || r.needsPull) ? 409 : 400)
+  }
+  return c.json({
+    ok: true,
+    ...personalDiskView(userId, r.disk),
+    synced: r.synced,
+    message: r.message,
+  })
 })
 
 // A vault edit (api key, mcp secret, …) is committed locally but pushing is a

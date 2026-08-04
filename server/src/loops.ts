@@ -42,9 +42,9 @@ import {
   loopChatHistoryPath,
   loopKindClaudePath,
 } from "./paths"
-import type { RepoSpec } from "./config"
+import type { PersonalConfigDisk, RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
-import { clearPersonalCache, loadConfig, loadPersonalConfig, loadKnowledgeConfig, parseDefault, pickProvider, writeVaultEnv } from "./config"
+import { clearPersonalCache, loadConfig, loadPersonalConfig, loadKnowledgeConfig, parseDefault, pickProvider, readPersonalDiskRaw, savePersonalDisk, writeVaultEnv } from "./config"
 import { findUser, setInitialPassword } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
@@ -1045,7 +1045,6 @@ export async function submitOnboarding(
   }
   // Write provider-field edits (baseUrl / model) into the default provider.
   if (Object.keys(providerFields).length > 0) {
-    const { readPersonalDiskRaw, savePersonalDisk } = await import("./config")
     const disk = await readPersonalDiskRaw(userId)
     const def = (disk.providers?.default as string) || "anthropic"
     const p = { ...(disk.providers?.[def] as any) }
@@ -1970,6 +1969,119 @@ async function pushPersonalToRemoteUnlocked(
     return { ok: false, error: `push failed: ${stderr || e?.message || e}`, needsPull: true }
   }
   return { ok: true, message: c.committed ? "committed and pushed" : "pushed" }
+}
+
+async function personalRepoHasRemote(userId: string): Promise<boolean> {
+  const dir = personalDir(userId)
+  if (!existsSyncBase(join(dir, ".git"))) return false
+  try {
+    await execFileP("git", ["-C", dir, "remote", "get-url", "origin"])
+    return true
+  } catch {
+    return false
+  }
+}
+
+export type PersonalDiskRefreshResult = {
+  disk: PersonalConfigDisk
+  synced: boolean
+  syncError?: string
+  conflict?: boolean
+  files?: string[]
+}
+
+/**
+ * Pull the personal remote and read config.json in one process-local critical
+ * section. In a multi-process deployment, a separate pull request followed by
+ * a GET can hit two different checkouts and return stale settings.
+ *
+ * Sync is best-effort for reads: local-only installs still receive their local
+ * disk, while callers can surface syncError when a configured remote failed.
+ */
+export async function refreshPersonalDiskFromRemote(
+  userId: string,
+): Promise<PersonalDiskRefreshResult> {
+  return withPersonalRepoLock(userId, async () => {
+    const hasRemote = await personalRepoHasRemote(userId)
+    let syncError: string | undefined
+    let conflict: boolean | undefined
+    let files: string[] | undefined
+
+    if (hasRemote) {
+      const pulled = await pullPersonalFromRemoteUnlocked(userId)
+      if (pulled.ok) {
+        clearPersonalCache(userId)
+      } else {
+        syncError = pulled.error
+        conflict = pulled.conflict
+        files = pulled.files
+      }
+    }
+
+    const disk = await readPersonalDiskRaw(userId)
+    return {
+      disk,
+      synced: hasRemote && !syncError,
+      ...(syncError ? { syncError } : {}),
+      ...(conflict ? { conflict: true } : {}),
+      ...(files?.length ? { files } : {}),
+    }
+  })
+}
+
+export type PersonalDiskSaveResult =
+  | { ok: true; disk: PersonalConfigDisk; synced: boolean; message: string }
+  | { ok: false; error: string; conflict?: boolean; files?: string[]; needsPull?: boolean }
+
+/**
+ * Persist a structural personal-config patch and its git commit as one backend
+ * operation. Pulling first preserves unrelated changes made by another Loopat
+ * process; keeping pull + save + push under the same local lock prevents a
+ * request on this process from interleaving another personal-repo mutation.
+ */
+export async function savePersonalDiskAndPush(
+  userId: string,
+  patch: Partial<PersonalConfigDisk>,
+): Promise<PersonalDiskSaveResult> {
+  return withPersonalRepoLock(userId, async () => {
+    const hasRemote = await personalRepoHasRemote(userId)
+    if (hasRemote) {
+      const pulled = await pullPersonalFromRemoteUnlocked(userId)
+      if (!pulled.ok) {
+        return {
+          ok: false,
+          error: pulled.error,
+          ...(pulled.conflict ? { conflict: true } : {}),
+          ...(pulled.files?.length ? { files: pulled.files } : {}),
+        }
+      }
+      clearPersonalCache(userId)
+    }
+
+    // Freeze legacy loops against the pre-write default only after this
+    // process has caught up with the personal remote.
+    await pinUnpinnedLoopDefaults(userId)
+    const saved = await savePersonalDisk(userId, patch)
+    if (!saved.ok) return saved
+
+    if (!hasRemote) {
+      return {
+        ok: true,
+        disk: await readPersonalDiskRaw(userId),
+        synced: false,
+        message: "saved locally (no personal remote configured)",
+      }
+    }
+
+    const pushed = await pushPersonalToRemoteUnlocked(userId)
+    if (!pushed.ok) return pushed
+    return {
+      ok: true,
+      disk: await readPersonalDiskRaw(userId),
+      synced: true,
+      message: pushed.message,
+    }
+  })
 }
 
 export async function pushPersonalToRemote(

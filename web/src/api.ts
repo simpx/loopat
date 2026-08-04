@@ -1513,21 +1513,52 @@ export type PersonalConfigDisk = {
  */
 export type RefExistsMap = Record<string, { kind: string; exists: boolean; varName?: string }>
 
-export async function getPersonalDisk(): Promise<{ disk: PersonalConfigDisk; refExists: RefExistsMap } | null> {
-  const r = await apiFetch("/api/settings/personal/disk")
-  if (!r.ok) return null
-  return (await r.json()) as { disk: PersonalConfigDisk; refExists: RefExistsMap }
+export type PersonalDiskState = {
+  disk: PersonalConfigDisk
+  refExists: RefExistsMap
+  synced?: boolean
+  syncError?: string
 }
 
-export async function savePersonalDisk(patch: Partial<PersonalConfigDisk>): Promise<{ ok: boolean; error?: string }> {
+export async function getPersonalDisk(): Promise<PersonalDiskState | null> {
+  const r = await apiFetch("/api/settings/personal/disk")
+  if (!r.ok) return null
+  return (await r.json()) as PersonalDiskState
+}
+
+/** Pull and read in one request so both operations hit the same backend replica. */
+export async function refreshPersonalDisk(): Promise<PersonalDiskState | null> {
+  const r = await apiFetch("/api/settings/personal/disk/refresh", { method: "POST" })
+  if (!r.ok) return null
+  return (await r.json()) as PersonalDiskState
+}
+
+export async function savePersonalDisk(patch: Partial<PersonalConfigDisk>): Promise<
+  | ({ ok: true; synced: boolean; message?: string } & PersonalDiskState)
+  | { ok: false; error: string; conflict?: boolean; files?: string[]; needsPull?: boolean }
+> {
   const r = await apiFetch("/api/settings/personal/disk", {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(patch),
   })
   const j = await r.json().catch(() => ({}))
-  if (!r.ok) return { ok: false, error: j.error ?? `save failed (${r.status})` }
-  return { ok: true }
+  if (!r.ok) {
+    return {
+      ok: false,
+      error: j.error ?? `save failed (${r.status})`,
+      conflict: j.conflict,
+      files: j.files,
+      needsPull: j.needsPull,
+    }
+  }
+  return {
+    ok: true,
+    disk: j.disk,
+    refExists: j.refExists,
+    synced: !!j.synced,
+    message: j.message,
+  }
 }
 
 /**

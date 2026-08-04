@@ -8,6 +8,8 @@ import { test, expect, describe, beforeAll, afterAll } from "bun:test"
 import { mkdir, rm, writeFile } from "node:fs/promises"
 import { existsSync } from "node:fs"
 import { join } from "node:path"
+import { execFile } from "node:child_process"
+import { promisify } from "node:util"
 
 process.env.LOOPAT_HOME ??= `/tmp/loopat-api-settings-${process.pid}`
 process.env.PORT = "0"
@@ -22,6 +24,7 @@ await writeFile(join(HOME, "config.json"), JSON.stringify({
 
 const { app } = await import("../src/index")
 const {
+  personalDir,
   personalLoopatDir,
   personalLoopatConfigPath,
   personalVaultEnvPath,
@@ -32,8 +35,11 @@ const { clearPersonalCache, loadPersonalConfig, saveWorkspaceConfig } = await im
 
 const USER = "settest"
 const MEMBER = "setmember"
+const SYNC_USER = "setsync"
 let COOKIE = ""
 let MEMBER_COOKIE = ""
+let SYNC_COOKIE = ""
+const execFileP = promisify(execFile)
 
 async function authed(): Promise<Record<string, string>> {
   return { Cookie: `${COOKIE_NAME}=${COOKIE}` }
@@ -42,9 +48,11 @@ async function authed(): Promise<Record<string, string>> {
 beforeAll(async () => {
   try { await createUser({ id: USER, password: "test1234" }) } catch {}
   try { await createUser({ id: MEMBER, password: "test1234" }) } catch {}
+  try { await createUser({ id: SYNC_USER, password: "test1234" }) } catch {}
   await activateUser(MEMBER)
   COOKIE = createSession(USER)
   MEMBER_COOKIE = createSession(MEMBER)
+  SYNC_COOKIE = createSession(SYNC_USER)
   await mkdir(personalLoopatDir(USER), { recursive: true })
   await mkdir(personalLoopatDir(MEMBER), { recursive: true })
   await mkdir(personalVaultEnvsDir(USER, "default"), { recursive: true })
@@ -165,6 +173,98 @@ describe("PUT /api/settings/personal/disk — config.json structural patch", () 
     const j = JSON.parse(await Bun.file(personalLoopatConfigPath(USER)).text())
     expect(j.providers["new-one"].baseUrl).toBe("u")
     expect(j.providers.default).toBe("new-one")
+    const body = await r.json() as any
+    expect(body.synced).toBe(false)
+    expect(body.disk.providers["new-one"].model).toBe("m")
+  })
+
+  test("pulls, saves, pushes, and returns the post-push disk in one request", async () => {
+    const repo = personalDir(SYNC_USER)
+    const remote = join(HOME, "personal-remote.git")
+    await rm(repo, { recursive: true, force: true })
+    await mkdir(join(repo, ".loopat"), { recursive: true })
+    await writeFile(join(repo, ".loopat", "config.json"), JSON.stringify({
+      providers: {
+        default: "bailian/qwen3.7-plus",
+        bailian: {
+          baseUrl: "https://provider.example",
+          apiKey: "${BAILIAN_API_KEY}",
+          models: [{ id: "qwen3.7-plus" }],
+          maxContextTokens: 200_000,
+        },
+      },
+    }, null, 2) + "\n")
+    await execFileP("git", ["init", "--bare", remote])
+    await execFileP("git", ["-C", repo, "init", "-b", "main"])
+    await execFileP("git", ["-C", repo, "config", "user.name", "loopat-test"])
+    await execFileP("git", ["-C", repo, "config", "user.email", "loopat-test@example.com"])
+    await execFileP("git", ["-C", repo, "add", "."])
+    await execFileP("git", ["-C", repo, "commit", "-m", "initial"])
+    const initial = (await execFileP("git", ["-C", repo, "rev-parse", "HEAD"])).stdout.trim()
+    await execFileP("git", ["-C", repo, "remote", "add", "origin", remote])
+    await execFileP("git", ["-C", repo, "push", "-u", "origin", "main"])
+    await execFileP("git", ["--git-dir", remote, "symbolic-ref", "HEAD", "refs/heads/main"])
+
+    // Move the remote ahead from another checkout. The settings replica is now
+    // stale and must pull this unrelated field before applying the provider patch.
+    const other = join(HOME, "other-personal-checkout")
+    await execFileP("git", ["clone", remote, other])
+    await execFileP("git", ["-C", other, "config", "user.name", "other-loopat-test"])
+    await execFileP("git", ["-C", other, "config", "user.email", "other-loopat-test@example.com"])
+    const otherConfigPath = join(other, ".loopat", "config.json")
+    const otherConfig = JSON.parse(await Bun.file(otherConfigPath).text())
+    otherConfig.repos = [{ name: "upstream", git: "https://git.example/upstream.git" }]
+    await writeFile(otherConfigPath, JSON.stringify(otherConfig, null, 2) + "\n")
+    await execFileP("git", ["-C", other, "add", ".loopat/config.json"])
+    await execFileP("git", ["-C", other, "commit", "-m", "remote change"])
+    await execFileP("git", ["-C", other, "push", "origin", "main"])
+    clearPersonalCache(SYNC_USER)
+
+    const put = await app.request("/api/settings/personal/disk", {
+      method: "PUT",
+      headers: {
+        "content-type": "application/json",
+        Cookie: `${COOKIE_NAME}=${SYNC_COOKIE}`,
+      },
+      body: JSON.stringify({
+        providers: {
+          default: "bailian/qwen3.7-plus",
+          bailian: {
+            baseUrl: "https://provider.example",
+            apiKey: "${BAILIAN_API_KEY}",
+            models: [{ id: "qwen3.7-plus", maxContextTokens: 1_000_000 }],
+            maxContextTokens: 1_000_000,
+          },
+        },
+      }),
+    })
+    expect(put.status).toBe(200)
+    const saved = await put.json() as any
+    expect(saved.synced).toBe(true)
+    expect(saved.disk.providers.bailian.maxContextTokens).toBe(1_000_000)
+    expect(saved.disk.providers.bailian.models[0].maxContextTokens).toBe(1_000_000)
+    expect(saved.disk.repos).toEqual([{ name: "upstream", git: "https://git.example/upstream.git" }])
+
+    const remoteConfig = JSON.parse((await execFileP(
+      "git",
+      ["--git-dir", remote, "show", "main:.loopat/config.json"],
+    )).stdout)
+    expect(remoteConfig.providers.bailian.maxContextTokens).toBe(1_000_000)
+    expect(remoteConfig.repos).toEqual([{ name: "upstream", git: "https://git.example/upstream.git" }])
+
+    // Simulate another backend replica whose clean checkout is still at the
+    // pre-save commit. The combined refresh must fast-forward and read 1M on
+    // that same request instead of returning the stale 200k file.
+    await execFileP("git", ["-C", repo, "reset", "--hard", initial])
+    clearPersonalCache(SYNC_USER)
+    const refresh = await app.request("/api/settings/personal/disk/refresh", {
+      method: "POST",
+      headers: { Cookie: `${COOKIE_NAME}=${SYNC_COOKIE}` },
+    })
+    expect(refresh.status).toBe(200)
+    const refreshed = await refresh.json() as any
+    expect(refreshed.synced).toBe(true)
+    expect(refreshed.disk.providers.bailian.maxContextTokens).toBe(1_000_000)
   })
 
   test("removing a provider stays removed on the next GET", async () => {

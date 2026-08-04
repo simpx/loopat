@@ -299,6 +299,7 @@ type ApiModelProvider = {
 function modelContextWindow(provider: ProviderConfig, modelId?: string): number {
   const entry = modelId ? provider.models.find((m) => m.id === modelId) : undefined
   if (entry?.maxContextTokens && entry.maxContextTokens > 0) return entry.maxContextTokens
+  if (provider.maxContextTokens && provider.maxContextTokens > 0) return provider.maxContextTokens
   return 200_000
 }
 
