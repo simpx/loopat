@@ -12,6 +12,11 @@ export type TurnExecutionPolicy = {
   requiredInitialToolCapability?: string
   requiredInitialToolInput?: Record<string, unknown>
   stopDocumentationLookupAfterMiss?: boolean
+  /** Block shell commands that enumerate or print credential-bearing process
+   * environment. Routed turns may still reference one known env variable in a
+   * command (for example an Authorization header), but may not discover or
+   * echo the vault wholesale. */
+  protectBashSecrets?: boolean
   maxToolCalls?: number
   maxConsecutivePolicyDenials?: number
   effort?: "low" | "medium" | "high"
@@ -47,6 +52,40 @@ const SAFE_JQ_OPTIONS = new Set([
   "--slurp",
   "--sort-keys",
 ])
+
+const SECRET_ENV_NAME_RE = /(?:^|_)(?:API_?KEY|ACCESS_?KEY|AUTH|CREDENTIAL|PASSWORD|SECRET|TOKEN)(?:_|$)/i
+
+/** Detect shell shapes whose purpose is credential discovery/exposure rather
+ * than using one already-known credential for a read-only command. This is a
+ * focused guard, not a shell parser: the normal execution allowlist remains
+ * the outer boundary. */
+function bashSecretExposureDenial(input: unknown): string | null {
+  const command = inputStringField(input, "command")
+  if (!command) return null
+  if (/(?:^|[;&|()\s])(?:env|printenv)(?=$|[;&|()\s])/i.test(command)) {
+    return "Bash may not enumerate the process environment in this routed turn. Use the documented credential variable directly without printing it."
+  }
+  if (/(?:^|[;&|()\s])(?:set|export\s+-p|declare\s+-[A-Za-z]*[px]|compgen\s+(?:-[A-Za-z]*[ev]|--variables))(?=$|[;&|()\s])/i.test(command)) {
+    return "Bash may not enumerate shell variables or exported credentials in this routed turn."
+  }
+  if (
+    /\/proc\/(?:self|\d+)\/environ\b/i.test(command)
+    || /\b(?:os\.(?:environ|getenv)|process\.env|Bun\.env|Deno\.env|ENVIRON|getenv\s*\()/i.test(command)
+    || /(?:^|\W)%ENV(?:\W|$)/.test(command)
+  ) {
+    return "Bash may not inspect process environment storage in this routed turn."
+  }
+  if (/\b(?:echo|printf)\b[^\n]*(?:\$\{?)([A-Za-z_][A-Za-z0-9_]*)/i.test(command)) {
+    const names = [...command.matchAll(/\$\{?([A-Za-z_][A-Za-z0-9_]*)/g)].map((match) => match[1])
+    if (names.some((name) => SECRET_ENV_NAME_RE.test(name))) {
+      return "Bash may not print credential environment variables in this routed turn."
+    }
+  }
+  if (/\bcurl\b[^\n]*(?:^|\s)(?:-v|--verbose|--trace(?:-ascii)?)(?:\s|=|$)/i.test(command)) {
+    return "Verbose curl tracing is disabled because it can expose Authorization headers."
+  }
+  return null
+}
 
 export function toolCapability(toolName: string): string {
   if (!toolName.startsWith("mcp__")) return toolName
@@ -347,6 +386,10 @@ export function executionPolicyDenial(
   }
   if (policy.deniedToolCapabilities?.includes(capability)) {
     return `${capability} is not allowed by the current A2A execution policy. Use a customer-safe diagnostic capability or answer from collected evidence.`
+  }
+  if (policy.protectBashSecrets && toolName === "Bash") {
+    const denial = bashSecretExposureDenial(input)
+    if (denial) return denial
   }
   if (policy.knowledgeReadOnly && isKnowledgeAccessAttempt(toolName, input)) {
     if (policy.maxKnowledgeReadCalls !== undefined && policy.maxKnowledgeReadCalls <= 0) {

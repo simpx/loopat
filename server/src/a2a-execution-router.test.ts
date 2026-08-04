@@ -27,10 +27,15 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("modelctl runtime view")
     expect(route.prompt).toContain("Do not invoke STAROps")
     expect(route.executionPolicy?.allowedTools).toEqual(["Bash", "Read", "Grep", "Glob"])
-    expect(route.executionPolicy?.allowedToolCapabilities).toEqual(["trace_request"])
+    expect(route.executionPolicy?.allowedToolCapabilities).toEqual([])
+    expect(route.executionPolicy?.deniedToolCapabilities).toContain("trace_request")
+    expect(route.executionPolicy?.protectBashSecrets).toBe(true)
     expect(route.executionPolicy?.toolResultReadOnly).toBe(false)
     expect(route.executionPolicy?.effort).toBe("high")
     expect(route.executionPolicy?.deniedTools).toContain("Skill")
+    expect(route.executionPolicy?.deniedTools).toContain("TaskCreate")
+    expect(route.prompt).toContain("modelctl trace <request-id> --fast --merge-log")
+    expect(route.prompt).toContain("never call an MCP trace capability")
     expect(executionPolicyDenial(
       route.executionPolicy,
       "mcp__starops__diagnose",

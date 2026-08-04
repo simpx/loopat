@@ -16,6 +16,7 @@ describe("parseExecutionPolicy", () => {
         merge_log: true,
       },
       maxConsecutivePolicyDenials: 3,
+      protectBashSecrets: true,
     })
 
     expect(parsed).toMatchObject({
@@ -27,6 +28,7 @@ describe("parseExecutionPolicy", () => {
         merge_log: true,
       },
       maxConsecutivePolicyDenials: 3,
+      protectBashSecrets: true,
     })
   })
 

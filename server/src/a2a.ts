@@ -229,7 +229,7 @@ type ImportPart = {
   force?: boolean
 }
 
-type ParsedMsg = {
+export type ParsedMsg = {
   text: string
   contextId?: string
   sessionId?: string
@@ -436,7 +436,7 @@ export function parseMessage(params: any): ParsedMsg {
   }
 }
 
-type PreparedA2ATurn = {
+export type PreparedA2ATurn = {
   text: string
   route?: A2AExecutionRoute
   audience?: A2AExecutionAudience
@@ -562,6 +562,31 @@ export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA
     route,
     audience: route.audience,
     routing: { eligible: true, routed: true, rolloutPercent: percent, bucket, intent: route.intent, reason: "routed" },
+  }
+}
+
+/** A CI report diagnosis is a large, self-contained investigation. Reusing a
+ * group/chat context also replays unrelated historical tool results and can
+ * hit auto-compaction before the parser's trace plan is complete. Give every
+ * explicit report request a fresh A2A context; the caller receives this new
+ * contextId and can use it for report-specific follow-ups. */
+export function isolateCiReportTurn(
+  parsed: ParsedMsg,
+  prepared: PreparedA2ATurn,
+  turnId: string,
+): ParsedMsg {
+  const explicitReport = prepared.route?.intent === "ci_report_diagnosis"
+    && !!(prepared.route.params.ciReportUrl || prepared.route.params.ciReportFile)
+  if (!explicitReport) return parsed
+  return {
+    ...parsed,
+    contextId: `ctx_ci_${turnId}`,
+    sessionId: undefined,
+    rawMetadata: {
+      ...(parsed.rawMetadata ?? {}),
+      ...(parsed.contextId ? { parentContextId: parsed.contextId } : {}),
+      ...(parsed.sessionId ? { parentSessionId: parsed.sessionId } : {}),
+    },
   }
 }
 
@@ -1104,6 +1129,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
   const a2aCallerId = callerIdFromA2AMetadata(parsed.rawMetadata)
   console.log(`[a2a] message/stream metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"} caller_staff_id=${a2aCallerId ? "present" : "missing"}`)
   const prepared = prepareA2ATurn(parsed, cfg)
+  const executionParsed = isolateCiReportTurn(parsed, prepared, traceTurnId)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   return streamSSE(c, async (stream) => {
     const evidenceCollector = new A2AEvidenceCollector()
@@ -1116,7 +1142,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     let createdLoopId: string | undefined
     let resolvedContextId = parsed.contextId ?? ""
     try {
-      const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg, tokenId)
+      const { loopId, contextId } = await getOrCreateLoop(executionParsed, callerAuth, cfg, tokenId)
       const loopCallerId = await bindLoopCallerIdentity(loopId, a2aCallerId)
       createdLoopId = loopId
       resolvedContextId = contextId
@@ -1323,9 +1349,10 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
   const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
   const fromAoneAi = parsed.source === "aone-ai"
   const prepared = prepareA2ATurn(parsed, cfg)
+  const executionParsed = isolateCiReportTurn(parsed, prepared, traceTurnId)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   try {
-    const { loopId, contextId } = await getOrCreateLoop(parsed, callerAuth, cfg, tokenId)
+    const { loopId, contextId } = await getOrCreateLoop(executionParsed, callerAuth, cfg, tokenId)
     const loopCallerId = await bindLoopCallerIdentity(loopId, a2aCallerId)
 
     // ── Handle import data parts (before dev_turn) ────────────────────

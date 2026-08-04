@@ -46,6 +46,7 @@ export type A2AExecutionRoute = {
     requiredInitialToolCapability?: string
     requiredInitialToolInput?: Record<string, unknown>
     stopDocumentationLookupAfterMiss: boolean
+    protectBashSecrets?: boolean
     maxConsecutivePolicyDenials: number
     effort: "low" | "medium" | "high"
     label: string
@@ -585,8 +586,10 @@ function toolAccessGuidance(
   if (intent === "ci_report_diagnosis") {
     return [
       "Use modelctl and the read-only Spectrum CI report APIs through Bash to obtain the complete report and failed-case facts. Use the mounted /loopat/context/knowledge/tools/ci_report_summary.py parser instead of manually recounting a large report.",
-      "For request evidence, use either spectrum-mcp trace_request or modelctl trace with fast and merge-log semantics. Do not call both for the same sample unless the first result is incomplete.",
+      "For request evidence, use only `modelctl trace <request-id> --fast --merge-log` with its default compact table output. Never add `-o json` and never call an MCP trace capability on this route; raw Trace JSON exhausts the turn context before all batches finish.",
+      "Execute one parser batch at a time with up to four modelctl processes in parallel. Save each compact table under /tmp, update the ledger, then continue to the next batch.",
       "Do not invoke STAROps, any starops MCP capability, raw SLS, web search, helper agents or write-capable CI commands for this diagnosis.",
+      "Never enumerate or print environment variables. A documented credential variable may be referenced directly in an Authorization header, but its value must not be echoed, grepped or included in notes/output.",
     ].join("\n")
   }
   if (intent === "product_behavior" || intent === "integration_config") {
@@ -628,7 +631,7 @@ Execution template: complete CI report failed-case diagnosis
 1. Parse the exact cnm and wid from the supplied Spectrum report URL. Fetch the complete report; do not infer the pipeline-run name from the filename and do not treat the top-level pipeline status as the test verdict. When a pipeline run is known, modelctl ci view <run> --report -o json may provide run metadata, but it does not replace the complete report.
 2. Read /loopat/context/knowledge/docs/cicd/README.md and run python3 /loopat/context/knowledge/tools/ci_report_summary.py on the downloaded report JSON. Copy stage_totals, warnings, diagnostic_families, trace_plan and trace_plan_coverage from parser output; do not manually recount them.
 3. Build a coverage ledger for every reported functional, performance, stability and effective/accuracy stage. Distinguish failed, incomplete/not reported and passed. Enumerate every diagnostic family, failing job and monitor family, including entries without request IDs.
-4. Execute the complete trace_plan in batch order. A batch may contain at most four independent traces, but four is not a global trace limit: continue through every batch until each traceable diagnostic family, failing job and monitor family is covered. Use either trace_request(request_id, fast_mode=true, merge_log=true) or modelctl trace <request-id> --fast --merge-log for each planned sample. Do not trace every duplicate case when one trace covers the same normalized diagnostic family, but never omit a distinct family or failing job.
+4. Execute the complete trace_plan in batch order. A batch may contain at most four independent traces, but four is not a global trace limit: continue through every batch until each traceable diagnostic family, failing job and monitor family is covered. Use only modelctl trace <request-id> --fast --merge-log with the default compact table output; never use -o json or an MCP Trace call. Run up to four modelctl processes concurrently, save their table outputs under /tmp, update the coverage ledger, and then start the next batch. Do not trace every duplicate case when one trace covers the same normalized diagnostic family, but never omit a distinct family or failing job.
 5. For each family, record the last normal layer, first abnormal layer, direct error evidence, excluded causes and one of confirmed_root, boundary_only, unknown or untraced. A successful HTTP/Trace, terminal 500, ClientDisconnect, timeout, large input or one request is insufficient by itself to confirm a code root cause.
 6. Only after Trace identifies the responsible layer, extract dependent_deployments runtime name/version from the report, resolve component commits with modelctl runtime view <runtime-name> <runtime-version> --commits -o json, and compare only relevant components with a comparable green run. Without a green baseline, commit diff or code evidence, keep code attribution probable/unknown.
 7. Audit accuracy/effective failures separately. Do not attribute an accuracy drop to configured concurrency limits without observed concurrency pressure plus a controlled same-case A/B recovery. Do not call a missing performance baseline a performance regression.
@@ -913,13 +916,17 @@ function executionPolicyFor(
     return {
       allowedSkills: [],
       allowedTools: ["Bash", "Read", "Grep", "Glob"],
-      allowedToolCapabilities: ["trace_request"],
-      deniedToolCapabilities: ["sls_query", "trace_query", "uni_trace"],
+      allowedToolCapabilities: [],
+      deniedToolCapabilities: ["sls_query", "trace_request", "trace_query", "uni_trace"],
       deniedTools: [
         "AskUserQuestion",
         "Agent",
         "Task",
+        "TaskCreate",
+        "TaskGet",
+        "TaskList",
         "TaskOutput",
+        "TaskUpdate",
         "SendMessage",
         "Skill",
         "WebSearch",
@@ -934,6 +941,7 @@ function executionPolicyFor(
       knowledgeReadOnly: false,
       maxKnowledgeReadCalls: 0,
       stopDocumentationLookupAfterMiss: false,
+      protectBashSecrets: true,
       maxConsecutivePolicyDenials: 3,
       effort: "high",
       label: `a2a-route:${profile}:${intent}`,

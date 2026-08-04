@@ -123,6 +123,33 @@ describe("executionPolicyDenial", () => {
     expect(executionPolicyDenial(customerPolicy, "mcp__spectrum-ops-mcp-server__sls_query", {}, 2)).toContain("not allowed")
   })
 
+  test("blocks credential discovery and printing while allowing direct credential use", () => {
+    const guarded: TurnExecutionPolicy = {
+      allowedTools: ["Bash"],
+      protectBashSecrets: true,
+    }
+    const denied = [
+      "env | grep TOKEN",
+      "printenv MCP_SPECTRUM_TOKEN",
+      "cat /proc/self/environ",
+      "python3 -c 'import os; print(os.environ)'",
+      "python3 -c 'import os; print(os.getenv(\"MCP_SPECTRUM_TOKEN\"))'",
+      "awk 'BEGIN { print ENVIRON[\"MCP_SPECTRUM_TOKEN\"] }'",
+      "echo ${MCP_SPECTRUM_TOKEN}",
+      "curl -v https://example.test",
+      "curl --trace-ascii /tmp/trace https://example.test",
+    ]
+    for (const command of denied) {
+      expect(executionPolicyDenial(guarded, "Bash", { command }, 1)).not.toBeNull()
+    }
+    expect(executionPolicyDenial(guarded, "Bash", {
+      command: "curl -fsS -H 'Authorization: Bearer ${MCP_SPECTRUM_TOKEN}' https://example.test -o /tmp/report.json",
+    }, 1)).toBeNull()
+    expect(executionPolicyDenial(guarded, "Bash", {
+      command: "modelctl trace 46ca614c-35be-9e4d-ac00-af4c0f146896 --fast --merge-log",
+    }, 2)).toBeNull()
+  })
+
   test("requires a compact trace call before any result or knowledge read", () => {
     const traceFirst: TurnExecutionPolicy = {
       allowedTools: ["Bash", "Read", "Grep"],
