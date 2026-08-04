@@ -34,6 +34,17 @@ describe("A2A semantic progress", () => {
     expect(message).not.toMatch(/UniTrace|SLS|Trace/)
   })
 
+  test("sets expectations for complete CI failed-case coverage", () => {
+    const ciRoute = route([])
+    ciRoute.intent = "ci_report_diagnosis"
+    ciRoute.params.ciReportFile = "unici_chimp_manual_example.yaml"
+
+    const message = buildA2AStartProgress(ciRoute)
+    expect(message).toContain("CI 报告中的全部失败 case 和根因")
+    expect(message).toContain("生成失败族覆盖计划")
+    expect(message).toContain("预计需要约 5～15 分钟")
+  })
+
   test("waits for all tool results and summarizes safe evidence categories", () => {
     const progress = new A2AProgressTracker(true)
     progress.onToolCall({ tool_use_id: "tool-1", tool: "mcp__spectrum-mcp__trace_request" })

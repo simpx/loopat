@@ -18,6 +18,8 @@ function diagnosisSubject(route?: A2AExecutionRoute): string {
   switch (route?.intent) {
     case "request_diagnosis":
       return requestCount > 1 ? `${requestCount} 个请求的异常情况` : "这个请求的异常情况"
+    case "ci_report_diagnosis":
+      return "CI 报告中的全部失败 case 和根因"
     case "quota_request_diagnosis":
       return requestCount > 1 ? `${requestCount} 个请求的 PTU 与共享池路由` : "这个请求的 PTU 与共享池路由"
     case "model_availability":
@@ -47,6 +49,8 @@ function initialDirection(route?: A2AExecutionRoute): string {
   switch (route?.intent) {
     case "request_diagnosis":
       return "会先查看请求的调用链路和返回状态。"
+    case "ci_report_diagnosis":
+      return "会先读取完整报告、生成失败族覆盖计划，再逐批核对请求链路与 runtime 版本。"
     case "quota_request_diagnosis":
       return "会先定位调用链路，再从精确请求日志核对 PTU 溢出决策和原因。"
     case "model_availability":
@@ -68,6 +72,7 @@ function initialDirection(route?: A2AExecutionRoute): string {
 
 function estimatedDuration(route?: A2AExecutionRoute): string {
   const requestCount = route?.params.requestIds.length ?? 0
+  if (route?.intent === "ci_report_diagnosis") return "约 5～15 分钟"
   if (["request_diagnosis", "quota_request_diagnosis"].includes(route?.intent ?? "") && requestCount > 5) return "约 3～8 分钟"
   if (["request_diagnosis", "quota_request_diagnosis"].includes(route?.intent ?? "") && requestCount > 1) return "约 2～5 分钟"
   if (route) return "约 1～3 分钟"

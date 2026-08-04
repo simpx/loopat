@@ -3,6 +3,62 @@ import { routeA2ATurn } from "./a2a-execution-router"
 import { executionPolicyDenial } from "./turn-execution-policy"
 
 describe("routeA2ATurn", () => {
+  test("routes Spectrum CI report URLs to complete failed-case diagnosis", () => {
+    const reportFile = "unici_chimp_nightly_chat-ms_unici-v2-glm-5.2-ci-for-modelcicd_20260804_202608031600-ed31.yaml"
+    const reportUrl = `https://dashscope-spectrum.alibaba-inc.com/console/devops/ci-summary/detail?spm=test&cnm=${reportFile}&wid=670185ef`
+    const route = routeA2ATurn(`请诊断这个 CI 报告，分析所有失败 case 并定位根因：${reportUrl}`, {
+      skillId: "pipeline_diagnose",
+      cardName: "研小喵",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("ci_report_diagnosis")
+    expect(route.profile).toBe("sre-diagnostics")
+    expect(route.mode).toBe("fast_path")
+    expect(route.params.ciReportFile).toBe(reportFile)
+    expect(route.params.ciReportUrl).toContain("/console/devops/ci-summary/detail?")
+    expect(route.params.workspaceId).toBe("670185ef")
+    expect(route.missingParams).toEqual([])
+    expect(route.prompt).toContain("complete CI report failed-case diagnosis")
+    expect(route.prompt).toContain("ci_report_summary.py")
+    expect(route.prompt).toContain("four is not a global trace limit")
+    expect(route.prompt).toContain("every diagnostic family")
+    expect(route.prompt).toContain("confirmed_root + boundary_only + unknown + untraced")
+    expect(route.prompt).toContain("modelctl runtime view")
+    expect(route.prompt).toContain("Do not invoke STAROps")
+    expect(route.executionPolicy?.allowedTools).toEqual(["Bash", "Read", "Grep", "Glob"])
+    expect(route.executionPolicy?.allowedToolCapabilities).toEqual(["trace_request"])
+    expect(route.executionPolicy?.toolResultReadOnly).toBe(false)
+    expect(route.executionPolicy?.effort).toBe("high")
+    expect(route.executionPolicy?.deniedTools).toContain("Skill")
+    expect(executionPolicyDenial(
+      route.executionPolicy,
+      "mcp__starops__diagnose",
+      {},
+      1,
+    )).toContain("outside the diagnostic capability allowlist")
+  })
+
+  test("recognizes an explicit CI report filename without an Agent Card skill", () => {
+    const reportFile = "unici_chimp_manual_manual_unici-v2-glm-5.2-ci-for-modelcicd_20260802_202608011707-6e1a.yaml"
+    const route = routeA2ATurn(`分析报告失败 case：${reportFile}`)
+
+    expect(route.intent).toBe("ci_report_diagnosis")
+    expect(route.params.ciReportFile).toBe(reportFile)
+    expect(route.mode).toBe("fast_path")
+  })
+
+  test("keeps pipeline diagnosis on the CI route while requesting a missing report reference", () => {
+    const route = routeA2ATurn("分析一下这次流水线为什么失败", {
+      skillId: "pipeline_diagnose",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("ci_report_diagnosis")
+    expect(route.mode).toBe("slow_path")
+    expect(route.missingParams).toEqual(["ci_report"])
+  })
+
   test("routes model availability with structured parameters to fast path", () => {
     const route = routeA2ATurn(`查询 qwen3.7-plus 今天下午13点到14点的服务可用性指标，是否跌破99%
 

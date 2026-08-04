@@ -1,5 +1,6 @@
 export type A2AExecutionIntent =
   | "model_availability"
+  | "ci_report_diagnosis"
   | "request_diagnosis"
   | "quota_request_diagnosis"
   | "ttft_comparison"
@@ -27,6 +28,8 @@ export type A2AExecutionRoute = {
     cardName?: string
     timeRange?: string
     requestedFields?: string[]
+    ciReportUrl?: string
+    ciReportFile?: string
   }
   missingParams: string[]
   executionPolicy?: {
@@ -66,6 +69,8 @@ const DEFAULT_SLS_REGION = "cn-beijing"
 const API_REQUEST_LOGSTORE = "ds-api-req"
 const MODEL_SERVICE_ERROR_LOGSTORE = "ds-ms-error"
 const MODEL_SERVICE_INFO_LOGSTORE = "ds-ms-info"
+const CI_REPORT_URL_RE = /https?:\/\/dashscope-spectrum\.alibaba-inc\.com\/console\/devops\/ci-summary\/detail\?[^\s<>"']+/gi
+const CI_REPORT_FILE_RE = /\bunici_chimp_[a-z0-9._-]+\.ya?ml\b/gi
 const GENERIC_REQUEST_ID_MIN_LENGTH = 24
 const RAW_SLS_CAPABILITIES = ["sls_query"]
 const INTERNAL_DIAGNOSTIC_CAPABILITIES = ["sls_query", "trace_request", "trace_query", "uni_trace"]
@@ -198,12 +203,53 @@ const SKILL_INTENTS: Record<string, A2AExecutionIntent | "classify"> = {
   access_config_help: "integration_config",
   platform_concept_qa: "general",
   ops_knowledge: "general",
-  pipeline_diagnose: "general",
+  pipeline_diagnose: "ci_report_diagnosis",
   resource_pool_status: "general",
   transfer_task_diagnose: "general",
   spectrum_oncall_triage: "general",
   troubleshoot_finetune_pre: "general",
   uniops: "general",
+}
+
+type CiReportReference = {
+  url?: string
+  reportFile?: string
+  workspaceId?: string
+}
+
+function validCiReportFile(value: string | null | undefined): string | undefined {
+  const normalized = value?.trim()
+  return normalized && /^[a-z0-9._-]+\.ya?ml$/i.test(normalized) ? normalized : undefined
+}
+
+function extractCiReportReference(text: string): CiReportReference | undefined {
+  const matchedUrl = text.match(CI_REPORT_URL_RE)?.[0]
+    ?.replace(/&amp;/gi, "&")
+    .replace(/[),.;!?，。！？；）\]]+$/g, "")
+  let url: string | undefined
+  let reportFile: string | undefined
+  let workspaceId: string | undefined
+
+  if (matchedUrl) {
+    try {
+      const parsed = new URL(matchedUrl)
+      if (
+        parsed.hostname === "dashscope-spectrum.alibaba-inc.com"
+        && parsed.pathname === "/console/devops/ci-summary/detail"
+      ) {
+        url = parsed.toString()
+        reportFile = validCiReportFile(parsed.searchParams.get("cnm"))
+        const wid = parsed.searchParams.get("wid")?.trim()
+        if (wid && /^[a-z0-9][a-z0-9_-]{3,127}$/i.test(wid)) workspaceId = wid
+      }
+    } catch {
+      // A malformed link is not a trusted report reference. The filename
+      // fallback below can still recover an explicitly supplied cnm value.
+    }
+  }
+
+  reportFile ??= validCiReportFile(text.match(CI_REPORT_FILE_RE)?.[0])
+  return url || reportFile ? { url, reportFile, workspaceId } : undefined
 }
 
 function unique(values: string[]): string[] {
@@ -391,11 +437,19 @@ function inferAudience(context: A2ARoutingContext): A2AExecutionAudience {
   return "default"
 }
 
-function classify(text: string, requestIds: string[], skillId: string | undefined): { intent: A2AExecutionIntent; confidence: number } {
+function classify(
+  text: string,
+  requestIds: string[],
+  skillId: string | undefined,
+  ciReport: CiReportReference | undefined,
+): { intent: A2AExecutionIntent; confidence: number } {
   const skillIntent = skillId ? SKILL_INTENTS[skillId] : undefined
 
   const lower = text.toLowerCase()
   const has = (...terms: string[]) => terms.some((term) => lower.includes(term))
+  if (ciReport || skillIntent === "ci_report_diagnosis") {
+    return { intent: "ci_report_diagnosis", confidence: ciReport ? 0.99 : 0.95 }
+  }
   const productBehavior = has(
     "模型行为",
     "输出内容",
@@ -475,8 +529,16 @@ function requiresModelAnchor(intent: A2AExecutionIntent): boolean {
   return intent === "throttling_analysis"
 }
 
-function missingFor(intent: A2AExecutionIntent, models: string[], requestIds: string[], timeRange?: string): string[] {
+function missingFor(
+  intent: A2AExecutionIntent,
+  models: string[],
+  requestIds: string[],
+  timeRange?: string,
+  ciReport?: CiReportReference,
+): string[] {
   switch (intent) {
+    case "ci_report_diagnosis":
+      return ciReport?.url || ciReport?.reportFile ? [] : ["ci_report"]
     case "model_availability":
       return [...(models.length ? [] : ["model"]), ...(timeRange ? [] : ["time_range"])]
     case "request_diagnosis":
@@ -520,6 +582,13 @@ function toolAccessGuidance(
       "Do not call trace_request, trace_query, sls_query or any other trace/log fallback. If uni_trace is unavailable, denied or returns no trace, stop and report that exact evidence gap.",
     ].join("\n")
   }
+  if (intent === "ci_report_diagnosis") {
+    return [
+      "Use modelctl and the read-only Spectrum CI report APIs through Bash to obtain the complete report and failed-case facts. Use the mounted /loopat/context/knowledge/tools/ci_report_summary.py parser instead of manually recounting a large report.",
+      "For request evidence, use either spectrum-mcp trace_request or modelctl trace with fast and merge-log semantics. Do not call both for the same sample unless the first result is incomplete.",
+      "Do not invoke STAROps, any starops MCP capability, raw SLS, web search, helper agents or write-capable CI commands for this diagnosis.",
+    ].join("\n")
+  }
   if (intent === "product_behavior" || intent === "integration_config") {
     return [
       "Use WebSearch/WebFetch only for official, version-matched Alibaba Cloud or DashScope documentation. Do not use community posts, search snippets or memory as authoritative evidence.",
@@ -553,6 +622,19 @@ function toolAccessGuidance(
 // These defaults are part of the A2A diagnostic profile contract: the router
 // should give repeatable guidance for the same support case across dev/pre/prod.
 const TEMPLATE_BY_INTENT: Record<Exclude<A2AExecutionIntent, "general">, string> = {
+  ci_report_diagnosis: `
+Execution template: complete CI report failed-case diagnosis
+0. The task is to explain why the report's tests failed. A pipeline/report summary, a list of test counts, or a few arbitrary traces is not a diagnosis and must not be the final answer.
+1. Parse the exact cnm and wid from the supplied Spectrum report URL. Fetch the complete report; do not infer the pipeline-run name from the filename and do not treat the top-level pipeline status as the test verdict. When a pipeline run is known, modelctl ci view <run> --report -o json may provide run metadata, but it does not replace the complete report.
+2. Read /loopat/context/knowledge/docs/cicd/README.md and run python3 /loopat/context/knowledge/tools/ci_report_summary.py on the downloaded report JSON. Copy stage_totals, warnings, diagnostic_families, trace_plan and trace_plan_coverage from parser output; do not manually recount them.
+3. Build a coverage ledger for every reported functional, performance, stability and effective/accuracy stage. Distinguish failed, incomplete/not reported and passed. Enumerate every diagnostic family, failing job and monitor family, including entries without request IDs.
+4. Execute the complete trace_plan in batch order. A batch may contain at most four independent traces, but four is not a global trace limit: continue through every batch until each traceable diagnostic family, failing job and monitor family is covered. Use either trace_request(request_id, fast_mode=true, merge_log=true) or modelctl trace <request-id> --fast --merge-log for each planned sample. Do not trace every duplicate case when one trace covers the same normalized diagnostic family, but never omit a distinct family or failing job.
+5. For each family, record the last normal layer, first abnormal layer, direct error evidence, excluded causes and one of confirmed_root, boundary_only, unknown or untraced. A successful HTTP/Trace, terminal 500, ClientDisconnect, timeout, large input or one request is insufficient by itself to confirm a code root cause.
+6. Only after Trace identifies the responsible layer, extract dependent_deployments runtime name/version from the report, resolve component commits with modelctl runtime view <runtime-name> <runtime-version> --commits -o json, and compare only relevant components with a comparable green run. Without a green baseline, commit diff or code evidence, keep code attribution probable/unknown.
+7. Audit accuracy/effective failures separately. Do not attribute an accuracy drop to configured concurrency limits without observed concurrency pressure plus a controlled same-case A/B recovery. Do not call a missing performance baseline a performance regression.
+8. Before answering, verify: planned_case_detail_ratio >= 0.95 or list every uncovered case; every diagnostic family appears exactly once in the root-cause denominator; all trace_plan batches are completed or explicitly marked untraced; confirmed_root + boundary_only + unknown + untraced equals total diagnostic families.
+9. Final answer must contain: true stage verdicts; trace-plan and root-cause coverage; an evidence matrix with one row per diagnostic family; runtime/commit evidence; prioritized fix and minimal retest set; explicit evidence gaps. Never say "其余类似" and never claim all failures are diagnosed while any family or batch remains untraced.
+`,
   model_availability: `
 Execution template: model availability
 1. Call spectrum-mcp sls_query with project=${DEFAULT_SLS_PROJECT}, region=${DEFAULT_SLS_REGION} and logstore=${API_REQUEST_LOGSTORE} unless the user explicitly selects another source.
@@ -637,6 +719,13 @@ ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 }
 
 const CUSTOMER_TEMPLATE_BY_INTENT: Record<Exclude<A2AExecutionIntent, "general">, string> = {
+  ci_report_diagnosis: `
+Execution template: customer-safe CI report failed-case diagnosis
+1. Read the complete report and enumerate every failed or incomplete stage and normalized diagnostic family; do not stop at the pipeline status or a few sample traces.
+2. Execute every batch in the report parser's trace_plan. Four traces is a per-batch concurrency bound, not a global limit. Use trace_request with fast_mode=true and merge_log=true for one representative request per distinct family and failing job.
+3. Keep raw internal topology, code locations and infrastructure identifiers out of the answer. Report confirmed evidence, unknowns, coverage and customer-safe next actions.
+4. Never claim a root cause for an untraced family, and never describe an unreported stage as passed.
+`,
   model_availability: `
 Execution template: customer-safe model availability
 1. Use a customer-safe deployment/model traffic or availability wrapper when exposed by spectrum-mcp. Do not call raw sls_query.
@@ -764,7 +853,9 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
         "Do not call trace_request, trace_query, local scripts or filesystem tools. If uni_trace is unavailable or denied, report the exact blocker and stop.",
       ].join("\n")
     : toolAccessGuidance(route.audience, route.intent, usUnitraceOnly)
-  const toolResultGuidance = bailianUnifiedDiagnosis
+  const toolResultGuidance = route.intent === "ci_report_diagnosis"
+    ? `Keep the full report and raw Trace JSON in temporary files and project only compact parser/trace evidence into context. Maintain the coverage ledger after every trace batch. Do not stop after the first batch of four, and do not dump raw case payloads or Trace logs into the final answer.`
+    : bailianUnifiedDiagnosis
     ? "Consume Spectrum MCP results directly from the tool response. Filesystem result inspection is disabled for this skill; narrow oversized evidence with fast uni_trace plus one specifically justified sls_query."
     : route.intent === "quota_request_diagnosis" && route.audience !== "customer"
     ? `If the compact Trace result is saved because it is too large, use exactly one current-loop jq projection to extract all node app/model/status/span values plus any workspace_id/workspace, request time, service_tier, subtype and PTU marker fields. Do not inspect an individual Trace node and do not spend the second read on Trace details; the Trace cannot establish PTU overflow.
@@ -772,6 +863,12 @@ Reserve the second current-loop tool-result read for sls_query if its result is 
     : `If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
 The current-loop tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. Make that second and final query return the selected node's status, app, model, span, ops and first 10 raw log entries in one projection; do not guess log field names and never query keys afterward. After the second current-loop tool-result Bash/Read/Grep/Glob call, stop inspecting Trace files even if some projected fields are null or the result is denied. The separate two-call /loopat/context/knowledge budget remains available only when the routed execution template requires remediation evidence; otherwise answer immediately. Attempting another Trace-result read only adds latency.`
   const audience = audienceBoundary(route.audience)
+  const answerGuidance = route.intent === "ci_report_diagnosis"
+    ? `A CI diagnosis may require multiple root-cause groups. Return the true stage verdicts first, followed by complete coverage numbers and one evidence-matrix row per diagnostic family. Separate report facts, Trace evidence and runtime/code inference. If any planned family is unknown or untraced, say the overall root-cause coverage is incomplete.`
+    : `Keep the final answer focused: include one conclusion, the evidence bullets needed to support it, and one next action. Do not repeat a full topology table or dump infrastructure identifiers. If the caller/root span is absent and the observed terminal status is ClientDisconnect or LastPacketFailure, the conclusion must say: "下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的根因无法验证。" In that case, do not later claim "平台无故障", "非平台问题", "客户端侧根因" or equivalent responsibility language. The next action must request the upstream caller/root span's timeout, cancellation or connection-close evidence rather than assuming a client-side cause.`
+  const turnDiscipline = route.intent === "ci_report_diagnosis"
+    ? `Use only read-only CI/report/runtime/code inspection. Temporary files under /tmp are allowed for the downloaded report, parser output and compact trace projections; do not mutate CI runs, repositories, knowledge or production state. Do not start a helper agent. Complete all planned batches before the final answer unless a concrete external blocker is recorded per family.`
+    : `For a single request_id, diagnose it in the current agent. A helper agent adds no independent evidence and must not be started.\nDo not write case files, notes or knowledge during the synchronous answer. Persist reusable knowledge asynchronously after returning the answer.`
   const missing = route.intent === "quota_request_diagnosis" && route.missingParams.includes("request_id")
     ? "Missing parameter: request_id. Do not call a diagnostic tool and do not reuse an identifier from an earlier turn. State that a complete current request_id is required for PTU/shared-pool route diagnosis."
     : route.missingParams.length
@@ -791,10 +888,9 @@ Do not use AskUserQuestion: the A2A caller cannot answer interactively.
 ${toolGuidance}
 ${toolResultGuidance}
 Treat ClientDisconnect and LastPacketFailure as downstream observations, not root causes. Do not assign responsibility to the caller, client, network, proxy or platform unless the trace includes the upstream caller/root span with explicit timeout, cancellation or connection-close evidence. Successful inference nodes alone do not prove that the platform is healthy or that the initiating root cause is outside the platform. When caller/root evidence is absent, state only that the downstream disconnect is confirmed but the initiating root cause is not verifiable from the current trace.
-Keep the final answer focused: include one conclusion, the evidence bullets needed to support it, and one next action. Do not repeat a full topology table or dump infrastructure identifiers. If the caller/root span is absent and the observed terminal status is ClientDisconnect or LastPacketFailure, the conclusion must say: "下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的根因无法验证。" In that case, do not later claim "平台无故障", "非平台问题", "客户端侧根因" or equivalent responsibility language. The next action must request the upstream caller/root span's timeout, cancellation or connection-close evidence rather than assuming a client-side cause.
+${answerGuidance}
 Do not run shell commands merely to announce, plan or prepare another tool call. Call the diagnostic capability directly.
-For a single request_id, diagnose it in the current agent. A helper agent adds no independent evidence and must not be started.
-Do not write case files, notes or knowledge during the synchronous answer. Persist reusable knowledge asynchronously after returning the answer.
+${turnDiscipline}
 Before every additional query, identify the specific missing evidence it will provide. Do not repeat a query whose result is already present. Parameter validation errors must be corrected from the returned contract; unavailable tools and missing safe wrappers are blockers, not reasons to search the filesystem.
 Run independent queries in parallel. Once the required evidence is complete, stop exploring and answer.
 Do not narrate diagnostic progress in the assistant answer before evidence collection is complete. The A2A protocol layer reports progress separately. Complete the required evidence queries first, then write one final user-facing answer.
@@ -813,6 +909,36 @@ function executionPolicyFor(
 ): A2AExecutionRoute["executionPolicy"] {
   if (intent === "general" && !usUnitraceOnly) return undefined
   const profile = diagnosticProfileFor(audience)
+  if (intent === "ci_report_diagnosis") {
+    return {
+      allowedSkills: [],
+      allowedTools: ["Bash", "Read", "Grep", "Glob"],
+      allowedToolCapabilities: ["trace_request"],
+      deniedToolCapabilities: ["sls_query", "trace_query", "uni_trace"],
+      deniedTools: [
+        "AskUserQuestion",
+        "Agent",
+        "Task",
+        "TaskOutput",
+        "SendMessage",
+        "Skill",
+        "WebSearch",
+        "WebFetch",
+        "Write",
+        "Edit",
+        "NotebookEdit",
+      ],
+      allowedMcpPrefixes: [],
+      toolResultReadOnly: false,
+      maxToolResultReadCalls: 0,
+      knowledgeReadOnly: false,
+      maxKnowledgeReadCalls: 0,
+      stopDocumentationLookupAfterMiss: false,
+      maxConsecutivePolicyDenials: 3,
+      effort: "high",
+      label: `a2a-route:${profile}:${intent}`,
+    }
+  }
   const customer = audience === "customer"
   const productOnly = intent === "product_behavior" || intent === "integration_config"
   const mixed = intent === "mixed"
@@ -890,14 +1016,15 @@ function executionPolicyFor(
 
 export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2AExecutionRoute {
   const skillId = normalizeSkillId(context.skillId)
+  const ciReport = extractCiReportReference(text)
   const models = extractModels(text)
   const requestIds = extractRequestIds(text)
   const regions = extractRegions(text)
-  const workspaceId = extractWorkspaceId(text)
+  const workspaceId = ciReport?.workspaceId ?? extractWorkspaceId(text)
   const requestedFields = extractRequestedFields(text)
   const timeRange = extractTimeRange(text)
   const audience = inferAudience(context)
-  let { intent, confidence } = classify(text, requestIds, skillId)
+  let { intent, confidence } = classify(text, requestIds, skillId, ciReport)
   if (requiresModelAnchor(intent) && models.length === 0) {
     intent = "general"
     confidence = 0
@@ -918,7 +1045,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     confidence = 0.99
   }
   const bailianUnifiedDiagnosis = bailianUnifiedDiagnosisRequested && !usUnitraceOnly
-  const missingParams = missingFor(intent, models, requestIds, timeRange)
+  const missingParams = missingFor(intent, models, requestIds, timeRange, ciReport)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
     ? "fast_path"
@@ -935,6 +1062,8 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
       regions,
       ...(workspaceId ? { workspaceId } : {}),
       ...(requestedFields.length ? { requestedFields } : {}),
+      ...(ciReport?.url ? { ciReportUrl: ciReport.url } : {}),
+      ...(ciReport?.reportFile ? { ciReportFile: ciReport.reportFile } : {}),
       ...(skillId ? { skillId } : {}),
       ...(context.cardName ? { cardName: context.cardName } : {}),
       timeRange,
