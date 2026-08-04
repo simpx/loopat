@@ -33,6 +33,7 @@ import {
   personalSkillsDir,
 } from "./paths"
 import { resolveLoopPlan, type LoopPlan } from "./profiles"
+import { V_HOME } from "./podman"
 import { withSpan } from "./tracer"
 
 /** Read JSON, return null if missing/malformed. */
@@ -43,6 +44,39 @@ async function readJson<T = unknown>(path: string): Promise<T | null> {
   } catch {
     return null
   }
+}
+
+// The sandbox's $HOME is hardwired to V_HOME (/home/loopat, see podman.ts:105),
+// and the host's whole ~/.claude/plugins tree (incl. cache/ with plugin bodies)
+// is bind-mounted RO under it → a body living on disk at
+// <hostHome>/.claude/plugins/cache/<market>/<name>/<ver>/ is visible INSIDE the
+// container at /home/loopat/.claude/plugins/cache/<market>/<name>/<ver>/.
+//
+// installed_plugins entries MERGED FROM HOST TIERS record `installPath` as a
+// HOST-absolute path (CC wrote it on the host, e.g. mac:
+// /Users/<u>/.claude/plugins/cache/...). Copied verbatim into the loop's lock,
+// CC 2.1.207 existsSync()es that host path — which does NOT exist inside the
+// sandbox (no /Users mount) — emits `plugin-cache-miss` and silently skips the
+// plugin's skills+MCP. This bites url/aone sources hardest: their marketplace
+// is a single catalog FILE with no body, so there is no clone-fallback — the
+// body lives ONLY in cache/, reachable only via the re-anchored path. Re-anchor
+// the ".../.claude/plugins" prefix to the container's plugins root so the pinned
+// body resolves. On Linux prod (host home already /home/loopat) the prefix
+// already matches → no-op (idempotent). Only installPath is rewritten;
+// version/gitCommitSha/scope/etc. are preserved.
+//
+// Boundary: entries CC self-installs INSIDE the container on first spawn
+// (git-source plugins, post-compose) already record a per-loop container path
+// (/loopat/loop/<id>/.claude/plugins/...). Those never flow through this merge
+// loop, but guard against them anyway so we never clobber a valid in-container
+// path back to the shared plugins root.
+const CONTAINER_PLUGINS_ROOT = join(V_HOME(""), ".claude", "plugins")
+export function rewriteInstallPathToSandbox(installPath: unknown): unknown {
+  if (typeof installPath !== "string") return installPath
+  // Already a per-loop container path (CC self-installed inside the sandbox) —
+  // leave untouched.
+  if (installPath.startsWith("/loopat/")) return installPath
+  return installPath.replace(/^.*\/\.claude\/plugins(?=\/|$)/, CONTAINER_PLUGINS_ROOT)
 }
 
 /**
@@ -434,7 +468,14 @@ export async function composeFromPlan(loopId: string, plan: LoopPlan): Promise<C
       mergedInstalledPlugins = { version: obj.version ?? 1, plugins: {} }
     }
     for (const [spec, entries] of Object.entries(obj.plugins ?? {})) {
-      mergedInstalledPlugins.plugins![spec] = entries // per-spec last-wins
+      // per-spec last-wins; each host-tier entry's installPath is re-anchored
+      // from the host prefix to the sandbox plugins root (see
+      // rewriteInstallPathToSandbox — per-loop container paths are skipped).
+      mergedInstalledPlugins.plugins![spec] = (entries as any[]).map((e) =>
+        e && typeof e === "object" && "installPath" in e
+          ? { ...e, installPath: rewriteInstallPathToSandbox((e as { installPath: unknown }).installPath) }
+          : e,
+      )
     }
   }
   let installedPluginsPath: string | null = null
