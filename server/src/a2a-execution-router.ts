@@ -149,7 +149,10 @@ const CUSTOMER_SUPPORT_SKILLS = new Set([
   "service_status_check",
 ])
 
+const BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID = "bailian_app_mcp_agent_diagnose"
+
 const INTERNAL_SRE_SKILLS = new Set([
+  BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID,
   "request_diagnose",
   "pipeline_diagnose",
   "resource_pool_status",
@@ -165,6 +168,7 @@ const INTERNAL_SRE_SKILLS = new Set([
 ])
 
 const SKILL_INTENTS: Record<string, A2AExecutionIntent | "classify"> = {
+  [BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID]: "request_diagnosis",
   request_diagnose: "request_diagnosis",
   request_error_triage: "request_diagnosis",
   spectrum_trace_analysis: "request_diagnosis",
@@ -646,6 +650,24 @@ Execution template: US request diagnosis (UniTrace only)
 ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `
 
+const BAILIAN_UNIFIED_DIAGNOSIS_TEMPLATE = `
+Execution template: Bailian application, MCP and Agent diagnosis (Spectrum MCP only)
+0. For every extracted request_id, call spectrum-mcp uni_trace first with region_id=cn, fast_mode=true and merge_log=true. Do not call trace_request or trace_query before or after it.
+1. Analyze the uni_trace tool result directly. Do not use Bash, Read, Grep or Glob to inspect /current-loop or guessed tool-result files. If the trace is too large or lacks one fact, use a targeted spectrum-mcp sls_query instead of filesystem inspection.
+2. Every sls_query must include a non-empty workspace_id from the bound LoopAt/Spectrum context or structured input. If no verified workspace_id is available, report that blocker; never omit it or use an arbitrary default.
+3. Use only these verified Bailian routes for application/Workflow diagnosis:
+   - dashscope-all-region-prod/cn-beijing/dashscope-restful-api-app-task-log for entry status and duration;
+   - broadscope-bailian-online/cn-beijing/orchestra-monitor for Workflow and node status;
+   - broadscope-bailian-online/cn-beijing/application-log for orchestration details and firstResponse;
+   - dashscope-all-region-prod/cn-beijing/ds-gw-http-api-response for the downstream model completion identified by application-log.
+   Never query logs-from-bailian. LogStoreNotExist means the query plan is invalid, not that the business emitted no logs.
+4. Derive the narrow SLS time window and trace_id from uni_trace. Use the application request_id only where the documented route contains it; when application-log exposes a completion/model request ID, follow that exact ID into the model gateway instead of guessing.
+5. For Workflow LLM or ParameterExtractor failures, inspect the first failing node and its downstream model response. Distinguish content download/input preprocessing failures, model errors and orchestration wrapping. A top-level 500 without the first failing node is insufficient for a root-cause conclusion.
+6. Require two-source evidence for the final root cause, such as entry status plus orchestra/application/model evidence. If only the gateway 500 is visible, state that the root cause is not yet verified.
+7. Return a concise redacted summary, evidence, confidence and actions. Do not generate or inline HTML and do not return a sandbox-local report path. A protected HTML artifact may be linked only when an authenticated or short-lived artifact URI is actually supplied by the adapter.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
+`
+
 function templateFor(intent: Exclude<A2AExecutionIntent, "general">, audience: A2AExecutionAudience): string {
   return audience === "customer" ? CUSTOMER_TEMPLATE_BY_INTENT[intent] : TEMPLATE_BY_INTENT[intent]
 }
@@ -659,10 +681,22 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
   const resolvedRelativeRange = resolveRelativeRange(route.params.timeRange, now)
   const resolvedAbsoluteRange = resolveAbsoluteTimestamp(route.params.timeRange)
   const usUnitraceOnly = isUsRequest(route.params.requestIds, route.params.regions)
+  const bailianUnifiedDiagnosis = route.params.skillId === BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID && !usUnitraceOnly
   const execution = usUnitraceOnly
     ? US_UNITRACE_ONLY_TEMPLATE
+    : bailianUnifiedDiagnosis
+    ? BAILIAN_UNIFIED_DIAGNOSIS_TEMPLATE
     : templateFor(route.intent, route.audience)
-  const toolGuidance = toolAccessGuidance(route.audience, route.intent, usUnitraceOnly)
+  const toolGuidance = bailianUnifiedDiagnosis
+    ? [
+        "Use only the configured Spectrum MCP capabilities whose suffix is uni_trace or sls_query.",
+        "Do not call trace_request, trace_query, local scripts or filesystem tools. If uni_trace is unavailable or denied, report the exact blocker and stop.",
+      ].join("\n")
+    : toolAccessGuidance(route.audience, route.intent, usUnitraceOnly)
+  const toolResultGuidance = bailianUnifiedDiagnosis
+    ? "Consume Spectrum MCP results directly from the tool response. Filesystem result inspection is disabled for this skill; narrow oversized evidence with fast uni_trace plus one specifically justified sls_query."
+    : `If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
+The current-loop tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. Make that second and final query return the selected node's status, app, model, span, ops and first 10 raw log entries in one projection; do not guess log field names and never query keys afterward. After the second current-loop tool-result Bash/Read/Grep/Glob call, stop inspecting Trace files even if some projected fields are null or the result is denied. The separate two-call /loopat/context/knowledge budget remains available only when the routed execution template requires remediation evidence; otherwise answer immediately. Attempting another Trace-result read only adds latency.`
   const audience = audienceBoundary(route.audience)
   const missing = route.missingParams.length
     ? `Missing parameters: ${route.missingParams.join(", ")}. Infer them only when the user supplied an unambiguous relative value; otherwise use the safest documented default and disclose it.`
@@ -678,9 +712,8 @@ ${resolvedRelativeRange ?? resolvedAbsoluteRange ?? ""}
 ${missing}
 Do not use AskUserQuestion: the A2A caller cannot answer interactively.
 ${toolGuidance}
-If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
+${toolResultGuidance}
 Treat ClientDisconnect and LastPacketFailure as downstream observations, not root causes. Do not assign responsibility to the caller, client, network, proxy or platform unless the trace includes the upstream caller/root span with explicit timeout, cancellation or connection-close evidence. Successful inference nodes alone do not prove that the platform is healthy or that the initiating root cause is outside the platform. When caller/root evidence is absent, state only that the downstream disconnect is confirmed but the initiating root cause is not verifiable from the current trace.
-The current-loop tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. Make that second and final query return the selected node's status, app, model, span, ops and first 10 raw log entries in one projection; do not guess log field names and never query keys afterward. After the second current-loop tool-result Bash/Read/Grep/Glob call, stop inspecting Trace files even if some projected fields are null or the result is denied. The separate two-call /loopat/context/knowledge budget remains available only when the routed execution template requires remediation evidence; otherwise answer immediately. Attempting another Trace-result read only adds latency.
 Keep the final answer focused: include one conclusion, the evidence bullets needed to support it, and one next action. Do not repeat a full topology table or dump infrastructure identifiers. If the caller/root span is absent and the observed terminal status is ClientDisconnect or LastPacketFailure, the conclusion must say: "下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的根因无法验证。" In that case, do not later claim "平台无故障", "非平台问题", "客户端侧根因" or equivalent responsibility language. The next action must request the upstream caller/root span's timeout, cancellation or connection-close evidence rather than assuming a client-side cause.
 Do not run shell commands merely to announce, plan or prepare another tool call. Call the diagnostic capability directly.
 For a single request_id, diagnose it in the current agent. A helper agent adds no independent evidence and must not be started.
@@ -698,20 +731,25 @@ function executionPolicyFor(
   intent: A2AExecutionIntent,
   audience: A2AExecutionAudience,
   usUnitraceOnly = false,
+  bailianUnifiedDiagnosis = false,
 ): A2AExecutionRoute["executionPolicy"] {
   if (intent === "general" && !usUnitraceOnly) return undefined
   const profile = diagnosticProfileFor(audience)
   const customer = audience === "customer"
   const productOnly = intent === "product_behavior" || intent === "integration_config"
   const mixed = intent === "mixed"
-  const allowedTools = usUnitraceOnly
+  const allowedTools = bailianUnifiedDiagnosis
+    ? []
+    : usUnitraceOnly
     ? ["Bash", "Read", "Grep", "Glob"]
     : productOnly
     ? ["WebSearch", "WebFetch"]
     : mixed
       ? ["Bash", "Read", "Grep", "Glob", "WebSearch", "WebFetch"]
       : ["Bash", "Read", "Grep", "Glob"]
-  const allowedToolCapabilities = usUnitraceOnly
+  const allowedToolCapabilities = bailianUnifiedDiagnosis
+    ? ["uni_trace", "sls_query"]
+    : usUnitraceOnly
     ? ["uni_trace"]
     : productOnly
     ? ["documentation_search"]
@@ -720,7 +758,9 @@ function executionPolicyFor(
     allowedSkills: [],
     allowedTools,
     allowedToolCapabilities,
-    deniedToolCapabilities: usUnitraceOnly
+    deniedToolCapabilities: bailianUnifiedDiagnosis
+      ? ["trace_request", "trace_query"]
+      : usUnitraceOnly
       ? ["sls_query", "trace_request", "trace_query"]
       : customer ? RAW_SLS_CAPABILITIES : [],
     deniedTools: [
@@ -737,10 +777,15 @@ function executionPolicyFor(
     ],
     allowedMcpPrefixes: [],
     toolResultReadOnly: true,
-    maxToolResultReadCalls: 2,
+    maxToolResultReadCalls: bailianUnifiedDiagnosis ? 0 : 2,
     knowledgeReadOnly: intent === "request_diagnosis" || mixed,
     maxKnowledgeReadCalls: intent === "request_diagnosis" || mixed ? 2 : 0,
-    ...(usUnitraceOnly
+    ...(bailianUnifiedDiagnosis
+      ? {
+          requiredInitialToolCapability: "uni_trace",
+          requiredInitialToolInput: { region_id: "cn", fast_mode: true, merge_log: true },
+        }
+      : usUnitraceOnly
       ? {
           requiredInitialToolCapability: "uni_trace",
           requiredInitialToolInput: { region_id: "us", fast_mode: false },
@@ -756,7 +801,7 @@ function executionPolicyFor(
     // that repeatedly selects tools rejected by the same turn policy.
     maxConsecutivePolicyDenials: 3,
     effort: "low",
-    label: `a2a-route:${profile}:${intent}${usUnitraceOnly ? ":us-unitrace-only" : ""}`,
+    label: `a2a-route:${profile}:${intent}${bailianUnifiedDiagnosis ? ":bailian-unitrace" : usUnitraceOnly ? ":us-unitrace-only" : ""}`,
   }
 }
 
@@ -774,6 +819,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     confidence = 0
   }
   const usUnitraceOnly = isUsRequest(requestIds, regions)
+  const bailianUnifiedDiagnosis = skillId === BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID && !usUnitraceOnly
   const missingParams = missingFor(intent, models, requestIds, timeRange)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
@@ -795,7 +841,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
       timeRange,
     },
     missingParams,
-    executionPolicy: executionPolicyFor(intent, audience, usUnitraceOnly),
+    executionPolicy: executionPolicyFor(intent, audience, usUnitraceOnly, bailianUnifiedDiagnosis),
   }
   return { ...base, prompt: buildPrompt(text, base) }
 }
