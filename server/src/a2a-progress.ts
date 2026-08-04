@@ -17,21 +17,21 @@ function diagnosisSubject(route?: A2AExecutionRoute): string {
   const requestCount = route?.params.requestIds.length ?? 0
   switch (route?.intent) {
     case "request_diagnosis":
-      return requestCount > 1 ? `${requestCount} 个请求的异常诊断` : "请求异常诊断"
+      return requestCount > 1 ? `${requestCount} 个请求的异常情况` : "这个请求的异常情况"
     case "model_availability":
-      return "模型可用性核查"
+      return "模型可用性情况"
     case "ttft_comparison":
-      return "模型响应时延分析"
+      return "模型响应时间"
     case "throttling_analysis":
-      return "限流与配额分析"
+      return "限流和配额情况"
     case "product_behavior":
-      return "产品行为核查"
+      return "这次产品表现"
     case "integration_config":
-      return "接入与配置核查"
+      return "接入和配置情况"
     case "mixed":
-      return "请求链路与产品行为联合核查"
+      return "请求和产品表现"
     default:
-      return "答疑请求"
+      return "相关问题"
   }
 }
 
@@ -40,25 +40,25 @@ function initialDirection(route?: A2AExecutionRoute): string {
     && route.params.requestIds.length > 0
     && route.params.regions.some((region) => region === "us" || region.startsWith("us-"))
   if (usUnitraceOnly) {
-    return "属于美国区域请求，将仅通过 UniTrace 核查，不使用 SLS、其他 Trace 工具或文档查询。"
+    return "会先查看该区域请求的调用情况。"
   }
   switch (route?.intent) {
     case "request_diagnosis":
-      return "属于请求链路诊断，将优先核查请求 Trace、执行状态和错误信号，暂不判断具体责任方。"
+      return "会先查看请求的调用链路和返回状态。"
     case "model_availability":
-      return "属于可用性核查，将检查请求成功率、错误分布和影响时间范围。"
+      return "会查看请求成功情况、错误分布和影响时间。"
     case "ttft_comparison":
-      return "属于响应时延分析，将对比首 Token 时延及关键执行阶段。"
+      return "会对比首次响应时间和关键执行阶段。"
     case "throttling_analysis":
-      return "属于限流与配额分析，将核查流量、限流类型和生效阈值。"
+      return "会查看流量和限流情况。"
     case "product_behavior":
-      return "属于产品行为核查，将以版本匹配的官方规则或可复现实验作为判断依据。"
+      return "会结合对应版本的产品说明核对现象。"
     case "integration_config":
-      return "属于接入配置核查，将验证当前 API、模型和版本对应的参数契约。"
+      return "会核对当前 API、模型和版本的参数说明。"
     case "mixed":
-      return "同时涉及运行链路和产品行为，将分别核查 Trace 与官方规则，避免用执行成功推断模型行为。"
+      return "会分别查看调用情况和相关产品规则。"
     default:
-      return "正在识别问题类型并整理相关信息。"
+      return "会整理相关信息。"
   }
 }
 
@@ -72,11 +72,8 @@ function estimatedDuration(route?: A2AExecutionRoute): string {
 
 export function buildA2AStartProgress(route?: A2AExecutionRoute): string {
   return [
-    "### 已开始诊断",
-    "",
-    `已收到：${diagnosisSubject(route)}。`,
-    `初步判断：${initialDirection(route)}`,
-    `预计耗时：${estimatedDuration(route)}。`,
+    `正在查看${diagnosisSubject(route)}。${initialDirection(route)}`,
+    `预计需要${estimatedDuration(route)}。`,
     "",
   ].join("\n")
 }
@@ -119,41 +116,24 @@ export class A2AProgressTracker {
     this.evidenceEmitted = true
 
     const succeeded = results.filter((result) => result.ok).length
-    const failed = results.length - succeeded
     const labels = [...new Set(results.filter((result) => result.ok).map((result) => toolLabel(result.name)).filter((label): label is string => !!label))]
     if (succeeded === 0) {
-      return [
-        "### 证据收集结束",
-        "",
-        `诊断查询未返回可验证证据（失败 ${failed} 项），最终结论将明确说明证据缺口和需要补充的信息。`,
-        "",
-      ].join("\n")
+      return "暂时没有查到更多相关信息，正在整理现有结果。\n\n"
     }
 
-    const scope = labels.length ? labels.join("、") : "诊断证据"
-    const failureNote = failed ? `，另有 ${failed} 项查询失败` : ""
-    return [
-      "### 证据收集完成",
-      "",
-      `已完成${scope}核查（成功 ${succeeded} 项${failureNote}），正在基于现有证据生成诊断结论。`,
-      "",
-    ].join("\n")
+    const scope = labels.length ? labels.join("和") : "相关信息"
+    return `已完成${scope}查询，正在整理结果。\n\n`
   }
 
   takeEvidenceFallback(): string | null {
     if (!this.diagnostic || this.evidenceEmitted) return null
     this.evidenceEmitted = true
-    return [
-      "### 证据收集结束",
-      "",
-      "本次未执行到可用的诊断证据查询，最终结论将明确说明当前可验证范围和需要补充的信息。",
-      "",
-    ].join("\n")
+    return "正在整理现有信息。\n\n"
   }
 
   takeResultProgress(): string | null {
     if (this.resultEmitted) return null
     this.resultEmitted = true
-    return this.diagnostic ? "### 诊断结果\n\n" : "### 答疑结果\n\n"
+    return null
   }
 }

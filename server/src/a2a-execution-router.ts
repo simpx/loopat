@@ -24,6 +24,7 @@ export type A2AExecutionRoute = {
     skillId?: string
     cardName?: string
     timeRange?: string
+    requestedFields?: string[]
   }
   missingParams: string[]
   executionPolicy?: {
@@ -263,6 +264,12 @@ function extractRegions(text: string): string[] {
     ...(US_REGION_TEXT_RE.test(text) || US_REGION_FIELD_RE.test(text) ? ["us"] : []),
   ].map(normalizeRegion)
   return unique(candidates.filter(isKnownRegion))
+}
+
+function extractRequestedFields(text: string): string[] {
+  const fields: string[] = []
+  if (/(?:api\s*key|apikey)(?:\s*(?:id|编号))?/i.test(text)) fields.push("api_key_id")
+  return fields
 }
 
 function isUsRequest(requestIds: readonly string[], regions: readonly string[]): boolean {
@@ -758,6 +765,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
   const models = extractModels(text)
   const requestIds = extractRequestIds(text)
   const regions = extractRegions(text)
+  const requestedFields = extractRequestedFields(text)
   const timeRange = extractTimeRange(text)
   const audience = inferAudience(context)
   let { intent, confidence } = classify(text, requestIds, skillId)
@@ -777,7 +785,15 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     intent,
     mode,
     confidence,
-    params: { models, requestIds, regions, ...(skillId ? { skillId } : {}), ...(context.cardName ? { cardName: context.cardName } : {}), timeRange },
+    params: {
+      models,
+      requestIds,
+      regions,
+      ...(requestedFields.length ? { requestedFields } : {}),
+      ...(skillId ? { skillId } : {}),
+      ...(context.cardName ? { cardName: context.cardName } : {}),
+      timeRange,
+    },
     missingParams,
     executionPolicy: executionPolicyFor(intent, audience, usUnitraceOnly),
   }

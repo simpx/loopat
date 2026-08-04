@@ -18,10 +18,11 @@ function route(requestIds: string[] = ["request-1"]): A2AExecutionRoute {
 describe("A2A semantic progress", () => {
   test("builds a deterministic start message from routing metadata", () => {
     const message = buildA2AStartProgress(route(["a", "b"]))
-    expect(message).toContain("已收到：2 个请求的异常诊断")
-    expect(message).toContain("暂不判断具体责任方")
-    expect(message).toContain("预计耗时：约 2～5 分钟")
+    expect(message).toContain("正在查看2 个请求的异常情况")
+    expect(message).toContain("查看请求的调用链路和返回状态")
+    expect(message).toContain("预计需要约 2～5 分钟")
     expect(message).not.toContain("request-1")
+    expect(message).not.toContain("###")
   })
 
   test("announces the UniTrace-only boundary for US requests", () => {
@@ -29,8 +30,8 @@ describe("A2A semantic progress", () => {
     usRoute.params.regions = ["us"]
 
     const message = buildA2AStartProgress(usRoute)
-    expect(message).toContain("仅通过 UniTrace")
-    expect(message).toContain("不使用 SLS、其他 Trace 工具或文档查询")
+    expect(message).toContain("查看该区域请求的调用情况")
+    expect(message).not.toMatch(/UniTrace|SLS|Trace/)
   })
 
   test("waits for all tool results and summarizes safe evidence categories", () => {
@@ -42,10 +43,9 @@ describe("A2A semantic progress", () => {
     progress.onToolResult({ tool_use_id: "tool-2", ok: false, output: "internal failure" })
 
     const message = progress.takeEvidenceProgress()
-    expect(message).toContain("证据收集完成")
     expect(message).toContain("请求链路")
-    expect(message).toContain("成功 1 项")
-    expect(message).toContain("1 项查询失败")
+    expect(message).toContain("正在整理结果")
+    expect(message).not.toMatch(/成功 \d+ 项|查询失败|证据/)
     expect(message).not.toContain("sensitive trace")
     expect(message).not.toContain("internal failure")
     expect(progress.takeEvidenceProgress()).toBeNull()
@@ -55,7 +55,7 @@ describe("A2A semantic progress", () => {
     const progress = new A2AProgressTracker(true)
     progress.onToolCall({ tool_use_id: "tool-1", tool: "trace_request" })
     progress.onToolResult({ tool_use_id: "tool-1", ok: false })
-    expect(progress.takeEvidenceProgress()).toContain("未返回可验证证据")
+    expect(progress.takeEvidenceProgress()).toBe("暂时没有查到更多相关信息，正在整理现有结果。\n\n")
   })
 
   test("labels uni_trace as request trace evidence", () => {
@@ -68,7 +68,7 @@ describe("A2A semantic progress", () => {
   test("emits each final stage once and skips evidence for general answers", () => {
     const general = new A2AProgressTracker(false)
     expect(general.takeEvidenceFallback()).toBeNull()
-    expect(general.takeResultProgress()).toBe("### 答疑结果\n\n")
+    expect(general.takeResultProgress()).toBeNull()
     expect(general.takeResultProgress()).toBeNull()
   })
 })

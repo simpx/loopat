@@ -184,6 +184,17 @@ describe("routeA2ATurn", () => {
     expect(route.params.requestIds).toEqual([id])
   })
 
+  test("records API Key ID as a requested diagnostic field", () => {
+    const id = "1a5d6cd1-3f18-9de7-8633-be5cfb22d61d"
+    const route = routeA2ATurn(`${id} 排查这个链路，重点看看能否查到调用的 API Key 的 ID`, {
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.params.requestedFields).toEqual(["api_key_id"])
+  })
+
   test("request-id TTFT questions stay on request diagnosis", () => {
     const id = "ffef861e-4baf-9748-8359-04bb9edc9689"
     const route = routeA2ATurn(`请求 ${id} 首包慢（TTFT 偏高），帮我排查原因`, {
