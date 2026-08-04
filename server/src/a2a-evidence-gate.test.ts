@@ -627,11 +627,11 @@ describe("A2A answer evidence gate", () => {
     expect(result.reasons).toContain("missing_responsibility_evidence")
     expect(result.evidence.terminalObservations).toEqual(["LastPacketFailure"])
     expect(result.evidence.hasUpstreamCallerRootEvidence).toBe(false)
-    expect(result.text).toBe("调用链路显示请求发生了中断，但没有记录由哪一方发起，因此暂时无法判断具体原因。")
+    expect(result.text).toBe("调用链路显示请求发生了中断，但没有记录由哪一方发起，因此暂时无法判断具体原因。请补充最上游调用记录中的超时、取消或连接关闭证据后再确认。")
     expect(result.text).not.toContain("与客户端无关")
   })
 
-  test("passes a factual downstream observation without assigning a cause", () => {
+  test("adds the missing evidence boundary and next action to a bare downstream observation", () => {
     const collector = new A2AEvidenceCollector()
     addTool(
       collector,
@@ -650,8 +650,120 @@ describe("A2A answer evidence gate", () => {
       collector,
     )
 
-    expect(result.action).toBe("pass")
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("incomplete_downstream_observation")
     expect(result.evidence.terminalObservations).toEqual(["ClientDisconnect"])
+    expect(result.text).toContain("没有记录由哪一方发起")
+    expect(result.text).toContain("请补充最上游调用记录")
+  })
+
+  test("passes a downstream observation with uncertainty and a concrete evidence request", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-observation-complete",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-observation-complete" },
+      {
+        request_id: "request-observation-complete",
+        status: { type: "ClientDisconnect" },
+      },
+    )
+    const targetRoute = route("request_diagnosis")
+    targetRoute.params.requestIds = ["request-observation-complete"]
+
+    const result = applyA2AAnswerEvidenceGate(
+      "Trace 显示下游终态为 ClientDisconnect；当前无法验证由哪一方发起。下一步请补充上游调用方的超时、取消或连接关闭记录。",
+      targetRoute,
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.matchedRequestIds).toEqual(["request-observation-complete"])
+    expect(result.evidence.missingRequestIds).toEqual([])
+  })
+
+  test("keeps non-empty target evidence when only the upstream root span is missing", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-missing-root-only",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-missing-root-only" },
+      {
+        request_id: "request-missing-root-only",
+        message: "upstream root span not found",
+        log_items: [{ status: { type: "ClientDisconnect" } }],
+      },
+    )
+    const targetRoute = route("request_diagnosis")
+    targetRoute.params.requestIds = ["request-missing-root-only"]
+
+    const result = applyA2AAnswerEvidenceGate(
+      "Trace 显示下游终态为 ClientDisconnect；当前无法验证由哪一方发起。下一步请补充上游调用方的超时、取消或连接关闭记录。",
+      targetRoute,
+      collector,
+    )
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.hasRuntimeEvidence).toBe(true)
+    expect(result.evidence.matchedRequestIds).toEqual(["request-missing-root-only"])
+  })
+
+  test("does not attribute an aggregate ClientDisconnect when the target request has no trace", () => {
+    const targetRequestId = "b4f287bb-9256-4bcc-af2b-37b4f55c79ab"
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "unitrace-target-miss",
+      "mcp__spectrum-mcp__uni_trace",
+      { request_id: targetRequestId, region_id: "us" },
+      {
+        message: "No trace found for the target request",
+        background_samples: [{ request_id: "request-other", status_name: "ClientDisconnect" }],
+      },
+    )
+    const targetRoute = route("request_diagnosis")
+    targetRoute.params.requestIds = [targetRequestId]
+
+    const result = applyA2AAnswerEvidenceGate(
+      "调用链路显示请求失败，返回 ClientDisconnect。",
+      targetRoute,
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("target_request_evidence_missing")
+    expect(result.evidence.hasRuntimeEvidence).toBe(false)
+    expect(result.evidence.terminalObservations).toEqual([])
+    expect(result.evidence.matchedRequestIds).toEqual([])
+    expect(result.evidence.missingRequestIds).toEqual([targetRequestId])
+    expect(result.text).toContain("没有找到这个 request_id 的直接记录")
+    expect(result.text).toContain("无法确认")
+  })
+
+  test("ignores runtime rows explicitly associated with another request_id", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-wrong-request",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-target" },
+      { rows: [{ request_id: "request-other", status_name: "ClientDisconnect" }] },
+    )
+    const targetRoute = route("request_diagnosis")
+    targetRoute.params.requestIds = ["request-target"]
+
+    const result = applyA2AAnswerEvidenceGate(
+      "调用链路显示请求失败，返回 ClientDisconnect。",
+      targetRoute,
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("target_request_evidence_missing")
+    expect(result.evidence.hasDirectFailureSignal).toBe(false)
+    expect(result.evidence.terminalObservations).toEqual([])
   })
 
   test("allows attribution when an upstream caller root span proves initiation", () => {
