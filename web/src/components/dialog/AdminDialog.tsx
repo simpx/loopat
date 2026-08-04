@@ -344,6 +344,26 @@ function StatusBadge({ status }: { status: "active" | "pending" }) {
 
 // ── Workspace settings panel — matches the personal ProvidersSection UI ──
 
+/** One editable custom-header row. On-disk/env format stays a verbatim
+ *  `Name: value` block (see ProviderConfigDisk.customHeaders); parsed to rows
+ *  for editing and serialized back on save. Mirrors SettingsPage. */
+type HeaderRow = { name: string; value: string }
+
+function parseHeaderRows(s: string): HeaderRow[] {
+  return (s ?? "")
+    .split("\n")
+    .map(l => { const i = l.indexOf(":"); return i >= 0 ? { name: l.slice(0, i).trim(), value: l.slice(i + 1).trim() } : { name: l.trim(), value: "" } })
+    .filter(r => r.name)
+}
+
+function serializeHeaderRows(rows: HeaderRow[]): string {
+  return rows
+    .map(r => ({ name: r.name.trim(), value: r.value.trim() }))
+    .filter(r => r.name)
+    .map(r => `${r.name}: ${r.value}`)
+    .join("\n")
+}
+
 type WorkspaceDraft = {
   default: string
   providers: Record<string, {
@@ -354,6 +374,7 @@ type WorkspaceDraft = {
     keyDirty: boolean
     hasKey: boolean
     enabled: boolean
+    customHeaders: HeaderRow[]
   }>
 }
 
@@ -396,6 +417,7 @@ export function WorkspacePanel() {
           keyDirty: false,
           hasKey: prov.hasKey ?? false,
           enabled: (prov as any).enabled !== false,
+          customHeaders: parseHeaderRows((prov as any).customHeaders ?? ""),
         }
       }
       setDraft(next)
@@ -410,6 +432,30 @@ export function WorkspacePanel() {
     setDraft((d) => {
       if (!d || !d.providers[name]) return d
       return { ...d, providers: { ...d.providers, [name]: { ...d.providers[name], ...patch } } }
+    })
+  }
+
+  const addHeader = (provName: string) => {
+    setDraft((d) => {
+      if (!d || !d.providers[provName]) return d
+      const rows = [...d.providers[provName].customHeaders, { name: "", value: "" }]
+      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], customHeaders: rows } } }
+    })
+  }
+
+  const updateHeader = (provName: string, idx: number, patch: Partial<HeaderRow>) => {
+    setDraft((d) => {
+      if (!d || !d.providers[provName]) return d
+      const rows = d.providers[provName].customHeaders.map((h, i) => i === idx ? { ...h, ...patch } : h)
+      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], customHeaders: rows } } }
+    })
+  }
+
+  const removeHeader = (provName: string, idx: number) => {
+    setDraft((d) => {
+      if (!d || !d.providers[provName]) return d
+      const rows = d.providers[provName].customHeaders.filter((_, i) => i !== idx)
+      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], customHeaders: rows } } }
     })
   }
 
@@ -522,7 +568,7 @@ export function WorkspacePanel() {
     setDraft((d) => {
       if (!d) return d
       return { ...d, providers: { ...d.providers, [n]: {
-        models: [], baseUrl: "", apiKey: "", keyDirty: false, hasKey: false, enabled: true,
+        models: [], baseUrl: "", apiKey: "", keyDirty: false, hasKey: false, enabled: true, customHeaders: [],
       } } }
     })
     setNewName("")
@@ -555,6 +601,7 @@ export function WorkspacePanel() {
           baseUrl: p.baseUrl,
           enabled: p.enabled,
           ...(p.maxContextTokens && p.maxContextTokens > 0 ? { maxContextTokens: p.maxContextTokens } : {}),
+          ...(serializeHeaderRows(p.customHeaders) ? { customHeaders: serializeHeaderRows(p.customHeaders) } : {}),
         }
         if (p.keyDirty && p.apiKey.trim()) out[name].apiKey = p.apiKey.trim()
       }
@@ -683,6 +730,46 @@ export function WorkspacePanel() {
                     placeholder={p.hasKey && !p.keyDirty ? i18nT("auto.components.dialog.AdminDialog.stored") : i18nT("auto.components.dialog.AdminDialog.api_key_2")}
                     className={inputClass}
                   />
+                </Labeled>
+                <Labeled label={i18nT("auto.components.dialog.AdminDialog.custom_headers")} className="sm:col-span-2">
+                  {p.customHeaders.length > 0 && (
+                    <div className="flex flex-col gap-1.5 mb-1.5">
+                      {p.customHeaders.map((h, i) => (
+                        <div key={i} className="flex items-center gap-1.5">
+                          <input
+                            value={h.name}
+                            onChange={(e) => updateHeader(name, i, { name: e.target.value })}
+                            placeholder={i18nT("auto.components.dialog.AdminDialog.header_name")}
+                            spellCheck={false}
+                            className={`${inputClass} font-mono flex-1`}
+                          />
+                          <span className="text-gray-400 text-[13px] shrink-0">:</span>
+                          <input
+                            value={h.value}
+                            onChange={(e) => updateHeader(name, i, { value: e.target.value })}
+                            placeholder={i18nT("auto.components.dialog.AdminDialog.header_value")}
+                            spellCheck={false}
+                            className={`${inputClass} font-mono flex-1`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeHeader(name, i)}
+                            className="text-gray-300 hover:text-red-500 transition-colors shrink-0 p-1"
+                            title={i18nT("auto.components.dialog.AdminDialog.remove_header")}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => addHeader(name)}
+                    className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors"
+                  >
+                    <Plus size={11} />{i18nT("auto.components.dialog.AdminDialog.add_header")}
+                  </button>
                 </Labeled>
               </div>
 
@@ -870,6 +957,7 @@ export function WorkspacePanel() {
                       keyDirty: false,
                       hasKey: false,
                       enabled: true,
+                      customHeaders: [],
                     } satisfies WorkspaceDraft["providers"][string],
                   },
                 }

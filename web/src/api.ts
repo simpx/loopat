@@ -1495,6 +1495,9 @@ export type ProviderDisk = {
   apiKey?: string
   /** "bearer" sends key as Authorization: Bearer instead of x-api-key. */
   authScheme?: "bearer"
+  /** Extra request headers, one per line as `Header-Name: value`. Forwarded to
+   *  the model API via ANTHROPIC_CUSTOM_HEADERS. */
+  customHeaders?: string
   maxContextTokens?: number
   enabled?: boolean
 }

@@ -130,6 +130,11 @@ export type ProviderConfigDisk = {
    *  x-api-key (ANTHROPIC_API_KEY). Needed for Anthropic-compatible
    *  gateways (e.g. bailian claude-code-proxy) that only accept Bearer. */
   authScheme?: "bearer"
+  /** Extra HTTP headers to attach to every model API request, one per line
+   *  as `Header-Name: value`. Injected at spawn via ANTHROPIC_CUSTOM_HEADERS
+   *  (the only custom-header mechanism claude-agent-sdk exposes) and
+   *  name-allowlisted through the per-loop egress gateway. Stored verbatim. */
+  customHeaders?: string
   /** Provider-level context-window override. */
   maxContextTokens?: number
   enabled?: boolean       // provider-level toggle, default true
@@ -146,6 +151,9 @@ export type ProviderConfig = {
   /** See ProviderConfigDisk.authScheme. Selects which auth env var the
    *  resolved apiKey is injected as at spawn time. */
   authScheme?: "bearer"
+  /** See ProviderConfigDisk.customHeaders — verbatim multiline
+   *  `Header-Name: value` block, forwarded to ANTHROPIC_CUSTOM_HEADERS. */
+  customHeaders?: string
   /**
    * Context-window metadata (informational / frontend state).
    *
@@ -613,6 +621,7 @@ export async function loadPersonalConfig(
       apiKey,
       enabled: p.enabled !== false,
       ...(p.authScheme === "bearer" ? { authScheme: "bearer" as const } : {}),
+      ...(typeof p.customHeaders === "string" && p.customHeaders.trim() ? { customHeaders: p.customHeaders } : {}),
       ...(p.maxContextTokens ? { maxContextTokens: p.maxContextTokens } : {}),
     }
   }
@@ -887,6 +896,9 @@ export async function savePersonalDisk(
       if (p.authScheme !== undefined && p.authScheme !== "bearer") {
         return { ok: false, error: `provider "${name}" authScheme must be "bearer" if set` }
       }
+      if (p.customHeaders !== undefined && typeof p.customHeaders !== "string") {
+        return { ok: false, error: `provider "${name}" customHeaders must be a string if set` }
+      }
     }
     const defName = patch.providers.default
     if (typeof defName === "string" && defName) {
@@ -1108,7 +1120,7 @@ async function readPersonalDisk(user: string): Promise<PersonalConfigDisk> {
  */
 export async function savePersonalConfig(user: string, cfg: {
   default?: string
-  providers?: Record<string, { model?: string; models?: ModelEntryDisk[]; baseUrl: string; apiKey?: string; authScheme?: "bearer"; maxContextTokens?: number; enabled?: boolean }>
+  providers?: Record<string, { model?: string; models?: ModelEntryDisk[]; baseUrl: string; apiKey?: string; authScheme?: "bearer"; customHeaders?: string; maxContextTokens?: number; enabled?: boolean }>
 }): Promise<void> {
   const disk = await readPersonalDisk(user)
   const existingDefault = typeof disk.providers.default === "string" ? disk.providers.default : ""
@@ -1149,6 +1161,7 @@ export async function savePersonalConfig(user: string, cfg: {
         ...(apiKeyField !== undefined ? { apiKey: apiKeyField } : {}),
         ...(models.length > 0 ? { models } : {}),
         ...(p.authScheme === "bearer" ? { authScheme: "bearer" as const } : {}),
+        ...(typeof p.customHeaders === "string" && p.customHeaders.trim() ? { customHeaders: p.customHeaders } : {}),
         ...(p.maxContextTokens ? { maxContextTokens: p.maxContextTokens } : {}),
         ...(p.enabled === false ? { enabled: false } : {}),
       }
@@ -1207,6 +1220,9 @@ export async function saveWorkspaceConfig(cfg: Partial<WorkspaceConfig>): Promis
         models,
         baseUrl: incoming.baseUrl ?? existingProv?.baseUrl ?? "",
         ...(incoming.authScheme === "bearer" ? { authScheme: "bearer" as const } : (existingProv?.authScheme ? { authScheme: existingProv.authScheme } : {})),
+        ...((typeof incoming.customHeaders === "string" && incoming.customHeaders.trim())
+          ? { customHeaders: incoming.customHeaders }
+          : (incoming.customHeaders === undefined && existingProv?.customHeaders ? { customHeaders: existingProv.customHeaders } : {})),
         ...(incoming.maxContextTokens ? { maxContextTokens: incoming.maxContextTokens } : (existingProv?.maxContextTokens ? { maxContextTokens: existingProv.maxContextTokens } : {})),
         apiKey: incoming.apiKey || existingProv?.apiKey || "",
         enabled: incoming.enabled !== undefined ? incoming.enabled : (existingProv?.enabled ?? true),

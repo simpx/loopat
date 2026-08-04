@@ -371,8 +371,12 @@ export function gatewayNeedsRebuild(
   gateway: unknown,
   gatewayUpstream: string | null,
   upstream: string,
+  gatewayAllowKey?: string | null,
+  allowKey?: string,
 ): boolean {
-  return !gateway || gatewayUpstream !== upstream
+  return !gateway
+    || gatewayUpstream !== upstream
+    || (allowKey !== undefined && gatewayAllowKey !== allowKey)
 }
 
 class LoopSession {
@@ -448,6 +452,10 @@ class LoopSession {
   private sdkMcpCallerId: string | null = null
   private gateway: LoopGateway | null = null
   private gatewayUpstream: string | null = null
+  /** Comma-joined custom header NAMES the live gateway was built to allowlist.
+   *  Rebuild the gateway when this changes so provider custom-header edits take
+   *  effect (same-upstream case that the upstream diff alone wouldn't catch). */
+  private gatewayAllowKey: string | null = null
   private childPid: number | null = null
   /** Configured context window from provider/model maxContextTokens (set during ensureStarted). */
   private configuredContextWindow: number | null = null
@@ -743,6 +751,16 @@ class LoopSession {
     // already covered by restartOnNextMessage() nulling this.gateway /
     // this.gatewayUpstream, so a genuine provider switch still rebuilds here via
     // the upstream diff; a same-provider next turn reuses the live gateway.
+    //
+    // Custom header NAMES to allowlist through the gateway. Parsed from the
+    // ANTHROPIC_CUSTOM_HEADERS block buildLoopEnv already produced (single
+    // source of truth), same "split on first colon" rule the SDK uses. Without
+    // this the gateway strips provider-configured headers before forwarding.
+    const customHeaderNames = (extraEnv.ANTHROPIC_CUSTOM_HEADERS ?? "")
+      .split("\n")
+      .map(l => { const i = l.indexOf(":"); return i >= 0 ? l.slice(0, i).trim() : "" })
+      .filter(Boolean)
+    const allowKey = customHeaderNames.join(",")
     if (runtimeOverridesAnthropicBaseUrl) {
       // Caller-supplied runtime env is intentionally allowed to override any
       // key for this loop. Respect ANTHROPIC_BASE_URL literally instead of
@@ -750,14 +768,15 @@ class LoopSession {
       if (this.gateway) { try { this.gateway.stop() } catch {} }
       this.gateway = null
       this.gatewayUpstream = null
-    } else if (gatewayNeedsRebuild(this.gateway, this.gatewayUpstream, gatewayUpstream)) {
+    } else if (gatewayNeedsRebuild(this.gateway, this.gatewayUpstream, gatewayUpstream, this.gatewayAllowKey, allowKey)) {
       if (this.gateway) { try { this.gateway.stop() } catch {} }
       // Pass the loop's resolved provider key so the gateway can reject requests
       // bearing a different key (a tell-tale of OS-port recycling — another
       // loop's claude hitting this port) instead of misrouting them upstream.
       const expectedKey = extraEnv.ANTHROPIC_API_KEY ?? extraEnv.ANTHROPIC_AUTH_TOKEN
-      this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE, expectedKey)
+      this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE, expectedKey, customHeaderNames)
       this.gatewayUpstream = gatewayUpstream
+      this.gatewayAllowKey = allowKey
       console.log(`[gw:${tag}] gateway port=${this.gateway.port} upstream=${gatewayUpstream.slice(0, 40)}`)
     }
     if (this.gateway) {

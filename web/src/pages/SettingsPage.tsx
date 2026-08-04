@@ -394,6 +394,30 @@ export function SettingsPage() {
 // Providers
 // ────────────────────────────────────────────────────────────────────────────
 
+/** One editable custom-header row. The on-disk/env format stays a verbatim
+ *  `Name: value` block (one per line) — see ProviderConfigDisk.customHeaders —
+ *  so we parse it into rows for editing and serialize back on save. */
+type HeaderRow = { name: string; value: string }
+
+/** Stored `Name: value` block → editable rows. Split on the FIRST colon (same
+ *  rule the SDK/gateway use); drop blank or nameless lines. */
+function parseHeaderRows(s: string): HeaderRow[] {
+  return (s ?? "")
+    .split("\n")
+    .map(l => { const i = l.indexOf(":"); return i >= 0 ? { name: l.slice(0, i).trim(), value: l.slice(i + 1).trim() } : { name: l.trim(), value: "" } })
+    .filter(r => r.name)
+}
+
+/** Editable rows → on-disk `Name: value` block, dropping empty-name rows. This
+ *  is the exact string buildLoopEnv forwards as ANTHROPIC_CUSTOM_HEADERS. */
+function serializeHeaderRows(rows: HeaderRow[]): string {
+  return rows
+    .map(r => ({ name: r.name.trim(), value: r.value.trim() }))
+    .filter(r => r.name)
+    .map(r => `${r.name}: ${r.value}`)
+    .join("\n")
+}
+
 type ProvidersDraft = {
   default: string
   providers: Record<string, {
@@ -405,6 +429,7 @@ type ProvidersDraft = {
     apiKeyNewValue: string
     apiKeyStored: boolean
     bearerAuth: boolean
+    customHeaders: HeaderRow[]
     apiKeyRef?: string
   }>
 }
@@ -474,6 +499,7 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
           apiKeyNewValue: "",
           apiKeyStored: !!refInfo?.exists,
           bearerAuth: p.authScheme === "bearer",
+          customHeaders: parseHeaderRows(p.customHeaders ?? ""),
           apiKeyRef: p.apiKey,
         }
         order.push(name)
@@ -489,6 +515,30 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
     setDraft((d) => {
       if (!d || !d.providers[name]) return d
       return { ...d, providers: { ...d.providers, [name]: { ...d.providers[name], ...patch } } }
+    })
+  }
+
+  const addHeader = (provName: string) => {
+    setDraft((d) => {
+      if (!d || !d.providers[provName]) return d
+      const rows = [...d.providers[provName].customHeaders, { name: "", value: "" }]
+      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], customHeaders: rows } } }
+    })
+  }
+
+  const updateHeader = (provName: string, idx: number, patch: Partial<HeaderRow>) => {
+    setDraft((d) => {
+      if (!d || !d.providers[provName]) return d
+      const rows = d.providers[provName].customHeaders.map((h, i) => i === idx ? { ...h, ...patch } : h)
+      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], customHeaders: rows } } }
+    })
+  }
+
+  const removeHeader = (provName: string, idx: number) => {
+    setDraft((d) => {
+      if (!d || !d.providers[provName]) return d
+      const rows = d.providers[provName].customHeaders.filter((_, i) => i !== idx)
+      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], customHeaders: rows } } }
     })
   }
 
@@ -586,7 +636,7 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
       if (d.providers[n]) return d
       return { ...d, providers: { ...d.providers, [n]: {
         models: [], baseUrl: "", maxContextTokens: "", enabled: true,
-        apiKeyNewValue: "", apiKeyStored: false, bearerAuth: false,
+        apiKeyNewValue: "", apiKeyStored: false, bearerAuth: false, customHeaders: [],
       } } }
     })
     setProviderOrder((o) => o.includes(n) ? o : [...o, n])
@@ -634,10 +684,12 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
       const apiKey = p.apiKeyNewValue.trim()
         ? `\${${providerEnvVarName(name)}}`
         : (p.apiKeyRef ?? `\${${providerEnvVarName(name)}}`)
+      const customHeaders = serializeHeaderRows(p.customHeaders)
       providersOut[name] = {
         baseUrl: p.baseUrl.trim(),
         apiKey,
         ...(p.bearerAuth ? { authScheme: "bearer" as const } : {}),
+        ...(customHeaders ? { customHeaders } : {}),
         ...(models.length > 0 ? { models } : {}),
         ...(p.maxContextTokens ? { maxContextTokens: Number(p.maxContextTokens) } : {}),
         ...(p.enabled ? {} : { enabled: false }),
@@ -870,6 +922,46 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
                     {i18nT("auto.pages.SettingsPage.send_key_as")}<code className="text-[11px]">{i18nT("auto.pages.SettingsPage.authorization_bearer")}</code>{i18nT("auto.pages.SettingsPage.for_anthropic_compatible_gateways")}
                   </label>
                 </Labeled>
+                <Labeled label={i18nT("auto.pages.SettingsPage.custom_headers")} className="sm:col-span-2">
+                  {p.customHeaders.length > 0 && (
+                    <div className="flex flex-col gap-1.5 mb-1.5">
+                      {p.customHeaders.map((h, i) => (
+                        <div key={i} className="flex items-center gap-1.5">
+                          <input
+                            value={h.name}
+                            onChange={(e) => updateHeader(name, i, { name: e.target.value })}
+                            placeholder={i18nT("auto.pages.SettingsPage.header_name")}
+                            spellCheck={false}
+                            className={`${inputClass} font-mono flex-1`}
+                          />
+                          <span className="text-gray-400 text-[13px] shrink-0">:</span>
+                          <input
+                            value={h.value}
+                            onChange={(e) => updateHeader(name, i, { value: e.target.value })}
+                            placeholder={i18nT("auto.pages.SettingsPage.header_value")}
+                            spellCheck={false}
+                            className={`${inputClass} font-mono flex-1`}
+                          />
+                          <button
+                            type="button"
+                            onClick={() => removeHeader(name, i)}
+                            className="text-gray-300 hover:text-red-500 transition-colors shrink-0 p-1"
+                            title={i18nT("auto.pages.SettingsPage.remove_header")}
+                          >
+                            <Trash2 size={13} />
+                          </button>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+                  <button
+                    type="button"
+                    onClick={() => addHeader(name)}
+                    className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors"
+                  >
+                    <Plus size={11} />{i18nT("auto.pages.SettingsPage.add_header")}
+                  </button>
+                </Labeled>
               </div>
 
               {/* Model list */}
@@ -1091,6 +1183,7 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
                       apiKeyNewValue: "",
                       apiKeyStored: false,
                       bearerAuth: false,
+                      customHeaders: [],
                     },
                   },
                 }
