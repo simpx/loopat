@@ -38,10 +38,6 @@ import { SchedulesSection } from "../components/settings/SchedulesSection"
 import { DingTalkBindingSection } from "../components/settings/DingTalkBindingSection"
 // Enterprise admin panels: AdminUsagePanel is an enterprise-only token/member aggregate view.
 import { UsersPanel, ServePanel } from "../components/dialog/AdminDialog"
-// NOTE: WorkspacePanel (formerly re-exported here as AdminWorkspacePanel) is
-// no longer rendered — team providers are now edited via the per-card "share
-// to team" switch inside ProvidersSection. The component itself is kept in
-// AdminDialog.tsx to make rollback trivial.
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
 import { PresetsPanel } from "../components/settings/PresetsPanel"
@@ -86,10 +82,8 @@ const TABS: { id: TabId; labelKey: string; gated: boolean; descriptionKey: strin
   { id: "api-tokens",     labelKey: "settingsPage.tabs.apiTokens.label",            gated: false, descriptionKey: "settingsPage.tabs.apiTokens.description", icon: KeyRound },
   { id: "schedules",      labelKey: "settingsPage.tabs.schedules.label",                gated: false, descriptionKey: "settingsPage.tabs.schedules.description", icon: Clock },
   { id: "admin-users",    labelKey: "settingsPage.tabs.users.label",                 gated: false, descriptionKey: "settingsPage.tabs.users.description", icon: Users },
-  // NOTE: admin-workspace tab was removed. Team-level providers are now edited
-  // via a per-card "share to team" switch inside the personal Providers tab
-  // (admin only). The AdminWorkspacePanel component (aka WorkspacePanel in
-  // AdminDialog.tsx) is intentionally kept in the codebase for easy rollback.
+  // Historical: the admin-workspace tab was replaced by a per-card "share to
+  // team" switch inside the personal Providers tab (admin only).
   { id: "admin-serve",    labelKey: "settingsPage.tabs.shareArtifactServe.label",   gated: false, descriptionKey: "settingsPage.tabs.shareArtifactServe.description",   icon: Share2 },
   { id: "admin-presets",  labelKey: "settingsPage.tabs.presets.label",                gated: false, descriptionKey: "settingsPage.tabs.presets.description", icon: Bookmark },
   // Enterprise: token/member aggregate usage overview.
@@ -374,8 +368,6 @@ export function SettingsPage() {
                   {active === "admin-users" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><UsersPanel currentUserId={ws.currentUser?.id ?? ""} /></div>
                   )}
-                  {/* NOTE: admin-workspace tab removed; AdminWorkspacePanel import
-                       intentionally kept to make rollback a one-line diff. */}
                   {active === "admin-serve" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><ServePanel /></div>
                   )}
