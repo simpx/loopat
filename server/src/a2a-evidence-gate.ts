@@ -33,6 +33,8 @@ export type A2AEvidenceSummary = {
   hasResponsibilityEvidence: boolean
   hasUpstreamCallerRootEvidence: boolean
   terminalObservations: string[]
+  matchedRequestIds: string[]
+  missingRequestIds: string[]
   hasAuthoritativeProductEvidence: boolean
   hasAuthoritativeKnowledgeEvidence: boolean
   hasRecommendationEvidence: boolean
@@ -73,6 +75,11 @@ const PARAMETER_IDENTIFIER_RE = /\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b/gi
 const TECHNICAL_IDENTIFIER_RE = /\b(?:x-[a-z0-9]+(?:-[a-z0-9]+)+|[a-z][a-z0-9]*(?:_[a-z0-9]+)+|[a-z][a-z0-9]*(?:\.[a-z][a-z0-9]*)+|[a-z][a-z0-9]+(?:-[a-z0-9]+)+)\b/gi
 const REMEDIATION_CLAIM_RE = /(?:(?:建议|下一步|处理方式|修复方式|解决方式|需要|应当|应该).{0,160}|请\s*)(?:检查|确认|开通|启用|关闭|移除|删除|替换|重签|重新签名|调整|修改|配置|核对)(?:.{0,120}(?:权限|请求头|header|签名|令牌|token|地域|region|配置|参数))?/is
 const KNOWLEDGE_MISS_RE = /(?:no matches found|no files found|not found|没有匹配|未找到|不存在|无法读取|permission denied|enoent)/i
+const RUNTIME_NO_DATA_RE = /\b(?:no (?:matching )?(?:trace|record|result|request)s? found|no (?:trace|record|result)s?|zero hits?|0 (?:trace|record|result)s?|request not found)\b|(?:未查到|未找到|没有找到|零命中|无)(?:任何)?(?:相关|匹配|对应|目标)?(?:调用链路|链路|trace|请求记录|记录|结果)/i
+const REQUEST_ID_FIELD_RE = /^(?:request_?id|request_?uuid|x[-_]?request[-_]?id)$/i
+const DOWNSTREAM_UNCERTAINTY_RE = /(?:(?:无法|不能|不可|尚不能|未能).{0,40}(?:确认|判断|验证).{0,40}(?:断连|中断|发起方|哪一方|根因|责任)|(?:断连|中断).{0,40}(?:发起方|哪一方|根因|责任).{0,24}(?:未知|不明|无法|不能|未能))/is
+const DOWNSTREAM_NEXT_ACTION_RE = /(?:(?:下一步|请|需要|建议).{0,120}(?:补充|提供|查询|检查|核对).{0,120}(?:上游|调用方|最上游|根\s*span|超时|取消|连接关闭|关闭连接))/is
+const NO_TARGET_EVIDENCE_ANSWER_RE = /(?:未查到|未找到|没有找到|零命中|无)(?:任何)?(?:相关|匹配|对应|目标)?(?:调用链路|链路|trace|请求记录|记录|结果)|no (?:matching )?(?:trace|record|result|request)s? found/i
 const PTU_UNCERTAIN_ANSWER_RE = /(?:(?:无法|不能|不可|尚不能|未能|证据不足).{0,36}(?:确认|判断)?.{0,24}溢出|溢出.{0,36}(?:无法|不能|不可|尚不能|未能|证据不足)|cannot\s+confirm.{0,36}overflow|insufficient\s+evidence.{0,36}overflow)/i
 const PTU_NO_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?)?.{0,16}(?:未|没有|无)(?:发生)?(?:到)?(?:共享池)?溢出|(?:did\s+not|no)\s+overflow)/i
 const PTU_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?).{0,20}(?:已|发生)?(?:到)?(?:共享池)?溢出|(?:已|发生了?|存在).{0,12}(?:到)?(?:共享池)?溢出|overflowed?\s+to\s+(?:the\s+)?shared)/i
@@ -138,6 +145,77 @@ function parsedValue(value: unknown): unknown {
   } catch {
     return value
   }
+}
+
+function normalizedExpectedRequestIds(requestIds: string[]): string[] {
+  return [...new Set(requestIds.map((id) => id.trim().toLowerCase()).filter(Boolean))]
+}
+
+function targetedRequestIds(record: ToolEvidence, expectedRequestIds: string[]): string[] {
+  const input = safeString(record.input).toLowerCase()
+  return expectedRequestIds.filter((id) => input.includes(id))
+}
+
+function outputRequestIds(value: unknown): string[] {
+  const root = parsedValue(value)
+  const requestIds = new Set<string>()
+  const seen = new Set<unknown>()
+  const visit = (current: unknown, depth: number) => {
+    if (depth > 8 || current === null || current === undefined || seen.has(current)) return
+    if (typeof current !== "object") {
+      const nested = parsedValue(current)
+      if (nested !== current) visit(nested, depth + 1)
+      return
+    }
+    seen.add(current)
+    if (Array.isArray(current)) {
+      current.slice(0, 500).forEach((item) => visit(item, depth + 1))
+      return
+    }
+    for (const [key, child] of Object.entries(current as Record<string, unknown>)) {
+      if (REQUEST_ID_FIELD_RE.test(key) && typeof child === "string" && child.trim()) {
+        requestIds.add(child.trim().toLowerCase())
+      }
+      visit(child, depth + 1)
+    }
+  }
+  visit(root, 0)
+  return [...requestIds]
+}
+
+function hasExplicitRuntimeNoData(output: unknown): boolean {
+  const root = parsedValue(output)
+  if (typeof root === "string") return RUNTIME_NO_DATA_RE.test(root)
+  if (!root || typeof root !== "object" || Array.isArray(root)) return false
+  const record = root as Record<string, unknown>
+  const resultContainers = ["log_items", "rows", "traces", "records", "results"]
+    .filter((key) => Object.prototype.hasOwnProperty.call(record, key))
+    .map((key) => record[key])
+  if (resultContainers.some((value) => Array.isArray(value) && value.length > 0)) return false
+  if (resultContainers.length > 0 && resultContainers.every((value) => Array.isArray(value) && value.length === 0)) return true
+  return ["message", "error", "detail", "reason"]
+    .some((key) => typeof record[key] === "string" && RUNTIME_NO_DATA_RE.test(record[key] as string))
+}
+
+function runtimeRecordRequestMatch(
+  record: ToolEvidence,
+  expectedRequestIds: string[],
+  inheritTargetedTrace: boolean,
+): { relevant: boolean; matchedRequestIds: string[] } {
+  if (expectedRequestIds.length === 0) return { relevant: true, matchedRequestIds: [] }
+  const targeted = targetedRequestIds(record, expectedRequestIds)
+  const effectiveTargets = targeted.length > 0
+    ? targeted
+    : inheritTargetedTrace && isDerivedTraceRead(record, true)
+      ? expectedRequestIds
+      : []
+  if (effectiveTargets.length === 0 || hasExplicitRuntimeNoData(record.output)) {
+    return { relevant: false, matchedRequestIds: [] }
+  }
+  const explicitOutputIds = outputRequestIds(record.output)
+  if (explicitOutputIds.length === 0) return { relevant: true, matchedRequestIds: effectiveTargets }
+  const matchedRequestIds = effectiveTargets.filter((id) => explicitOutputIds.includes(id))
+  return { relevant: matchedRequestIds.length > 0, matchedRequestIds }
 }
 
 function normalizeAnswerClaims(text: string): string {
@@ -399,12 +477,23 @@ export class A2AEvidenceCollector {
     })
   }
 
-  summarize(expectedPtuRequestIds: string[] = [], expectedPtuWorkspaceId?: string): A2AEvidenceSummary {
+  summarize(expectedRequestIds: string[] = [], expectedPtuWorkspaceId?: string): A2AEvidenceSummary {
     const records = [...this.calls.values()]
     const successful = records.filter((record) => record.ok)
+    const normalizedRequestIds = normalizedExpectedRequestIds(expectedRequestIds)
     const hasTraceCall = records.some((record) => TRACE_TOOL_RE.test(record.name))
-    const traceRecords = successful.filter((record) => TRACE_TOOL_RE.test(record.name) || isDerivedTraceRead(record, hasTraceCall))
-    const runtimeRecords = successful.filter((record) => RUNTIME_TOOL_RE.test(record.name) || isDerivedTraceRead(record, hasTraceCall))
+    const hasTargetedTraceCall = successful.some((record) => (
+      TRACE_TOOL_RE.test(record.name) && targetedRequestIds(record, normalizedRequestIds).length > 0
+    ))
+    const runtimeMatches = successful
+      .filter((record) => RUNTIME_TOOL_RE.test(record.name) || isDerivedTraceRead(record, hasTraceCall))
+      .map((record) => ({
+        record,
+        match: runtimeRecordRequestMatch(record, normalizedRequestIds, hasTargetedTraceCall),
+      }))
+    const runtimeRecords = runtimeMatches.filter(({ match }) => match.relevant).map(({ record }) => record)
+    const traceRecords = runtimeRecords.filter((record) => TRACE_TOOL_RE.test(record.name) || isDerivedTraceRead(record, hasTraceCall))
+    const matchedRequestIds = new Set(runtimeMatches.flatMap(({ match }) => match.matchedRequestIds))
     let hasDirectFailureSignal = false
     let hasRecommendationEvidence = false
     let hasCausalEvidence = false
@@ -431,7 +520,7 @@ export class A2AEvidenceCollector {
     const traceText = traceRecords.map((record) => safeString(record.output)).join("\n")
     // PTU route topology comes from Trace, while the authoritative fallback
     // decision and cause come from the exact ds-api-req sls_query row.
-    const ptuTraceTriage = combinedPtuTraceTriage(runtimeRecords, expectedPtuRequestIds, expectedPtuWorkspaceId)
+    const ptuTraceTriage = combinedPtuTraceTriage(runtimeRecords, normalizedRequestIds, expectedPtuWorkspaceId)
     const hasTraceEvidence = traceRecords.length > 0
     const traceSuccessOnly = hasTraceEvidence
       && SUCCESS_RE.test(traceText)
@@ -484,6 +573,8 @@ export class A2AEvidenceCollector {
       hasResponsibilityEvidence,
       hasUpstreamCallerRootEvidence,
       terminalObservations: [...terminalObservations],
+      matchedRequestIds: normalizedRequestIds.filter((id) => matchedRequestIds.has(id)),
+      missingRequestIds: normalizedRequestIds.filter((id) => !matchedRequestIds.has(id)),
       hasAuthoritativeProductEvidence: authoritativeProductRecords.length > 0,
       hasAuthoritativeKnowledgeEvidence: authoritativeKnowledgeRecords.length > 0,
       hasRecommendationEvidence,
@@ -579,8 +670,14 @@ function safeFallback(
   if (reasons.includes("required_runtime_tool_not_called")) {
     return "这次没有查到请求的调用情况，因此暂时无法判断具体原因。"
   }
-  if (reasons.includes("downstream_observation_without_upstream_root")) {
-    return "调用链路显示请求发生了中断，但没有记录由哪一方发起，因此暂时无法判断具体原因。"
+  if (reasons.includes("target_request_evidence_missing")) {
+    return "当前调用链路中没有找到这个 request_id 的直接记录，因此无法确认请求是否失败、是否返回 ClientDisconnect，或由哪一方中断。请补充调用方日志、准确的 endpoint、调用时间和调用身份后重试。"
+  }
+  if (
+    reasons.includes("downstream_observation_without_upstream_root")
+    || reasons.includes("incomplete_downstream_observation")
+  ) {
+    return "调用链路显示请求发生了中断，但没有记录由哪一方发起，因此暂时无法判断具体原因。请补充最上游调用记录中的超时、取消或连接关闭证据后再确认。"
   }
   if (
     route.intent === "request_diagnosis"
@@ -616,11 +713,17 @@ export function applyA2AAnswerEvidenceGate(
   const normalizedClaims = normalizeAnswerClaims(answer)
   const definiteCause = DEFINITE_CAUSE_RE.test(normalizedClaims)
   const unsupportedLikelyCause = UNSUPPORTED_LIKELY_CAUSE_RE.test(normalizedClaims)
-  const responsibility = RESPONSIBILITY_RE.test(normalizedClaims)
+  const assertedResponsibilityClaims = normalizedClaims
+    .split("\n")
+    .filter((line) => !DOWNSTREAM_UNCERTAINTY_RE.test(line) && !DOWNSTREAM_NEXT_ACTION_RE.test(line))
+    .join("\n")
+  const responsibility = RESPONSIBILITY_RE.test(assertedResponsibilityClaims)
   const parameterAdvice = PARAMETER_ADVICE_RE.test(answer)
   const productRule = PRODUCT_RULE_RE.test(answer)
   const caseProductAttribution = CASE_PRODUCT_ATTRIBUTION_RE.test(answer)
-  const remediationClaim = route.intent === "request_diagnosis" && REMEDIATION_CLAIM_RE.test(answer)
+  const remediationClaim = route.intent === "request_diagnosis"
+    && REMEDIATION_CLAIM_RE.test(answer)
+    && !DOWNSTREAM_NEXT_ACTION_RE.test(normalizedClaims)
   const answerIdentifiers = technicalIdentifiers(answer)
   const hasRelevantKnowledgeEvidence = evidence.hasAuthoritativeKnowledgeEvidence
     && answerIdentifiers.some((identifier) => evidence.knowledgeIdentifiers.includes(identifier))
@@ -655,9 +758,28 @@ export function applyA2AAnswerEvidenceGate(
   const diagnosisIntent = ["request_diagnosis", "quota_request_diagnosis", "model_availability", "ttft_comparison", "throttling_analysis", "mixed"].includes(route.intent)
   const downstreamObservationWithoutRoot = evidence.terminalObservations.length > 0
     && !evidence.hasUpstreamCallerRootEvidence
+  const targetRequestEvidenceMissing = route.params.requestIds.length > 0
+    && evidence.missingRequestIds.length > 0
   const confirmedPtuFallbackCause = route.intent === "quota_request_diagnosis"
     && evidence.ptuTraceTriage.outcome === "confirmed_overflow"
     && !responsibility
+
+  if (
+    diagnosisIntent
+    && targetRequestEvidenceMissing
+    && !NO_TARGET_EVIDENCE_ANSWER_RE.test(normalizedClaims)
+  ) {
+    reasons.push("target_request_evidence_missing")
+  }
+
+  if (
+    diagnosisIntent
+    && downstreamObservationWithoutRoot
+    && !confirmedPtuFallbackCause
+    && (!DOWNSTREAM_UNCERTAINTY_RE.test(normalizedClaims) || !DOWNSTREAM_NEXT_ACTION_RE.test(normalizedClaims))
+  ) {
+    reasons.push("incomplete_downstream_observation")
+  }
 
   if (
     diagnosisIntent
