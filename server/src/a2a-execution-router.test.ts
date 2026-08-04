@@ -30,11 +30,17 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy?.allowedToolCapabilities).toEqual([])
     expect(route.executionPolicy?.deniedToolCapabilities).toContain("trace_request")
     expect(route.executionPolicy?.protectBashSecrets).toBe(true)
+    expect(route.executionPolicy?.protectCiArtifacts).toBe(true)
     expect(route.executionPolicy?.toolResultReadOnly).toBe(false)
     expect(route.executionPolicy?.effort).toBe("high")
     expect(route.executionPolicy?.deniedTools).toContain("Skill")
     expect(route.executionPolicy?.deniedTools).toContain("TaskCreate")
     expect(route.prompt).toContain("modelctl trace <request-id> --fast --merge-log")
+    expect(route.prompt).toContain("DIAGNOSTIC_FAMILY_META")
+    expect(route.prompt).toContain("TRACE_BATCH_RESULT")
+    expect(route.prompt).toContain("DF-001")
+    expect(route.prompt).toContain(".loopat-ci/")
+    expect(route.prompt).toContain("Never inspect, reuse or write /tmp")
     expect(route.prompt).toContain("never call an MCP trace capability")
     expect(executionPolicyDenial(
       route.executionPolicy,

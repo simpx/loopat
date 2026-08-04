@@ -99,6 +99,19 @@ RUN echo "loopat:10000:50000" > /etc/subuid \
 # binary), NOT a "dir" env var.
 RUN curl -fsSL https://mise.run | MISE_INSTALL_PATH=/usr/local/bin/mise sh
 
+# Managed model lifecycle CLI used by CI-report A2A diagnosis. Pin the version
+# so every fresh loop has the same command surface and never needs to download
+# a binary or search for credentials during a diagnostic turn. The key itself
+# is injected at spawn as SPECTRUM_KEY. Workspace aliases are seeded into the
+# per-loop HOME upper layer by ensureManagedModelctlConfig(), because that bind
+# mount intentionally hides /home/loopat from this image at runtime.
+ARG MODELCTL_VERSION=v1.0.0
+RUN curl -fsSL https://aquila-bj.oss-cn-beijing.aliyuncs.com/modelctl/release/install.sh \
+    | MODELCTL_VERSION=${MODELCTL_VERSION} \
+      MODELCTL_INSTALL_DIR=/usr/local/bin \
+      MODELCTL_NO_MODIFY_PATH=1 sh \
+ && modelctl -v
+
 # mise state lives OUTSIDE $HOME so the per-loop $HOME overlay (used for
 # persistent shell history) can't shadow the tools the image bakes in.
 # Shims dir on PATH makes every tool globally callable without needing

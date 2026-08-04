@@ -1097,4 +1097,134 @@ describe("A2A answer evidence gate", () => {
     expect(result.action).toBe("downgrade")
     expect(result.evidence.ptuTraceTriage.outcome).toBe("cannot_confirm")
   })
+
+  test("passes a CI diagnosis with parser-derived coverage and one row per family", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "ci-parser",
+      "Bash",
+      { command: "python3 /loopat/context/knowledge/tools/ci_report_summary.py .loopat-ci/report.json > .loopat-ci/summary.json" },
+      [
+        "DIAGNOSTIC_FAMILY_META: total=2",
+        "TRACE_PLAN_META: planned=2; batches=1; untraceable=0",
+      ].join("\n"),
+    )
+    addTool(
+      collector,
+      "ci-traces",
+      "Bash",
+      { command: "modelctl trace 11111111-1111-1111-1111-111111111111 --fast --merge-log > .loopat-ci/traces/a.txt; modelctl trace 22222222-2222-2222-2222-222222222222 --fast --merge-log > .loopat-ci/traces/b.txt" },
+      [
+        "TRACE_BATCH_RESULT: batch=1; executed=2; failed=0; ids=11111111-1111-1111-1111-111111111111,22222222-2222-2222-2222-222222222222",
+        "REQUEST_ID: 11111111-1111-1111-1111-111111111111 STATUS: ClientDisconnect",
+        "REQUEST_ID: 22222222-2222-2222-2222-222222222222 error_message=Receive batching backend response failed",
+      ].join("\n"),
+    )
+    const ciRoute = route("ci_report_diagnosis")
+    ciRoute.audience = "internal"
+    const answer = [
+      "Functional Failed；Effective 未报告；Stability Passed；Performance Passed。",
+      "TRACE_PLAN_COVERAGE: executed=2; planned=2; untraceable=0; failed=0",
+      "ROOT_CAUSE_DENOMINATOR: confirmed_root=1; boundary_only=1; unknown=0; untraced=0; total=2",
+      "| DF-001 | 3 | 11111111-1111-1111-1111-111111111111 | entry | downstream | ClientDisconnect，缺少调用方根 span，不能确认发起原因 | boundary_only |",
+      "| DF-002 | 1 | 22222222-2222-2222-2222-222222222222 | entry | batching backend | Receive batching backend response failed | confirmed_root |",
+    ].join("\n")
+
+    const result = applyA2AAnswerEvidenceGate(answer, ciRoute, collector)
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.ciDiagnosticFamilyCount).toBe(2)
+    expect(result.evidence.ciTraceExecutedCount).toBe(2)
+  })
+
+  test("downgrades CI capacity and timeout attribution without pressure, A/B or caller-root evidence", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "ci-parser-unsupported",
+      "Bash",
+      { command: "python3 parser.py .loopat-ci/report.json > .loopat-ci/summary.json" },
+      "DIAGNOSTIC_FAMILY_META: total=1\nTRACE_PLAN_META: planned=1; batches=1; untraceable=0",
+    )
+    addTool(
+      collector,
+      "ci-trace-unsupported",
+      "Bash",
+      { command: "modelctl trace 11111111-1111-1111-1111-111111111111 --fast --merge-log > .loopat-ci/traces/a.txt" },
+      "TRACE_BATCH_RESULT: batch=1; executed=1; failed=0; ids=11111111-1111-1111-1111-111111111111\nSTATUS: ClientDisconnect",
+    )
+    const ciRoute = route("ci_report_diagnosis")
+    ciRoute.audience = "internal"
+    const answer = [
+      "根因是 CI 并发容量压力导致测试框架超时，平台功能正常，非模型回归。",
+      "TRACE_PLAN_COVERAGE: executed=1; planned=1; untraceable=0; failed=0",
+      "ROOT_CAUSE_DENOMINATOR: confirmed_root=0; boundary_only=1; unknown=0; untraced=0; total=1",
+      "| DF-001 | 3 | 11111111-1111-1111-1111-111111111111 | entry | downstream | ClientDisconnect | boundary_only |",
+    ].join("\n")
+
+    const result = applyA2AAnswerEvidenceGate(answer, ciRoute, collector)
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("ci_concurrency_claim_without_evidence")
+    expect(result.reasons).toContain("ci_timeout_claim_without_caller_root")
+    expect(result.reasons).toContain("ci_platform_health_claim_without_responsibility_evidence")
+    expect(result.text).toContain("已阻止发布未经支持的根因")
+  })
+
+  test("downgrades a CI answer that merges family rows or reuses shared tmp", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "ci-parser-incomplete",
+      "Bash",
+      { command: "python3 parser.py /tmp/old-report.json" },
+      "DIAGNOSTIC_FAMILY_META: total=2\nTRACE_PLAN_META: planned=2; batches=1; untraceable=0",
+    )
+    addTool(
+      collector,
+      "ci-traces-incomplete",
+      "Bash",
+      { command: "modelctl trace 11111111-1111-1111-1111-111111111111 --fast --merge-log > .loopat-ci/traces/a.txt" },
+      "TRACE_BATCH_RESULT: batch=1; executed=1; failed=1; ids=11111111-1111-1111-1111-111111111111",
+    )
+    const ciRoute = route("ci_report_diagnosis")
+    const result = applyA2AAnswerEvidenceGate([
+      "TRACE_PLAN_COVERAGE: executed=1; planned=2; untraceable=0; failed=1",
+      "ROOT_CAUSE_DENOMINATOR: confirmed_root=0; boundary_only=2; unknown=0; untraced=0; total=2",
+      "| DF-001-DF-002 | merged | ClientDisconnect | boundary_only |",
+    ].join("\n"), ciRoute, collector)
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("ci_family_ledger_incomplete")
+    expect(result.reasons).toContain("ci_root_denominator_mismatch")
+    expect(result.reasons).toContain("ci_shared_tmp_used")
+  })
+
+  test("downgrades confirmed_root when its direct error was not observed in this turn's trace", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "ci-parser-unobserved-root",
+      "Bash",
+      { command: "python3 parser.py .loopat-ci/report.json" },
+      "DIAGNOSTIC_FAMILY_META: total=1\nTRACE_PLAN_META: planned=1; batches=1; untraceable=0",
+    )
+    addTool(
+      collector,
+      "ci-trace-unobserved-root",
+      "Bash",
+      { command: "modelctl trace 11111111-1111-1111-1111-111111111111 --fast --merge-log > .loopat-ci/traces/a.txt" },
+      "TRACE_BATCH_RESULT: batch=1; executed=1; failed=0; ids=11111111-1111-1111-1111-111111111111\nstatus=ClientDisconnect",
+    )
+    const ciRoute = route("ci_report_diagnosis")
+    const result = applyA2AAnswerEvidenceGate([
+      "TRACE_PLAN_COVERAGE: executed=1; planned=1; untraceable=0; failed=0",
+      "ROOT_CAUSE_DENOMINATOR: confirmed_root=1; boundary_only=0; unknown=0; untraced=0; total=1",
+      "| DF-001 | 1 | 11111111-1111-1111-1111-111111111111 | gateway | scheduler | QueueCapacityExceeded | confirmed_root |",
+    ].join("\n"), ciRoute, collector)
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("ci_confirmed_root_without_direct_trace_evidence")
+  })
 })

@@ -17,6 +17,10 @@ export type TurnExecutionPolicy = {
    * command (for example an Authorization header), but may not discover or
    * echo the vault wholesale. */
   protectBashSecrets?: boolean
+  /** Keep CI report artifacts inside the fresh loop workdir. In particular,
+   * reject shared /tmp reuse, credential-vault discovery and ad-hoc modelctl
+   * installation/configuration. */
+  protectCiArtifacts?: boolean
   maxToolCalls?: number
   maxConsecutivePolicyDenials?: number
   effort?: "low" | "medium" | "high"
@@ -83,6 +87,29 @@ function bashSecretExposureDenial(input: unknown): string | null {
   }
   if (/\bcurl\b[^\n]*(?:^|\s)(?:-v|--verbose|--trace(?:-ascii)?)(?:\s|=|$)/i.test(command)) {
     return "Verbose curl tracing is disabled because it can expose Authorization headers."
+  }
+  if (
+    /(?:\/home\/admin\/\.loopat\b|\/loopat\/context\/personal\/\.loopat\/vaults?\b|\/\.loopat\/(?:personal\/[^/]+\/)?vaults?\b)/i.test(command)
+    || /\bspectrum_(?:online|dev)_key\b/i.test(command)
+  ) {
+    return "Bash may not search or read credential vault paths. Use the injected SPECTRUM_KEY directly through modelctl."
+  }
+  return null
+}
+
+function ciArtifactAccessDenial(toolName: string, input: unknown): string | null {
+  const value = toolName === "Bash"
+    ? inputStringField(input, "command")
+    : inputStringField(input, toolName === "Read" ? "file_path" : "path")
+  if (!value) return null
+  if (/(?:^|[\s'"=])\/tmp(?:\/|\b)/i.test(value)) {
+    return "CI report diagnosis may not read or write shared /tmp. Use the current loop's .loopat-ci/ directory for every report, parser and trace artifact."
+  }
+  if (/(?:\/home\/admin\/\.loopat\b|\/loopat\/context\/personal\/\.loopat\/vaults?\b|\/\.loopat\/(?:personal\/[^/]+\/)?vaults?\b)/i.test(value)) {
+    return "CI report diagnosis may not inspect credential vault paths. modelctl receives its credential from the injected environment."
+  }
+  if (toolName === "Bash" && /(?:\.modelctl\/config\.json|modelctl\/release\/install\.sh|MODELCTL_INSTALL_DIR|MODELCTL_CHANNEL)/i.test(value)) {
+    return "CI report diagnosis may not install or reconfigure modelctl. The sandbox must provide the managed modelctl binary and configuration."
   }
   return null
 }
@@ -389,6 +416,10 @@ export function executionPolicyDenial(
   }
   if (policy.protectBashSecrets && toolName === "Bash") {
     const denial = bashSecretExposureDenial(input)
+    if (denial) return denial
+  }
+  if (policy.protectCiArtifacts && ["Bash", "Read", "Grep", "Glob"].includes(toolName)) {
+    const denial = ciArtifactAccessDenial(toolName, input)
     if (denial) return denial
   }
   if (policy.knowledgeReadOnly && isKnowledgeAccessAttempt(toolName, input)) {

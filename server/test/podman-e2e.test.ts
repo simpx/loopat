@@ -156,6 +156,18 @@ describe.skipIf(!podmanAvailable)("podman E2E lifecycle", () => {
     expect(pwd).toBe(V_LOOP_WORKDIR(LOOP_ID))
   })
 
+  test("managed modelctl survives the persistent HOME bind", async () => {
+    await ensureContainer({ loopId: LOOP_ID, createdBy: USER })
+    const args = buildPodmanExecArgs({
+      loopId: LOOP_ID,
+      command: "/bin/bash",
+      args: ["-c", "modelctl -v && jq -r .workspaces.cicd ~/.modelctl/config.json"],
+    })
+    const { stdout } = await execFileP(podmanBin, args)
+    expect(stdout).toContain("modelctl v1.0.0")
+    expect(stdout.trim().split("\n").pop()).toBe("670185ef")
+  })
+
   test("two execs share the same PID namespace (the whole point of the refactor)", async () => {
     await ensureContainer({ loopId: LOOP_ID, createdBy: USER })
     // Exec A: spawn a background sentinel that sleeps; record its PID.
