@@ -1788,7 +1788,13 @@
       "available": "可用",
       "unavailable": "不可用",
       "workspaceDefault": "Workspace 默认",
-      "saveDefault": "保存默认模型"
+      "saveDefault": "保存默认模型",
+      "shareToTeam": "共享给团队",
+      "sharedToTeam": "已共享给团队",
+      "shareToTeamTitle": "打开后，此服务商将以团队级配置提供给所有成员（仅管理员可切换）。你的 apiKey 明文会被写入团队配置。",
+      "orphanTeamTitle": "团队中存在，但你个人未配置的服务商",
+      "orphanTeamDescription": "这些服务商在团队配置里存在，但你的个人配置里没有。点击「克隆到个人」可以接管编辑。apiKey 不会被复制过来——请重新填入后再共享回团队。",
+      "cloneToPersonal": "克隆到个人"
     },
     "shell": {
       "default": {

@@ -1588,13 +1588,34 @@ export async function getWorkspaceSettings(): Promise<WorkspaceSettings> {
 export async function updateWorkspaceSettings(patch: {
   providers?: Record<string, { model?: string; models?: ModelEntry[]; baseUrl: string; apiKey?: string; enabled?: boolean }>
   default?: string
-}): Promise<boolean> {
+}): Promise<{ ok: boolean; error?: string }> {
   const r = await apiFetch("/api/settings/workspace", {
     method: "PUT",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(patch),
   })
-  return r.ok
+  if (r.ok) return { ok: true }
+  let error = `HTTP ${r.status}`
+  try {
+    const j = await r.json() as { error?: string }
+    if (j?.error) error = j.error
+  } catch {}
+  return { ok: false, error }
+}
+
+// Resolve a single vault env value (plaintext) for the caller.
+// Used by the admin "share provider to team" flow in SettingsPage: personal
+// apiKeys live only in vault env files (config.json stores `${VAR}` refs),
+// so to snapshot a key into the team config we must ask the server to read
+// the current user's own vault. Missing var → empty string; invalid name →
+// empty string (server responds 400 which surfaces as ok=false here).
+export async function getPersonalVaultValue(name: string, vault?: string): Promise<string> {
+  const params = new URLSearchParams({ name })
+  if (vault) params.set("vault", vault)
+  const r = await apiFetch(`/api/settings/personal/value?${params.toString()}`)
+  if (!r.ok) return ""
+  const j = await r.json() as { value?: string }
+  return typeof j?.value === "string" ? j.value : ""
 }
 
 export type DailyUsage = Record<string, Record<string, { inputTokens: number; outputTokens: number; cacheReadInputTokens?: number; cacheCreationInputTokens?: number }>>
@@ -1676,6 +1697,16 @@ export type PresetsData = {
 
 export async function getAdminPresets(): Promise<PresetsData> {
   const r = await apiFetch("/api/admin/presets")
+  if (!r.ok) return { providerPresets: [], miseToolPresets: [] }
+  return (await r.json()) as PresetsData
+}
+
+// Read-only presets available to any authenticated user (non-admin included),
+// served by GET /api/settings/presets. Use this on the personal Settings page
+// so non-admins also get the one-click "+ preset" buttons; getAdminPresets
+// (admin route) stays for admin-only management surfaces.
+export async function getProviderPresets(): Promise<PresetsData> {
+  const r = await apiFetch("/api/settings/presets")
   if (!r.ok) return { providerPresets: [], miseToolPresets: [] }
   return (await r.json()) as PresetsData
 }

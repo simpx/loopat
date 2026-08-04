@@ -20,6 +20,8 @@ import {
   writeVaultEnv,
   testProviderConnection,
   getWorkspaceSettings,
+  updateWorkspaceSettings,
+  getPersonalVaultValue,
   listApiTokens,
   createApiToken,
   revokeApiToken,
@@ -35,13 +37,17 @@ import { A2ASection } from "../components/settings/A2ASection"
 import { SchedulesSection } from "../components/settings/SchedulesSection"
 import { DingTalkBindingSection } from "../components/settings/DingTalkBindingSection"
 // Enterprise admin panels: AdminUsagePanel is an enterprise-only token/member aggregate view.
-import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel } from "../components/dialog/AdminDialog"
+import { UsersPanel, ServePanel } from "../components/dialog/AdminDialog"
+// NOTE: WorkspacePanel (formerly re-exported here as AdminWorkspacePanel) is
+// no longer rendered — team providers are now edited via the per-card "share
+// to team" switch inside ProvidersSection. The component itself is kept in
+// AdminDialog.tsx to make rollback trivial.
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
 import { PresetsPanel } from "../components/settings/PresetsPanel"
 import { AdminUsagePanel } from "../components/settings/AdminUsagePanel"
 import { ToolUsagePanel } from "../components/settings/ToolUsagePanel"
-import { getAdminPresets, normalizePresetModel, type ProviderPreset } from "../api"
+import { getProviderPresets, normalizePresetModel, type ProviderPreset } from "../api"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
 import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, Bookmark, GripVertical, Clock, ChevronDown, ChevronRight } from "lucide-react"
@@ -80,7 +86,10 @@ const TABS: { id: TabId; labelKey: string; gated: boolean; descriptionKey: strin
   { id: "api-tokens",     labelKey: "settingsPage.tabs.apiTokens.label",            gated: false, descriptionKey: "settingsPage.tabs.apiTokens.description", icon: KeyRound },
   { id: "schedules",      labelKey: "settingsPage.tabs.schedules.label",                gated: false, descriptionKey: "settingsPage.tabs.schedules.description", icon: Clock },
   { id: "admin-users",    labelKey: "settingsPage.tabs.users.label",                 gated: false, descriptionKey: "settingsPage.tabs.users.description", icon: Users },
-  { id: "admin-workspace",labelKey: "settingsPage.tabs.workspaceProviders.label", gated: false, descriptionKey: "settingsPage.tabs.workspaceProviders.description", icon: Globe },
+  // NOTE: admin-workspace tab was removed. Team-level providers are now edited
+  // via a per-card "share to team" switch inside the personal Providers tab
+  // (admin only). The AdminWorkspacePanel component (aka WorkspacePanel in
+  // AdminDialog.tsx) is intentionally kept in the codebase for easy rollback.
   { id: "admin-serve",    labelKey: "settingsPage.tabs.shareArtifactServe.label",   gated: false, descriptionKey: "settingsPage.tabs.shareArtifactServe.description",   icon: Share2 },
   { id: "admin-presets",  labelKey: "settingsPage.tabs.presets.label",                gated: false, descriptionKey: "settingsPage.tabs.presets.description", icon: Bookmark },
   // Enterprise: token/member aggregate usage overview.
@@ -343,7 +352,8 @@ export function SettingsPage() {
                       }}
                       disabled={isGatedAndLocked}
                       showWorkspaceProviders={!isAdmin}
-                      canManageProviders={isAdmin}
+                      canManageProviders={true}
+                      isAdmin={isAdmin}
                     />
                   )}
                   {active === "claude-config" && (
@@ -364,9 +374,8 @@ export function SettingsPage() {
                   {active === "admin-users" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><UsersPanel currentUserId={ws.currentUser?.id ?? ""} /></div>
                   )}
-                  {active === "admin-workspace" && (
-                    <AdminWorkspacePanel />
-                  )}
+                  {/* NOTE: admin-workspace tab removed; AdminWorkspacePanel import
+                       intentionally kept to make rollback a one-line diff. */}
                   {active === "admin-serve" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><ServePanel /></div>
                   )}
@@ -434,13 +443,14 @@ type ProvidersDraft = {
   }>
 }
 
-function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspaceProviders, canManageProviders = true }: {
+function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspaceProviders, canManageProviders = true, isAdmin = false }: {
   disk: PersonalConfigDisk | null
   refExists: RefExistsMap
   onSaved: (next: { disk: PersonalConfigDisk; refExists: RefExistsMap }) => void
   disabled?: boolean
   showWorkspaceProviders?: boolean
   canManageProviders?: boolean
+  isAdmin?: boolean
 }) {
   const { t: i18nT } = useTranslation()
   const [draft, setDraft] = useState<ProvidersDraft | null>(null)
@@ -460,20 +470,26 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([])
   const [providerOrder, setProviderOrder] = useState<string[]>([])
   const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings | null>(null)
+  const [tierHintOpen, setTierHintOpen] = useState(false)
+  // Per-provider transient state for the admin-only "share to team" switch.
+  // `shareBusy` toggles the switch's spinner while the PUT/refresh is in-flight;
+  // `shareError` surfaces the server's error (e.g. apiKey too short) inline
+  // under the switch so admins don't have to guess why a share failed.
+  const [shareBusy, setShareBusy] = useState<Record<string, boolean>>({})
+  const [shareError, setShareError] = useState<Record<string, string>>({})
   const dndSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
   )
 
   useEffect(() => {
-    if (!canManageProviders) return
-    getAdminPresets().then(d => setProviderPresets(d.providerPresets)).catch(() => {})
-  }, [canManageProviders])
+    getProviderPresets().then(d => setProviderPresets(d.providerPresets)).catch(() => {})
+  }, [])
 
   useEffect(() => {
-    if (!showWorkspaceProviders) return
+    if (!showWorkspaceProviders && !isAdmin) return
     getWorkspaceSettings().then(setWorkspaceSettings).catch(() => setWorkspaceSettings(null))
-  }, [showWorkspaceProviders])
+  }, [showWorkspaceProviders, isAdmin])
 
   useEffect(() => {
     if (!disk) { setDraft({ default: "", providers: {} }); setProviderOrder([]); return }
@@ -550,6 +566,156 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
       return { ...d, providers: rest, default: clearDefault ? "" : d.default }
     })
     setProviderOrder((o) => o.filter(n => n !== name))
+  }
+
+  // Build a single-provider payload compatible with updateWorkspaceSettings.
+  // Team config stores apiKey as plaintext (unlike personal, which stores
+  // `${VAR}` refs); the caller supplies the resolved plaintext so this helper
+  // stays UI-only. Empty apiKey is omitted so a follow-up "share" (that we
+  // couldn't resolve) doesn't overwrite an existing team key with "".
+  const buildProviderPayloadFromDraft = (
+    name: string,
+    apiKey: string,
+  ): { model?: string; models?: ModelEntry[]; baseUrl: string; apiKey?: string; enabled?: boolean; maxContextTokens?: number; customHeaders?: string; authScheme?: "bearer" } | null => {
+    const p = draft?.providers[name]
+    if (!p) return null
+    const models: ModelEntry[] = p.models
+      .filter(m => m.id.trim())
+      .map(m => ({
+        id: m.id.trim(),
+        ...(m.enabled === false ? { enabled: false } : {}),
+        ...(m.maxContextTokens && m.maxContextTokens > 0 ? { maxContextTokens: m.maxContextTokens } : {}),
+      }))
+    const customHeaders = serializeHeaderRows(p.customHeaders)
+    return {
+      baseUrl: p.baseUrl.trim(),
+      ...(apiKey ? { apiKey } : {}),
+      ...(p.bearerAuth ? { authScheme: "bearer" as const } : {}),
+      ...(customHeaders ? { customHeaders } : {}),
+      ...(models.length > 0 ? { models } : {}),
+      ...(p.maxContextTokens ? { maxContextTokens: Number(p.maxContextTokens) } : {}),
+      ...(p.enabled ? {} : { enabled: false }),
+    } as any
+  }
+
+  // Admin-only: share a personal provider to team config. Reads current team
+  // config (so we don't accidentally drop OTHER shared providers with a
+  // full-replace PUT), resolves the personal apiKey plaintext via the caller's
+  // own vault, then writes the merged team providers. Sets shareBusy/error so
+  // the toggling Switch reflects progress inline.
+  const pushProviderToTeam = async (name: string): Promise<boolean> => {
+    setShareBusy(b => ({ ...b, [name]: true }))
+    setShareError(e => ({ ...e, [name]: "" }))
+    try {
+      // Resolve plaintext apiKey from personal vault. If the user just typed a
+      // new key but hasn't hit Save yet, prefer that live value over the vault
+      // read (which would still show the old value until Save persists it).
+      const p = draft?.providers[name]
+      if (!p) { setShareError(e => ({ ...e, [name]: "provider not found" })); return false }
+      const varName = providerEnvVarName(name)
+      const liveKey = p.apiKeyNewValue.trim()
+      const apiKey = liveKey || (p.apiKeyStored ? await getPersonalVaultValue(varName) : "")
+      // Merge with existing team providers; buildProviderPayloadFromDraft
+      // shapes the entry the way the PUT expects.
+      const current = await getWorkspaceSettings().catch(() => null)
+      const providersOut: Record<string, { model?: string; models?: ModelEntry[]; baseUrl: string; apiKey?: string; enabled?: boolean }> = {}
+      if (current?.providers) {
+        for (const [n, prov] of Object.entries(current.providers)) {
+          if (n === name) continue
+          providersOut[n] = {
+            models: prov.models,
+            baseUrl: prov.baseUrl,
+            enabled: prov.enabled,
+            // Omit apiKey so the server-side merge preserves existing team keys
+            // (saveWorkspaceConfig falls back to existingProv.apiKey when
+            // incoming.apiKey is falsy).
+          }
+        }
+      }
+      const payload = buildProviderPayloadFromDraft(name, apiKey)
+      if (!payload) { setShareError(e => ({ ...e, [name]: "provider not found" })); return false }
+      providersOut[name] = payload
+      const res = await updateWorkspaceSettings({ providers: providersOut, default: current?.default })
+      if (!res.ok) {
+        setShareError(e => ({ ...e, [name]: res.error ?? "share failed" }))
+        return false
+      }
+      // Refresh so isSharedProvider(name) below flips to true.
+      const refreshed = await getWorkspaceSettings().catch(() => null)
+      if (refreshed) setWorkspaceSettings(refreshed)
+      return true
+    } catch (e: any) {
+      setShareError(er => ({ ...er, [name]: e?.message ?? "share failed" }))
+      return false
+    } finally {
+      setShareBusy(b => ({ ...b, [name]: false }))
+    }
+  }
+
+  // Admin-only: remove a provider from team config. Full-replace PUT semantics
+  // means we must send the remaining team providers explicitly (dropping the
+  // one being unshared); otherwise saveWorkspaceConfig would keep the old set.
+  const unshareProviderFromTeam = async (name: string): Promise<boolean> => {
+    setShareBusy(b => ({ ...b, [name]: true }))
+    setShareError(e => ({ ...e, [name]: "" }))
+    try {
+      const current = await getWorkspaceSettings().catch(() => null)
+      if (!current) return false
+      const providersOut: Record<string, { model?: string; models?: ModelEntry[]; baseUrl: string; apiKey?: string; enabled?: boolean }> = {}
+      for (const [n, prov] of Object.entries(current.providers)) {
+        if (n === name) continue
+        providersOut[n] = { models: prov.models, baseUrl: prov.baseUrl, enabled: prov.enabled }
+      }
+      // If team default pointed at the removed provider, clear it.
+      const nextDefault = current.default && (current.default === name || current.default.startsWith(`${name}/`))
+        ? ""
+        : current.default
+      const res = await updateWorkspaceSettings({ providers: providersOut, default: nextDefault })
+      if (!res.ok) {
+        setShareError(er => ({ ...er, [name]: res.error ?? "unshare failed" }))
+        return false
+      }
+      const refreshed = await getWorkspaceSettings().catch(() => null)
+      if (refreshed) setWorkspaceSettings(refreshed)
+      return true
+    } catch (e: any) {
+      setShareError(er => ({ ...er, [name]: e?.message ?? "unshare failed" }))
+      return false
+    } finally {
+      setShareBusy(b => ({ ...b, [name]: false }))
+    }
+  }
+
+  // Admin-only orphan clone: team has a provider the admin's personal config
+  // doesn't. Copy the team entry into personal draft so admin can take over
+  // editing. apiKey is intentionally NOT copied — GET /api/settings/workspace
+  // never returns plaintext keys — admin has to re-enter it, which then flows
+  // back to team on next share/save. Model list, baseUrl, enabled state are
+  // preserved so the admin sees a familiar starting point.
+  const cloneOrphanToPersonal = (name: string) => {
+    if (!workspaceSettings?.providers[name]) return
+    const prov = workspaceSettings.providers[name]
+    setDraft((d) => {
+      if (!d) return d
+      if (d.providers[name]) return d
+      return {
+        ...d,
+        providers: {
+          ...d.providers,
+          [name]: {
+            models: prov.models.map(m => ({ id: m.id, enabled: m.enabled !== false, ...(m.maxContextTokens ? { maxContextTokens: m.maxContextTokens } : {}) })),
+            baseUrl: prov.baseUrl ?? "",
+            maxContextTokens: "",
+            enabled: prov.enabled !== false,
+            apiKeyNewValue: "",
+            apiKeyStored: false,
+            bearerAuth: false,
+            customHeaders: [],
+          },
+        },
+      }
+    })
+    setProviderOrder((o) => o.includes(name) ? o : [...o, name])
   }
 
   const toggleModel = (provName: string, modelId: string) => {
@@ -711,6 +877,19 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
     setSaving(false)
     setSaved(true)
     setTimeout(() => setSaved(false), 2500)
+
+    // Admin-only follow-up: for every provider that's currently shared to team
+    // (name-match against workspaceSettings), re-push its fresh state so team
+    // config tracks personal config on every save. We don't await these before
+    // clearing the saving flag — the personal save has already succeeded, and
+    // per-card shareBusy/shareError already convey per-provider progress.
+    if (isAdmin && workspaceSettings) {
+      const sharedNames = Object.keys(workspaceSettings.providers).filter(n => providersOut[n])
+      for (const name of sharedNames) {
+        // Fire-and-forget; pushProviderToTeam sets shareError on failure.
+        void pushProviderToTeam(name)
+      }
+    }
   }
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -740,6 +919,36 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
             {i18nT("settings.anthropicOnlyDesc")}
           </div>
         </div>
+      </div>
+      {/* Per-tier model override notice: collapsible, default collapsed. By
+          default every CC tier follows the composer-selected model; advanced
+          users can pin tiers via env vars. */}
+      <div className="rounded-lg border border-gray-200 bg-gray-50 px-4 py-3">
+        <button
+          type="button"
+          onClick={() => setTierHintOpen((o) => !o)}
+          className="flex items-center gap-2 w-full text-left"
+        >
+          <AlertCircle size={16} className="text-gray-500 shrink-0" />
+          <span className="text-[13px] font-medium text-gray-700 flex-1">{i18nT("auto.pages.SettingsPage.per_tier_model_overrides")}</span>
+          {tierHintOpen
+            ? <ChevronDown size={15} className="text-gray-400 shrink-0" />
+            : <ChevronRight size={15} className="text-gray-400 shrink-0" />}
+        </button>
+        {tierHintOpen && (
+          <div className="text-[12px] text-gray-600 mt-2 pl-6">
+            {i18nT("auto.pages.SettingsPage.per_tier_model_overrides_desc")}
+            <a
+              href="https://docs.claude.com/en/docs/claude-code/settings#environment-variables"
+              target="_blank"
+              rel="noreferrer"
+              className="underline"
+            >
+              {i18nT("auto.pages.SettingsPage.per_tier_model_overrides_docs")}
+            </a>
+            {i18nT("auto.pages.SettingsPage.per_tier_model_overrides_suffix")}<code className="rounded bg-gray-200/70 px-1 py-0.5 font-mono text-[11px] text-gray-800">ANTHROPIC_DEFAULT_SONNET_MODEL</code>, <code className="rounded bg-gray-200/70 px-1 py-0.5 font-mono text-[11px] text-gray-800">CLAUDE_CODE_SUBAGENT_MODEL</code>{i18nT("auto.pages.SettingsPage.per_tier_model_overrides_suffix2")}
+          </div>
+        )}
       </div>
       {showWorkspaceProviders && workspaceSettings && workspaceNames.length > 0 && (
         <section className="rounded-lg border border-blue-200 bg-blue-50/40 overflow-hidden">
@@ -873,6 +1082,29 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
                   <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-400 font-medium shrink-0">disabled</span>
                 )}
               </label>
+              {isAdmin && (() => {
+                const isShared = !!workspaceSettings?.providers[name]
+                const busy = !!shareBusy[name]
+                const errMsg = shareError[name]
+                return (
+                  <div className="flex flex-col items-end gap-0.5 shrink-0">
+                    <label className="flex items-center gap-1.5 select-none" title={i18nT("settingsPage.providers.shareToTeamTitle")}>
+                      <span className={`text-[11px] ${isShared ? "text-emerald-700" : "text-gray-500"}`}>
+                        {isShared ? i18nT("settingsPage.providers.sharedToTeam") : i18nT("settingsPage.providers.shareToTeam")}
+                      </span>
+                      <Switch
+                        checked={isShared}
+                        size="sm"
+                        disabled={busy}
+                        onCheckedChange={(v) => { if (v) void pushProviderToTeam(name); else void unshareProviderFromTeam(name) }}
+                      />
+                    </label>
+                    {errMsg && (
+                      <span className="text-[10px] text-red-600 max-w-[240px] text-right truncate" title={errMsg}>{errMsg}</span>
+                    )}
+                  </div>
+                )
+              })()}
               <button
                 type="button"
                 onClick={() => remove(name)}
@@ -1153,6 +1385,48 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
       })}
       </SortableContext>
       </DndContext>
+
+      {/* Admin-only: team-config providers that don't exist in this admin's
+          personal draft. Historically these arise when a previous admin (or the
+          initial template) populated team config, but the current admin never
+          had a personal copy. Clone lets the admin take over editing; apiKey
+          is intentionally left blank because GET /api/settings/workspace never
+          returns plaintext keys. */}
+      {isAdmin && workspaceSettings && (() => {
+        const orphans = Object.keys(workspaceSettings.providers).filter(n => !draft.providers[n])
+        if (orphans.length === 0) return null
+        return (
+          <section className="rounded-lg border border-amber-200 bg-amber-50/40 overflow-hidden">
+            <div className="flex items-start gap-2 border-b border-amber-100 bg-amber-50/70 px-4 py-3">
+              <AlertCircle size={14} className="mt-0.5 shrink-0 text-amber-700" />
+              <div className="min-w-0 flex-1">
+                <h3 className="text-[13px] font-semibold text-gray-900">{i18nT("settingsPage.providers.orphanTeamTitle")}</h3>
+                <p className="mt-0.5 text-[11px] text-gray-600">{i18nT("settingsPage.providers.orphanTeamDescription")}</p>
+              </div>
+            </div>
+            <div className="divide-y divide-amber-100">
+              {orphans.map((name) => {
+                const prov = workspaceSettings.providers[name]
+                return (
+                  <div key={name} className="flex items-center gap-3 bg-white/70 px-4 py-2.5">
+                    <div className="min-w-0 flex-1">
+                      <div className="text-[13px] font-semibold text-gray-900 truncate">{name}</div>
+                      <div className="mt-0.5 truncate font-mono text-[10px] text-gray-400" title={prov.baseUrl}>{prov.baseUrl}</div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => cloneOrphanToPersonal(name)}
+                      className="shrink-0 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] text-amber-800 hover:bg-amber-50"
+                    >
+                      {i18nT("settingsPage.providers.cloneToPersonal")}
+                    </button>
+                  </div>
+                )
+              })}
+            </div>
+          </section>
+        )
+      })()}
 
       {/* Fallback order hint */}
       {names.length > 1 && (

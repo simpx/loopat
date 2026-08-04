@@ -605,8 +605,8 @@ export function WorkspacePanel() {
         }
         if (p.keyDirty && p.apiKey.trim()) out[name].apiKey = p.apiKey.trim()
       }
-      const ok = await updateWorkspaceSettings({ providers: out, default: draft.default })
-      if (!ok) { setErr(i18nT("auto.components.dialog.AdminDialog.save_failed")); return }
+      const res = await updateWorkspaceSettings({ providers: out, default: draft.default })
+      if (!res.ok) { setErr(res.error ?? i18nT("auto.components.dialog.AdminDialog.save_failed")); return }
       setSaved(true)
       setTimeout(() => setSaved(false), 2500)
       setDraft((d) => {

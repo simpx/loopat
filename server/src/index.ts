@@ -57,6 +57,7 @@ import {
   personalNotesDir,
   personalRepoDir,
   personalReposDir,
+  personalVaultEnvPath,
   loopsDir,
 } from "./paths"
 import { loadConfig, loadPersonalConfig, savePersonalConfig, saveWorkspaceConfig, getActiveProvider, parseDefault, readPersonalDiskRaw, savePersonalDisk, describeApiKeyRef, writeVaultEnv, deleteVaultEnv, writeVaultMount, deleteVaultMount, listVaultMounts, loadA2AConfig, saveA2AConfig, clampA2ARouterRolloutPercent, type PersonalConfigDisk, type ProviderConfig, type ModelEntry, type A2ASkill } from "./config"
@@ -758,6 +759,20 @@ app.get("/api/admin/presets", requireAdmin, async (c) => {
   return c.json(presets)
 })
 
+// Read-only presets for the personal Settings page. Same static templates as
+// the admin GET above, but available to ANY authenticated user so non-admins
+// get the one-click "+ preset" provider buttons too. Safe to expose: the
+// payload is just provider/tool templates — no keys or per-user secrets. Writes
+// stay admin-only via PUT /api/admin/presets below.
+app.get("/api/settings/presets", requireAuth, async (c) => {
+  const cfg = await loadConfig()
+  const presets = cfg.presets ?? {
+    providerPresets: DEFAULT_PROVIDER_PRESETS,
+    miseToolPresets: DEFAULT_MISE_TOOL_PRESETS,
+  }
+  return c.json(presets)
+})
+
 app.put("/api/admin/presets", requireAdmin, async (c) => {
   const body = await c.req.json().catch(() => ({}))
   if (body.providerPresets !== undefined && !Array.isArray(body.providerPresets)) {
@@ -1009,6 +1024,28 @@ app.post("/api/settings/personal/value", requireAuth, async (c) => {
   if (!r.ok) return c.json({ error: r.error }, 400)
   await persistPersonalAfterVaultWrite(userId)
   return c.json({ ok: true })
+})
+
+// Read a single vault env value (plaintext) for the caller. Used by the
+// Settings UI's admin "share provider to team" flow: the personal apiKey
+// lives only as a vault env file (config.json holds `${VAR}` refs), so to
+// snapshot it into the team config we must resolve the ref server-side.
+// The endpoint reads only c.get("userId") — no cross-user access. Missing
+// file → { value: "" } so the caller can tell "invalid var" (400) from
+// "var not set" (empty) without inspecting HTTP status.
+app.get("/api/settings/personal/value", requireAuth, async (c) => {
+  const userId = c.get("userId") as string
+  const name = c.req.query("name") ?? ""
+  const vault = c.req.query("vault") || "default"
+  if (!VAULT_RE.test(vault)) return c.json({ error: "invalid vault" }, 400)
+  if (!ENV_NAME_RE.test(name)) return c.json({ error: "invalid name" }, 400)
+  try {
+    const raw = await readFile(personalVaultEnvPath(userId, vault, name), "utf8")
+    return c.json({ value: raw.replace(/[\r\n]+$/, "") })
+  } catch (e: any) {
+    if (e?.code === "ENOENT") return c.json({ value: "" })
+    return c.json({ error: e?.message ?? "read failed" }, 500)
+  }
 })
 
 // ── MCP OAuth (auth required) ──

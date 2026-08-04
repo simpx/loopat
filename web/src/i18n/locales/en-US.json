@@ -1788,7 +1788,13 @@
       "available": "Available",
       "unavailable": "Unavailable",
       "workspaceDefault": "Workspace default",
-      "saveDefault": "Save default model"
+      "saveDefault": "Save default model",
+      "shareToTeam": "Share to team",
+      "sharedToTeam": "Shared with team",
+      "shareToTeamTitle": "Toggle on to expose this provider to your whole workspace (admin only). Your personal apiKey plaintext is copied into team config.",
+      "orphanTeamTitle": "Team providers not in your personal config",
+      "orphanTeamDescription": "These providers exist in team config but not in your personal config. Clone one to your personal config to take over editing. The apiKey is NOT copied — re-enter it before sharing back.",
+      "cloneToPersonal": "Clone to personal"
     },
     "shell": {
       "default": {
