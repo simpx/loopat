@@ -13,6 +13,10 @@ export type A2AEvidenceSummary = {
   toolCalls: number
   successfulTools: number
   attemptedToolCapabilities: string[]
+  runtimeStatusCodes: string[]
+  runtimeFailureNames: string[]
+  hasApiKeyIdField: boolean
+  hasPopulatedApiKeyId: boolean
   hasTraceEvidence: boolean
   hasRuntimeEvidence: boolean
   hasRuntimeFailureEvidence: boolean
@@ -108,7 +112,7 @@ function toolUseId(data: unknown): string {
 function safeString(value: unknown): string {
   if (typeof value === "string") return value
   try {
-    return JSON.stringify(value)
+    return JSON.stringify(value) ?? ""
   } catch {
     return ""
   }
@@ -147,7 +151,38 @@ type RuntimeSemantics = {
   causal: boolean
   responsibility: boolean
   upstreamCallerRoot: boolean
+  statusCodes: Set<string>
+  failureNames: Set<string>
+  apiKeyIdField: boolean
+  populatedApiKeyId: boolean
   terminalObservations: Set<string>
+}
+
+const GENERIC_FAILURE_NAMES = new Set(["default", "error", "failed", "failure", "unknown"])
+
+function runtimeStatusCode(key: string, value: unknown): string | undefined {
+  if (!/^(?:http_?)?status_?code$|^http_status$|^error_code$/i.test(key)) return undefined
+  const text = safeString(value).trim()
+  return /^[45]\d\d$/.test(text) ? text : undefined
+}
+
+function runtimeFailureName(key: string, value: unknown): string | undefined {
+  if (!/^(?:error_code|status_name|failure_reason|reject_reason|name)$/i.test(key)) return undefined
+  const text = safeString(value).trim()
+  if (
+    !text
+    || GENERIC_FAILURE_NAMES.has(text.toLowerCase())
+    || !/^[a-z][a-z0-9_.-]{2,80}$/i.test(text)
+    || /^[45]\d\d$/.test(text)
+  ) return undefined
+  return text
+}
+
+function isPopulatedIdentifier(value: unknown): boolean {
+  if (typeof value === "number") return Number.isFinite(value) && value > 0
+  if (typeof value !== "string") return false
+  const text = value.trim()
+  return !!text && !/^(?:null|none|unknown|redacted|masked|-|\*+)$/i.test(text)
 }
 
 function hasExplicitUpstreamCallerRootEvidence(text: string): boolean {
@@ -163,6 +198,10 @@ function inspectStructuredEvidence(value: unknown): RuntimeSemantics {
   let causal = false
   let responsibility = false
   let upstreamCallerRoot = false
+  const statusCodes = new Set<string>()
+  const failureNames = new Set<string>()
+  let apiKeyIdField = false
+  let populatedApiKeyId = false
   const terminalObservations = new Set<string>()
   const seen = new Set<unknown>()
   const visit = (current: unknown, depth: number) => {
@@ -186,12 +225,26 @@ function inspectStructuredEvidence(value: unknown): RuntimeSemantics {
     }
     upstreamCallerRoot ||= hasExplicitUpstreamCallerRootEvidence(objectText)
     for (const [key, child] of Object.entries(current as Record<string, unknown>)) {
+      if (/^(?:api_?key_?id|apikey_id)$/i.test(key)) {
+        apiKeyIdField = true
+        populatedApiKeyId ||= isPopulatedIdentifier(child)
+      }
+      const statusCode = runtimeStatusCode(key, child)
+      if (statusCode) statusCodes.add(statusCode)
+      const failureName = key.toLowerCase() === "name" ? undefined : runtimeFailureName(key, child)
+      if (failureName && isFailureValue(child)) failureNames.add(failureName)
       if (CAUSE_FIELD_RE.test(key) && isFailureValue(child)) failure = true
       if (CAUSAL_FIELD_RE.test(key) && isFailureValue(child)) causal = true
       if (RESPONSIBILITY_FIELD_RE.test(key) && safeString(child).trim()) responsibility = true
       if (key === "status" && child && typeof child === "object" && !Array.isArray(child)) {
         const status = child as Record<string, unknown>
         if (["name", "message", "code"].some((field) => isFailureValue(status[field]))) failure = true
+        for (const field of ["name", "code"]) {
+          const statusCode = runtimeStatusCode(field === "code" ? "status_code" : field, status[field])
+          if (statusCode) statusCodes.add(statusCode)
+          const failureName = runtimeFailureName(field, status[field])
+          if (failureName && isFailureValue(status[field])) failureNames.add(failureName)
+        }
       }
       if (RECOMMENDATION_FIELD_RE.test(key) && safeString(child).trim()) recommendation = true
       visit(child, depth + 1)
@@ -200,6 +253,17 @@ function inspectStructuredEvidence(value: unknown): RuntimeSemantics {
   visit(root, 0)
 
   if (typeof root === "string") {
+    apiKeyIdField ||= /(?:api_?key_?id|apikey_id)/i.test(root)
+    for (const match of root.matchAll(/(?:api_?key_?id|apikey_id)\s*[:=]\s*(?:["']([^"']*)["']|([^,\s}\]]+))/gi)) {
+      populatedApiKeyId ||= isPopulatedIdentifier(match[1] ?? match[2])
+    }
+    for (const match of root.matchAll(/(?:status_?code|http_?status|error_?code)\s*[:=]\s*["']?([45]\d\d)\b/gi)) {
+      statusCodes.add(match[1])
+    }
+    for (const match of root.matchAll(/(?:error_?code|status_?name|failure_?reason|reject_?reason)\s*[:=]\s*["']?([a-z][a-z0-9_.-]{2,80})/gi)) {
+      const value = match[1]
+      if (!GENERIC_FAILURE_NAMES.has(value.toLowerCase()) && !/^[45]\d\d$/.test(value)) failureNames.add(value)
+    }
     const labeledFailure = root.match(/(?:root_?cause|error_?code|failure_?reason|reject_?reason|status_?name)\s*[:=]\s*["']?([^"',;\n}]+)/i)
     if (labeledFailure && isFailureValue(labeledFailure[1])) failure = true
     const labeledCause = root.match(/(?:root_?cause|cause|error_?code|error_?message|failure_?reason|reject_?reason|diagnosis)\s*[:=]\s*["']?([^"',;\n}]+)/i)
@@ -215,6 +279,10 @@ function inspectStructuredEvidence(value: unknown): RuntimeSemantics {
     causal,
     responsibility,
     upstreamCallerRoot,
+    statusCodes,
+    failureNames,
+    apiKeyIdField,
+    populatedApiKeyId,
     terminalObservations,
   }
 }
@@ -273,6 +341,10 @@ export class A2AEvidenceCollector {
     let hasCausalEvidence = false
     let hasResponsibilityEvidence = false
     let hasUpstreamCallerRootEvidence = false
+    const runtimeStatusCodes = new Set<string>()
+    const runtimeFailureNames = new Set<string>()
+    let hasApiKeyIdField = false
+    let hasPopulatedApiKeyId = false
     const terminalObservations = new Set<string>()
     for (const record of runtimeRecords) {
       const inspected = inspectStructuredEvidence(record.output)
@@ -281,6 +353,10 @@ export class A2AEvidenceCollector {
       hasCausalEvidence ||= inspected.causal
       hasResponsibilityEvidence ||= inspected.responsibility
       hasUpstreamCallerRootEvidence ||= inspected.upstreamCallerRoot
+      inspected.statusCodes.forEach((code) => runtimeStatusCodes.add(code))
+      inspected.failureNames.forEach((name) => runtimeFailureNames.add(name))
+      hasApiKeyIdField ||= inspected.apiKeyIdField
+      hasPopulatedApiKeyId ||= inspected.populatedApiKeyId
       inspected.terminalObservations.forEach((observation) => terminalObservations.add(observation))
     }
     const traceText = traceRecords.map((record) => safeString(record.output)).join("\n")
@@ -323,6 +399,10 @@ export class A2AEvidenceCollector {
       toolCalls: records.length,
       successfulTools: successful.length,
       attemptedToolCapabilities: [...new Set(records.map((record) => toolCapability(record.name)))],
+      runtimeStatusCodes: [...runtimeStatusCodes],
+      runtimeFailureNames: [...runtimeFailureNames],
+      hasApiKeyIdField,
+      hasPopulatedApiKeyId,
       hasTraceEvidence,
       hasRuntimeEvidence: runtimeRecords.length > 0,
       hasRuntimeFailureEvidence: hasDirectFailureSignal,
@@ -342,62 +422,61 @@ export class A2AEvidenceCollector {
   }
 }
 
+function requestedFieldSummary(route: A2AExecutionRoute, evidence: A2AEvidenceSummary): string | undefined {
+  if (!route.params.requestedFields?.includes("api_key_id")) return undefined
+  return evidence.hasPopulatedApiKeyId
+    ? "调用链路中已定位到对应的 API Key。"
+    : "当前调用链路中没有返回可用的 API Key ID。"
+}
+
+function runtimeFailureSummary(route: A2AExecutionRoute, evidence: A2AEvidenceSummary): string {
+  const details = [evidence.runtimeStatusCodes[0], evidence.runtimeFailureNames[0]].filter(Boolean)
+  const failure = details.length
+    ? `调用链路显示请求失败，返回 ${details.join(" ")}。`
+    : "调用链路显示请求未成功完成。"
+  return [failure, requestedFieldSummary(route, evidence)].filter(Boolean).join("")
+}
+
+function userFacingTerminology(text: string, route: A2AExecutionRoute): string {
+  if (route.audience !== "customer") return text
+  return text
+    .replace(/\bUniTrace\b\s*/gi, "调用链路")
+    .replace(/\bTrace\b\s*/gi, "调用链路")
+    .replace(/(?:上游调用方|上游)?根\s*Span/gi, "最上游调用记录")
+}
+
 function safeFallback(
-  intent: A2AExecutionRoute["intent"],
+  route: A2AExecutionRoute,
   evidence: A2AEvidenceSummary,
   reasons: string[],
 ): string {
   if (reasons.includes("required_runtime_tool_not_called")) {
-    return [
-      "当前结论：本次诊断未执行路由要求的运行时工具，不能复用上一轮证据或错误作为本轮结论。",
-      "证据缺口：当前 turn 没有产生必需的 Trace 工具调用记录。",
-      "下一步：在当前 A2A turn 中直接调用指定的 Trace 工具后重新生成结论。",
-    ].join("\n")
+    return "这次没有查到请求的调用情况，因此暂时无法判断具体原因。"
   }
   if (reasons.includes("downstream_observation_without_upstream_root")) {
-    return [
-      "当前结论：下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的具体根因及责任归属无法验证。",
-      `已确认：Trace 的下游终态为 ${evidence.terminalObservations.join("、")}，这只能证明断连被观察到，不能证明由平台、客户端、网络或代理发起。`,
-      "下一步：请补充上游调用方根 Span 的超时、取消或连接关闭证据后再确认责任归属。",
-    ].join("\n")
+    return "调用链路显示请求发生了中断，但没有记录由哪一方发起，因此暂时无法判断具体原因。"
   }
   if (
-    intent === "request_diagnosis"
+    route.intent === "request_diagnosis"
     && reasons.some((reason) => [
       "missing_remediation_knowledge",
       "remediation_not_present_in_knowledge",
     ].includes(reason))
   ) {
-    return [
-      "当前结论：运行证据已确认请求失败，但具体处置方式缺少匹配的知识库或工具建议，无法确认。",
-      "已确认：错误码、状态和失败位置以本次 Trace 返回为准。",
-      "下一步：请按 Trace 中的精确错误标识补充对应产品文档或知识条目，再确认权限、请求头、签名、令牌或地域配置的修改方式。",
-    ].join("\n")
+    return runtimeFailureSummary(route, evidence)
   }
-  if (intent === "product_behavior" || intent === "mixed") {
-    return [
-      "当前结论：现有证据不足，无法确认该产品行为的具体根因。",
-      evidence.hasTraceEvidence
-        ? "已确认：Trace 只能证明请求或任务的执行状态，未提供模型内部行为、VAD、标点或效果原因的直接证据。"
-        : "证据缺口：本次未取得版本匹配的官方产品规则或可复现实验证据。",
-      "下一步：请补充对应 API/模型版本的官方规则，或使用相同输入做单变量对照验证后再确认。",
-    ].join("\n")
+  if (route.intent === "product_behavior" || route.intent === "mixed") {
+    return evidence.hasTraceEvidence
+      ? "调用链路只能说明请求的执行情况，现有信息还不能解释这次产品表现。"
+      : "现有信息还不能解释这次产品表现。"
   }
-  if (intent === "integration_config") {
-    return [
-      "当前结论：缺少当前 API、模型及版本匹配的权威参数定义，无法确认该配置结论。",
-      "下一步：请先核对官方参数说明和适用范围，再通过单变量请求验证配置是否生效。",
-    ].join("\n")
+  if (route.intent === "integration_config") {
+    return "目前没有找到与当前 API、模型和版本对应的参数说明，暂时无法判断这项配置是否适用。"
   }
-  return [
-    "当前结论：现有证据不足，无法确认具体根因或责任归属。",
-    evidence.traceSuccessOnly
-      ? "已确认：Trace 仅证明请求或任务执行状态，未提供答案所述因果关系的直接证据。"
-      : evidence.hasRuntimeEvidence
-        ? "已确认：已取得运行证据，但尚不足以直接支持答案中的确定性根因。"
-        : "证据缺口：本次未取得可验证的运行证据。",
-    "下一步：补充与候选根因直接对应的错误字段、上游根 Span、权威规则或单变量回放结果后再确认。",
-  ].join("\n")
+  if (evidence.hasRuntimeFailureEvidence) return runtimeFailureSummary(route, evidence)
+  if (evidence.traceSuccessOnly) return "调用链路显示请求已执行，但现有信息还不能解释这次异常表现。"
+  if (evidence.hasRuntimeEvidence) return "已查到相关调用信息，但还不能据此确定具体原因。"
+  return "暂时没有查到足以判断原因的信息。"
 }
 
 export function applyA2AAnswerEvidenceGate(
@@ -516,9 +595,11 @@ export function applyA2AAnswerEvidenceGate(
     reasons.push("remediation_not_present_in_knowledge")
   }
 
-  if (reasons.length === 0) return { text: answer, action: "pass", reasons, evidence }
+  if (reasons.length === 0) {
+    return { text: userFacingTerminology(answer, route), action: "pass", reasons, evidence }
+  }
   return {
-    text: safeFallback(route.intent, evidence, reasons),
+    text: userFacingTerminology(safeFallback(route, evidence, reasons), route),
     action: "downgrade",
     reasons: [...new Set(reasons)],
     evidence,

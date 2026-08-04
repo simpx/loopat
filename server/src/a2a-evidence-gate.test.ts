@@ -48,7 +48,8 @@ describe("A2A answer evidence gate", () => {
 
     expect(result.action).toBe("downgrade")
     expect(result.reasons).toContain("required_runtime_tool_not_called")
-    expect(result.text).toContain("不能复用上一轮证据")
+    expect(result.text).toBe("这次没有查到请求的调用情况，因此暂时无法判断具体原因。")
+    expect(result.text).not.toMatch(/Trace|当前结论|证据缺口|下一步|turn/)
   })
 
   test("downgrades a guessed behavior cause and unsupported parameter after success-only Trace", () => {
@@ -68,8 +69,9 @@ describe("A2A answer evidence gate", () => {
     expect(result.reasons).toContain("trace_success_only")
     expect(result.reasons).toContain("missing_authoritative_product_evidence")
     expect(result.reasons).toContain("unsupported_parameter_advice")
-    expect(result.text).toContain("无法确认")
+    expect(result.text).toContain("现有信息")
     expect(result.text).not.toContain("disfluency_removal_enabled")
+    expect(result.text).not.toContain("下一步")
   })
 
   test("passes a diagnosis supported by a structured failure signal", () => {
@@ -91,6 +93,8 @@ describe("A2A answer evidence gate", () => {
     expect(result.action).toBe("pass")
     expect(result.evidence.hasDirectFailureSignal).toBe(true)
     expect(result.evidence.hasCausalEvidence).toBe(true)
+    expect(result.text).toContain("调用链路返回")
+    expect(result.text).not.toContain("Trace")
   })
 
   test("treats uni_trace output as authorized runtime trace evidence", () => {
@@ -113,6 +117,8 @@ describe("A2A answer evidence gate", () => {
     expect(result.evidence.hasTraceEvidence).toBe(true)
     expect(result.evidence.hasRuntimeEvidence).toBe(true)
     expect(result.evidence.hasDirectFailureSignal).toBe(true)
+    expect(result.text).toContain("调用链路显示")
+    expect(result.text).not.toContain("UniTrace")
   })
 
   test("downgrades request remediation that is not backed by matching knowledge", () => {
@@ -137,7 +143,81 @@ describe("A2A answer evidence gate", () => {
 
     expect(result.action).toBe("downgrade")
     expect(result.reasons).toContain("missing_remediation_knowledge")
-    expect(result.text).toContain("具体处置方式")
+    expect(result.text).toBe("调用链路显示请求失败，返回 Header.AccessDenied。")
+    expect(result.text).not.toMatch(/Trace|当前结论|证据缺口|下一步|知识库/)
+  })
+
+  test("keeps safe status details when unsupported remediation is removed", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-status-details",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-status-details" },
+      {
+        status: { name: "AccessDenied", type: "Default" },
+        logs: [{ status_code: "403" }],
+      },
+    )
+
+    const result = applyA2AAnswerEvidenceGate(
+      "根因是 AccessDenied。建议检查权限和签名配置。",
+      route("request_diagnosis"),
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.text).toBe("调用链路显示请求失败，返回 403 AccessDenied。")
+  })
+
+  test("answers an API Key lookup request without exposing an identifier", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-api-key",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-api-key" },
+      {
+        status: { name: "AccessDenied" },
+        logs: [{ status_code: "403", apikey_id: "" }],
+      },
+    )
+    const apiKeyRoute = route("request_diagnosis")
+    apiKeyRoute.params.requestedFields = ["api_key_id"]
+
+    const result = applyA2AAnswerEvidenceGate(
+      "根因是 AccessDenied。建议检查权限配置。",
+      apiKeyRoute,
+      collector,
+    )
+
+    expect(result.action).toBe("downgrade")
+    expect(result.evidence.hasApiKeyIdField).toBe(true)
+    expect(result.evidence.hasPopulatedApiKeyId).toBe(false)
+    expect(result.text).toBe("调用链路显示请求失败，返回 403 AccessDenied。当前调用链路中没有返回可用的 API Key ID。")
+  })
+
+  test("reports a located API Key without exposing its ID", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "trace-api-key-present",
+      "mcp__spectrum-mcp__trace_request",
+      { request_id: "request-api-key-present" },
+      { status_code: 403, error_code: "AccessDenied", apikey_id: "sensitive-id" },
+    )
+    const apiKeyRoute = route("request_diagnosis")
+    apiKeyRoute.params.requestedFields = ["api_key_id"]
+
+    const result = applyA2AAnswerEvidenceGate(
+      "根因是 AccessDenied。建议检查权限配置。",
+      apiKeyRoute,
+      collector,
+    )
+
+    expect(result.evidence.hasPopulatedApiKeyId).toBe(true)
+    expect(result.text).toContain("已定位到对应的 API Key")
+    expect(result.text).not.toContain("sensitive-id")
   })
 
   test("passes request remediation backed by relevant curated knowledge", () => {
@@ -491,7 +571,7 @@ describe("A2A answer evidence gate", () => {
     expect(result.reasons).toContain("missing_responsibility_evidence")
     expect(result.evidence.terminalObservations).toEqual(["LastPacketFailure"])
     expect(result.evidence.hasUpstreamCallerRootEvidence).toBe(false)
-    expect(result.text).toContain("发起断连的具体根因及责任归属无法验证")
+    expect(result.text).toBe("调用链路显示请求发生了中断，但没有记录由哪一方发起，因此暂时无法判断具体原因。")
     expect(result.text).not.toContain("与客户端无关")
   })
 
