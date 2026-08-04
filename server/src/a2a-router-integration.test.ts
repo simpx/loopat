@@ -2,6 +2,29 @@ import { describe, expect, test } from "bun:test"
 import { prepareA2ATurn } from "./a2a"
 
 describe("prepareA2ATurn", () => {
+  test("injects the complete CI failed-case contract for 研小喵", () => {
+    const report = "unici_chimp_nightly_chat-ms_unici-v2-glm-5.2-ci-for-modelcicd_20260804_202608031600-ed31.yaml"
+    const prepared = prepareA2ATurn({
+      text: `诊断 CI 报告中的所有失败 case：https://dashscope-spectrum.alibaba-inc.com/console/devops/ci-summary/detail?cnm=${report}&wid=670185ef`,
+      source: "aone-ai",
+      skillId: "pipeline_diagnose",
+      cardName: "研小喵",
+      importParts: [],
+    }, {
+      a2aRouterEnabled: true,
+      a2aRouterRolloutPercent: 100,
+      profiles: ["sre"],
+    })
+
+    expect(prepared.routing).toMatchObject({ routed: true, intent: "ci_report_diagnosis" })
+    expect(prepared.route?.params.ciReportFile).toBe(report)
+    expect(prepared.route?.params.workspaceId).toBe("670185ef")
+    expect(prepared.route?.executionPolicy?.allowedToolCapabilities).toEqual(["trace_request"])
+    expect(prepared.text).toContain("complete CI report failed-case diagnosis")
+    expect(prepared.text).toContain("Do not stop after the first batch of four")
+    expect(prepared.text).toContain("Do not invoke STAROps")
+  })
+
   test("routes a PTU shared-pool request even when the caller omits skillId", () => {
     const id = "15ace74a-18a0-4f65-aadb-7d9e7c31f947"
     const prepared = prepareA2ATurn({
