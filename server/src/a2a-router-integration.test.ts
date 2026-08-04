@@ -32,6 +32,29 @@ describe("prepareA2ATurn", () => {
     expect(prepareA2ATurn({ text, source: "other", importParts: [] }, { a2aRouterEnabled: true }).text).toBe(text)
   })
 
+  test("keeps the unified Bailian skill on the UniTrace-first execution contract", () => {
+    const id = "4e2302b4-4337-9bea-9d45-bfbe4b6a9793"
+    const prepared = prepareA2ATurn({
+      text: `诊断百炼应用的问题：${id}`,
+      source: "aone-ai",
+      skillId: "bailian_app_mcp_agent_diagnose",
+      cardName: "Bailian-SRE",
+      importParts: [],
+    }, {
+      a2aRouterEnabled: true,
+      a2aRouterRolloutPercent: 100,
+      profiles: ["sre"],
+    })
+
+    expect(prepared.routing.routed).toBe(true)
+    expect(prepared.route?.intent).toBe("request_diagnosis")
+    expect(prepared.route?.executionPolicy?.requiredInitialToolCapability).toBe("uni_trace")
+    expect(prepared.route?.executionPolicy?.allowedToolCapabilities).toEqual(["uni_trace", "sls_query"])
+    expect(prepared.route?.executionPolicy?.deniedToolCapabilities).toEqual(["trace_request", "trace_query"])
+    expect(prepared.text).toContain("Bailian application, MCP and Agent diagnosis")
+    expect(prepared.text).not.toContain("call spectrum-mcp trace_request before any raw SLS query")
+  })
+
   test("enforces the US UniTrace boundary outside rollout and router eligibility", () => {
     const id = "b4f287bb-9256-4bcc-af2b-37b4f55c79ab"
     const text = `检查美国站点请求 ${id} 的接入参数\nregion: us`
