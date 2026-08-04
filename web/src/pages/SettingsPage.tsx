@@ -345,7 +345,6 @@ export function SettingsPage() {
                         setRefExists(next.refExists)
                       }}
                       disabled={isGatedAndLocked}
-                      showWorkspaceProviders={!isAdmin}
                       canManageProviders={true}
                       isAdmin={isAdmin}
                     />
@@ -435,12 +434,11 @@ type ProvidersDraft = {
   }>
 }
 
-function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspaceProviders, canManageProviders = true, isAdmin = false }: {
+function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProviders = true, isAdmin = false }: {
   disk: PersonalConfigDisk | null
   refExists: RefExistsMap
   onSaved: (next: { disk: PersonalConfigDisk; refExists: RefExistsMap }) => void
   disabled?: boolean
-  showWorkspaceProviders?: boolean
   canManageProviders?: boolean
   isAdmin?: boolean
 }) {
@@ -479,9 +477,9 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
   }, [])
 
   useEffect(() => {
-    if (!showWorkspaceProviders && !isAdmin) return
+    // Read-only workspace card is always visible; every user needs the settings.
     getWorkspaceSettings().then(setWorkspaceSettings).catch(() => setWorkspaceSettings(null))
-  }, [showWorkspaceProviders, isAdmin])
+  }, [])
 
   useEffect(() => {
     if (!disk) { setDraft({ default: "", providers: {} }); setProviderOrder([]); return }
@@ -942,7 +940,7 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
           </div>
         )}
       </div>
-      {showWorkspaceProviders && workspaceSettings && workspaceNames.length > 0 && (
+      {workspaceSettings && workspaceNames.length > 0 && (
         <section className="rounded-lg border border-blue-200 bg-blue-50/40 overflow-hidden">
           <div className="flex items-start gap-2 border-b border-blue-100 bg-blue-50/70 px-4 py-3">
             <Lock size={14} className="mt-0.5 shrink-0 text-blue-600" />
