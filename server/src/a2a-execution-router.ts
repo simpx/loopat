@@ -858,7 +858,7 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     : bailianUnifiedDiagnosis
     ? "Consume Spectrum MCP results directly from the tool response. Filesystem result inspection is disabled for this skill; narrow oversized evidence with fast uni_trace plus one specifically justified sls_query."
     : route.scenarioId === "ptu_overflow" && route.audience !== "customer"
-    ? `Use the compact trace_request and exact ds-api-req sls_query responses directly. Built-in filesystem and shell tools are not available on this route: do not invent /tmp or tool-result paths, announce an MCP call with Bash, or inspect saved files. The server injects a conservative PTU evidence scan after each accepted diagnostic response. If a result is too large to expose the required fields directly, return cannot confirm and name those missing fields.`
+    ? `Use trace_request, ds-api-req and ds-ms-access (both via sls_query) as the data sources for this route. Each may be called at most once; afterwards read only from SDK-saved tool-result files. If a result is too large, inspect with jq: first projection extracts node index, status, app.name, model, ptu-/tpm- identifiers, fallback_retry_count, fallback_service_id, retried_status_name and overflow_strategy across all three sources; second query drills into the fallback_retry_count>0 row for throttling/error details. Do not probe count or keys separately, and do not retry Read on oversized one-line JSON. Read budget: exactly 2 calls; stop after the second even if fields are null. If fallback_retry_count, overflow_strategy or retried_status_name remain unavailable, return cannot confirm and name the missing fields. Bash may not run Python, redirects, background commands or access other paths.`
     : `If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
 The current-loop tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. Make that second and final query return the selected node's status, app, model, span, ops and first 10 raw log entries in one projection; do not guess log field names and never query keys afterward. After the second current-loop tool-result Bash/Read/Grep/Glob call, stop inspecting Trace files even if some projected fields are null or the result is denied. The separate two-call /loopat/context/knowledge budget remains available only when the routed execution template requires remediation evidence; otherwise answer immediately. Attempting another Trace-result read only adds latency.`
   const audience = audienceBoundary(route.audience)
@@ -991,9 +991,9 @@ function executionPolicyFor(
     ],
     allowedMcpPrefixes: [],
     toolResultReadOnly: true,
-    maxToolResultReadCalls: bailianUnifiedDiagnosis || deterministicPtu ? 0 : 2,
+    maxToolResultReadCalls: bailianUnifiedDiagnosis ? 0 : 2,
     knowledgeReadOnly: intent === "request_diagnosis" || mixed,
-    maxKnowledgeReadCalls: intent === "request_diagnosis" || mixed ? 2 : 0,
+    maxKnowledgeReadCalls: intent === "request_diagnosis" || intent === "quota_request_diagnosis" || mixed ? 2 : 0,
     ...(bailianUnifiedDiagnosis
       ? {
           requiredInitialToolCapability: "uni_trace",
