@@ -191,6 +191,16 @@ describe("parseMessage — structured tool input folding", () => {
     expect((body.metadata as any).a2a_token_id).toBe("tok_internal")
   })
 
+  test("persists the routed scenario on newly created A2A loops", () => {
+    const parsed = parseMessage({
+      message: { parts: [{ kind: "text", text: "diagnose CI report" }] },
+    })
+
+    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_ci", "tok_internal", "ci_report")
+
+    expect((body.metadata as any).a2a_scenario_id).toBe("ci_report")
+  })
+
   test("extracts nickname from metadata.user and surfaces it in title + metadata", () => {
     const parsed = parseMessage({
       message: {
@@ -423,5 +433,15 @@ describe("A2A execution blockers", () => {
     expect(message).toContain("trace_request")
     expect(message).toContain("不输出技术根因")
     expect(message).not.toContain("servers=")
+  })
+
+  test("turns an unavailable managed CI toolchain into a user-safe blocker", () => {
+    const message = normalizeA2AExecutionError(
+      "A2A_CI_TOOLCHAIN_UNAVAILABLE:reason=modelctl_prepare_failed",
+    )
+
+    expect(message).toContain("CI 诊断能力暂不可用")
+    expect(message).toContain("modelctl")
+    expect(message).not.toContain("reason=")
   })
 })

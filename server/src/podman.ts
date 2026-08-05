@@ -66,6 +66,12 @@ import { resolveSandboxClaudeBinary } from "./claude-binary"
 import { parse as tomlParse, stringify as tomlStringify } from "smol-toml"
 import { withSpan } from "./tracer"
 import { setLoopPhase, getLoopPhase } from "./loop-status"
+import {
+  A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE,
+  ensureManagedModelctlBinary,
+  managedModelctlBinaryPath,
+  MANAGED_MODELCTL_CONTAINER_PATH,
+} from "./managed-modelctl"
 
 const execFileP = promisify(execFile)
 
@@ -163,6 +169,8 @@ export type ContainerOptions = {
    *  leave undefined to use LOOPAT_IP_WAIT_MS (default 30min). See
    *  startContainerResilient + waitForIpSlot. */
   ipWaitMs?: number
+  /** Mount Loopat's pinned modelctl binary for a routed CI-report loop only. */
+  managedModelctl?: boolean
 }
 
 /**
@@ -230,6 +238,14 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
   const { loopId, createdBy, vaultName, mountAllLoops, repo } = opts
   const virtualHome = V_HOME(createdBy)
   const mounts: VolumeMount[] = []
+
+  if (opts.managedModelctl) {
+    mounts.push({
+      src: managedModelctlBinaryPath(),
+      dst: MANAGED_MODELCTL_CONTAINER_PATH,
+      ro: true,
+    })
+  }
 
   // /tmp: shared with host (for socat / mktemp / IPC sockets). Kept enabled
   // for the enterprise PTY path — term.ts builds the inner fish shell's
@@ -1607,6 +1623,15 @@ async function startContainerResilient(
 export async function ensureContainer(opts: ContainerOptions, progress?: { onProgress?: (msg: string) => void }): Promise<void> {
   return withSpan("ensureContainer", async (span) => {
   span.setAttribute("loop.id", opts.loopId.slice(0, 8))
+  if (opts.managedModelctl) {
+    progress?.onProgress?.("Preparing CI diagnosis tools…")
+    try {
+      await ensureManagedModelctlBinary()
+    } catch (error: any) {
+      console.error(`[podman:${opts.loopId.slice(0, 8)}] managed modelctl preparation failed: ${error?.message ?? error}`)
+      throw new Error(`${A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE}:reason=modelctl_prepare_failed`)
+    }
+  }
   await ensureLoopatNetwork()
   // Deterministically fix the vault ssh-key perms BEFORE the container that
   // bind-mounts them starts, so the first in-sandbox ssh authenticates reliably

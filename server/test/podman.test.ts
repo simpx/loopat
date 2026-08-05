@@ -38,6 +38,10 @@ const {
   personalDir,
   LOOPAT_INSTALL_DIR,
 } = await import("../src/paths")
+const {
+  managedModelctlBinaryPath,
+  MANAGED_MODELCTL_CONTAINER_PATH,
+} = await import("../src/managed-modelctl")
 const TEST_HOME = LOOPAT_HOME
 const HOST_HOME = homedir()
 
@@ -60,6 +64,18 @@ beforeAll(setupFixture)
 afterAll(() => rm(TEST_HOME, { recursive: true, force: true }))
 
 describe("buildVolumeMounts — core loop visibility", () => {
+  test("mounts modelctl only for routed CI-report containers", async () => {
+    const ordinary = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER })
+    const ci = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER, managedModelctl: true })
+
+    expect(ordinary.find((m) => m.dst === MANAGED_MODELCTL_CONTAINER_PATH)).toBeUndefined()
+    expect(ci.find((m) => m.dst === MANAGED_MODELCTL_CONTAINER_PATH)).toEqual({
+      src: managedModelctlBinaryPath(),
+      dst: MANAGED_MODELCTL_CONTAINER_PATH,
+      ro: true,
+    })
+  })
+
   test("loops/<id>/.claude is bound at V_LOOP_CLAUDE (rw)", async () => {
     const mounts = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER })
     const m = mounts.find((m) => m.src === loopClaudeDir(LOOP_ID) && m.dst === V_LOOP_CLAUDE(LOOP_ID))
