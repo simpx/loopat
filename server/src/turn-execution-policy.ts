@@ -82,7 +82,7 @@ function bashSecretExposureDenial(input: unknown): string | null {
   if (/(?:^|[;&|()\s])(?:env|printenv)(?=$|[;&|()\s])/i.test(command)) {
     return "Bash may not enumerate the process environment in this routed turn. Use the documented credential variable directly without printing it."
   }
-  if (/(?:^|[;&|()\s])(?:set|export\s+-p|declare\s+-[A-Za-z]*[px]|compgen\s+(?:-[A-Za-z]*[ev]|--variables))(?=$|[;&|()\s])/i.test(command)) {
+  if (/(?:^\s*|[;&|]\s*)(?:set|export\s+-p|declare\s+-[A-Za-z]*[px]|compgen\s+(?:-[A-Za-z]*[ev]|--variables))(?=$|[;&|\s])/im.test(command)) {
     return "Bash may not enumerate shell variables or exported credentials in this routed turn."
   }
   if (
