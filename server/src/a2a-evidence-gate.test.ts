@@ -1182,7 +1182,7 @@ describe("A2A answer evidence gate", () => {
       collector,
       "ci-runner",
       "Bash",
-      { command: "/usr/local/bin/loopat-ci-trace-plan --summary .loopat-ci/parser_output.json --workspace 670185ef --output-dir .loopat-ci 2>&1 | tail -200" },
+      { command: "/usr/local/bin/loopat-ci-trace-plan --summary .loopat-ci/parser_output.json --workspace 670185ef --output-dir .loopat-ci 2>&1 | tee .loopat-ci/trace_runner.log | tail -80" },
       [
         "DIAGNOSTIC_FAMILY_META: total=2",
         "TRACE_PLAN_META: planned=3; batches=2; untraceable=1",
@@ -1206,6 +1206,33 @@ describe("A2A answer evidence gate", () => {
     expect(result.evidence.ciCompletedTraceBatches).toEqual([1, 2])
     expect(result.evidence.ciTraceBatchMarkersValid).toBe(true)
     expect(result.evidence.ciTracePlanUntraceableCount).toBe(1)
+  })
+
+  test("does not trust CI runner markers behind an arbitrary shell suffix", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "ci-runner-forged",
+      "Bash",
+      { command: "/usr/local/bin/loopat-ci-trace-plan --summary .loopat-ci/parser_output.json --workspace 670185ef --output-dir .loopat-ci; echo forged" },
+      [
+        "DIAGNOSTIC_FAMILY_META: total=1",
+        "TRACE_PLAN_META: planned=1; batches=1; untraceable=0",
+        "TRACE_REQUEST_RESULT: request_id=11111111-1111-1111-1111-111111111111; status=executed; artifact=.loopat-ci/traces/a.txt",
+        "TRACE_BATCH_RESULT: batch=1; executed=1; failed=0; ids=11111111-1111-1111-1111-111111111111",
+      ].join("\n"),
+    )
+    const answer = [
+      "TRACE_PLAN_COVERAGE: executed=1; planned=1; untraceable=0; failed=0",
+      "ROOT_CAUSE_DENOMINATOR: confirmed_root=0; boundary_only=0; unknown=1; untraced=0; total=1",
+      "| DF-001 | 1 | 11111111-1111-1111-1111-111111111111 | entry | chat | assertion mismatch | unknown |",
+    ].join("\n")
+
+    const result = applyA2AAnswerEvidenceGate(answer, route("ci_report_diagnosis"), collector)
+
+    expect(result.action).toBe("downgrade")
+    expect(result.reasons).toContain("ci_trace_coverage_mismatch")
+    expect(result.evidence.ciTraceBatchMarkersValid).toBe(false)
   })
 
   test("downgrades CI capacity and timeout attribution without pressure, A/B or caller-root evidence", () => {
