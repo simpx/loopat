@@ -91,6 +91,8 @@ class CiTracePlanRunnerTest(unittest.TestCase):
                 matrix = (output_dir / "evidence_matrix.md").read_text(encoding="utf-8")
                 self.assertEqual(matrix.count("| DF-"), 3)
                 self.assertIn("| DF-003 |", matrix)
+                family_ledger = json.loads((output_dir / "family_ledger.json").read_text(encoding="utf-8"))
+                self.assertEqual(family_ledger["coverage"], ledger["coverage"])
             finally:
                 os.chdir(previous)
 
