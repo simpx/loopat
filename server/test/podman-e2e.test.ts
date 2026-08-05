@@ -168,7 +168,7 @@ describe.skipIf(!podmanAvailable)("podman E2E lifecycle", () => {
   })
 
   test("routed CI sandbox mounts the pinned modelctl on demand", async () => {
-    await ensureContainer({ loopId: LOOP_ID, createdBy: USER, managedModelctl: true })
+    await ensureContainer({ loopId: LOOP_ID, createdBy: USER, managedModelctl: true, managedModelctlWorkspaceId: "00000000" })
     const args = buildPodmanExecArgs({
       loopId: LOOP_ID,
       command: "modelctl",

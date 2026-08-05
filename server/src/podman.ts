@@ -70,6 +70,7 @@ import {
   A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE,
   ensureManagedModelctlBinary,
   ensureManagedModelctlConfig,
+  isManagedModelctlWorkspaceId,
   managedModelctlBinaryPath,
   managedModelctlConfigPath,
   MANAGED_MODELCTL_CONTAINER_PATH,
@@ -173,6 +174,8 @@ export type ContainerOptions = {
   ipWaitMs?: number
   /** Mount Loopat's pinned modelctl binary for a routed CI-report loop only. */
   managedModelctl?: boolean
+  /** Raw wid parsed from the routed CI report URL. */
+  managedModelctlWorkspaceId?: string
 }
 
 /**
@@ -425,8 +428,11 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
   // comes from the selected vault, and every routed command must pass the raw
   // report workspace explicitly.
   if (opts.managedModelctl) {
+    if (!isManagedModelctlWorkspaceId(opts.managedModelctlWorkspaceId)) {
+      throw new Error("managed modelctl requires a valid report workspace id")
+    }
     mounts.push({
-      src: managedModelctlConfigPath(),
+      src: managedModelctlConfigPath(opts.managedModelctlWorkspaceId),
       dst: join(virtualHome, ".modelctl", "config.json"),
       ro: true,
     })
@@ -1640,9 +1646,12 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   if (opts.managedModelctl) {
     progress?.onProgress?.("Preparing CI diagnosis tools…")
     try {
+      if (!isManagedModelctlWorkspaceId(opts.managedModelctlWorkspaceId)) {
+        throw new Error("missing report workspace id")
+      }
       await Promise.all([
         ensureManagedModelctlBinary(),
-        ensureManagedModelctlConfig(),
+        ensureManagedModelctlConfig(opts.managedModelctlWorkspaceId),
       ])
     } catch (error: any) {
       console.error(`[podman:${opts.loopId.slice(0, 8)}] managed modelctl preparation failed: ${error?.message ?? error}`)

@@ -8,15 +8,20 @@ export const MANAGED_MODELCTL_VERSION = "v1.0.0"
 export const MANAGED_MODELCTL_CONTAINER_PATH = "/usr/local/bin/modelctl"
 export const A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE = "A2A_CI_TOOLCHAIN_UNAVAILABLE"
 
-// modelctl v1 validates that ~/.modelctl/config.json contains at least one
-// workspace before it applies the SPECTRUM_KEY environment override. Routed CI
-// turns always pass the report's raw workspace id explicitly, so the managed
-// config deliberately contains no credential and no usable default alias. It
-// only satisfies that startup invariant; the selected Loopat vault remains the
-// sole source of the Spectrum credential.
-const MANAGED_MODELCTL_CONFIG = JSON.stringify({
-  workspaces: { "loopat-explicit-workspace-required": "" },
-}, null, 2) + "\n"
+// modelctl v1 resolves every --workspace argument through config.workspaces,
+// even when the argument already is a raw workspace id. Give each routed CI
+// loop a credential-free config that registers only the wid parsed from its
+// report URL. The selected Loopat vault remains the sole credential source.
+const WORKSPACE_ID_RE = /^[a-z0-9][a-z0-9_-]{3,127}$/i
+
+export function isManagedModelctlWorkspaceId(value: unknown): value is string {
+  return typeof value === "string" && WORKSPACE_ID_RE.test(value)
+}
+
+function managedModelctlConfig(workspaceId: string): string {
+  if (!isManagedModelctlWorkspaceId(workspaceId)) throw new Error("managed modelctl requires a valid report workspace id")
+  return JSON.stringify({ workspaces: { [workspaceId]: workspaceId } }, null, 2) + "\n"
+}
 
 const MODELCTL_OSS_BASE = "https://aquila-bj.oss-cn-beijing.aliyuncs.com/modelctl/release"
 const MODELCTL_SHA256: Readonly<Record<string, string>> = {
@@ -35,21 +40,24 @@ export function managedModelctlBinaryPath(): string {
   return join(LOOPAT_HOME, "cache", "managed-tools", "modelctl", MANAGED_MODELCTL_VERSION, modelctlArch(), "modelctl")
 }
 
-export function managedModelctlConfigPath(): string {
-  return join(LOOPAT_HOME, "cache", "managed-tools", "modelctl", MANAGED_MODELCTL_VERSION, "config.json")
+export function managedModelctlConfigPath(workspaceId: string): string {
+  if (!isManagedModelctlWorkspaceId(workspaceId)) throw new Error("managed modelctl requires a valid report workspace id")
+  const workspaceHash = createHash("sha256").update(workspaceId).digest("hex").slice(0, 16)
+  return join(LOOPAT_HOME, "cache", "managed-tools", "modelctl", MANAGED_MODELCTL_VERSION, "configs", `${workspaceHash}.json`)
 }
 
-export async function ensureManagedModelctlConfig(): Promise<string> {
-  const target = managedModelctlConfigPath()
-  await mkdir(join(LOOPAT_HOME, "cache", "managed-tools", "modelctl", MANAGED_MODELCTL_VERSION), { recursive: true })
+export async function ensureManagedModelctlConfig(workspaceId: string): Promise<string> {
+  const expected = managedModelctlConfig(workspaceId)
+  const target = managedModelctlConfigPath(workspaceId)
+  await mkdir(join(LOOPAT_HOME, "cache", "managed-tools", "modelctl", MANAGED_MODELCTL_VERSION, "configs"), { recursive: true })
   let current = ""
   try {
     current = await readFile(target, "utf8")
   } catch {}
-  if (current !== MANAGED_MODELCTL_CONFIG) {
+  if (current !== expected) {
     const temporary = `${target}.${randomUUID()}.tmp`
     try {
-      await writeFile(temporary, MANAGED_MODELCTL_CONFIG, { mode: 0o600 })
+      await writeFile(temporary, expected, { mode: 0o600 })
       await rename(temporary, target)
     } finally {
       await rm(temporary, { force: true }).catch(() => {})

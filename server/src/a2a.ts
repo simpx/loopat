@@ -613,6 +613,7 @@ export function buildA2ALoopCreateBody(
   contextId: string,
   tokenId?: string,
   scenarioId?: A2AExecutionRoute["scenarioId"],
+  workspaceId?: string,
 ): Record<string, unknown> {
   const baseTitle = parsed.loopTitle || parsed.text.slice(0, 60) || "a2a"
   // Prefix the invoker's nickname so the loop list attributes the A2A turn to
@@ -633,6 +634,7 @@ export function buildA2ALoopCreateBody(
       ...(tokenId ? { a2a_token_id: tokenId } : {}),
       ...(parsed.source ? { a2a_source: parsed.source } : {}),
       ...(scenarioId ? { a2a_scenario_id: scenarioId } : {}),
+      ...(scenarioId === "ci_report" && workspaceId ? { a2a_ci_workspace_id: workspaceId } : {}),
       a2a_request_metadata: truncateMetadata(parsed.rawMetadata ?? {}),
     },
   }
@@ -644,6 +646,7 @@ export async function getOrCreateLoop(
   cfg: A2AUserConfig,
   tokenId?: string,
   scenarioId?: A2AExecutionRoute["scenarioId"],
+  workspaceId?: string,
 ): Promise<{ loopId: string; contextId: string }> {
   // ── 0) sessionId takes priority — explicit loop target ──────────────
   // loopat extension: `-s <loopId>` on the client maps to
@@ -724,7 +727,7 @@ export async function getOrCreateLoop(
   const res = await fetch(`${SELF_BASE}/api/v1/loops`, {
     method: "POST",
     headers: { authorization: callerAuth, "content-type": "application/json" },
-    body: JSON.stringify(buildA2ALoopCreateBody(parsed, cfg, contextId, tokenId, scenarioId)),
+    body: JSON.stringify(buildA2ALoopCreateBody(parsed, cfg, contextId, tokenId, scenarioId, workspaceId)),
   })
   if (!res.ok) {
     const body = await res.text().catch(() => "")
@@ -1004,7 +1007,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     let createdLoopId: string | undefined
     let resolvedContextId = parsed.contextId ?? ""
     try {
-      const { loopId, contextId } = await getOrCreateLoop(executionParsed, callerAuth, cfg, tokenId, prepared.route?.scenarioId)
+      const { loopId, contextId } = await getOrCreateLoop(executionParsed, callerAuth, cfg, tokenId, prepared.route?.scenarioId, prepared.route?.params.workspaceId)
       const loopCallerId = await bindLoopCallerIdentity(loopId, a2aCallerId)
       createdLoopId = loopId
       resolvedContextId = contextId
@@ -1227,7 +1230,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
   const executionParsed = isolateCiReportTurn(parsed, prepared, traceTurnId)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   try {
-    const { loopId, contextId } = await getOrCreateLoop(executionParsed, callerAuth, cfg, tokenId, prepared.route?.scenarioId)
+    const { loopId, contextId } = await getOrCreateLoop(executionParsed, callerAuth, cfg, tokenId, prepared.route?.scenarioId, prepared.route?.params.workspaceId)
     const loopCallerId = await bindLoopCallerIdentity(loopId, a2aCallerId)
 
     // ── Handle import data parts (before dev_turn) ────────────────────

@@ -196,9 +196,10 @@ describe("parseMessage — structured tool input folding", () => {
       message: { parts: [{ kind: "text", text: "diagnose CI report" }] },
     })
 
-    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_ci", "tok_internal", "ci_report")
+    const body = buildA2ALoopCreateBody(parsed, {}, "ctx_ci", "tok_internal", "ci_report", "670185ef")
 
     expect((body.metadata as any).a2a_scenario_id).toBe("ci_report")
+    expect((body.metadata as any).a2a_ci_workspace_id).toBe("670185ef")
   })
 
   test("extracts nickname from metadata.user and surfaces it in title + metadata", () => {
