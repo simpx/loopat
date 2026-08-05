@@ -320,7 +320,7 @@ def run(summary_path: Path, workspace: str, output_dir: Path) -> dict[str, Any]:
         encoding="utf-8",
     )
     (output_dir / "family_ledger.json").write_text(
-        json.dumps({"families": family_rows}, ensure_ascii=False, indent=2) + "\n",
+        json.dumps({"coverage": ledger["coverage"], "families": family_rows}, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
     _write_matrix(output_dir / "evidence_matrix.md", family_rows)

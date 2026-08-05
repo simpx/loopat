@@ -1182,7 +1182,7 @@ describe("A2A answer evidence gate", () => {
       collector,
       "ci-runner",
       "Bash",
-      { command: "/usr/local/bin/loopat-ci-trace-plan --summary .loopat-ci/parser_output.json --workspace 670185ef --output-dir .loopat-ci" },
+      { command: "/usr/local/bin/loopat-ci-trace-plan --summary .loopat-ci/parser_output.json --workspace 670185ef --output-dir .loopat-ci 2>&1 | tail -200" },
       [
         "DIAGNOSTIC_FAMILY_META: total=2",
         "TRACE_PLAN_META: planned=3; batches=2; untraceable=1",

@@ -104,7 +104,7 @@ const CI_FAMILY_META_RE = /DIAGNOSTIC_FAMILY_META:\s*total=(\d+)/gi
 const CI_TRACE_META_RE = /TRACE_PLAN_META:\s*planned=(\d+);\s*batches=(\d+);\s*untraceable=(\d+)/gi
 const CI_TRACE_BATCH_RE = /TRACE_BATCH_RESULT:\s*batch=(\d+);\s*executed=(\d+);\s*failed=(\d+);\s*ids=([^\n\r]+)/gi
 const CI_TRACE_RUNNER_RESULT_RE = /TRACE_REQUEST_RESULT:\s*request_id=([0-9a-f-]{36});\s*status=(executed|failed);\s*artifact=([^\n\r;]+)/gi
-const CI_TRACE_RUNNER_COMMAND_RE = /^\/usr\/local\/bin\/loopat-ci-trace-plan\s+--summary\s+\.loopat-ci\/parser_output\.json\s+--workspace\s+[A-Za-z0-9][A-Za-z0-9_-]{3,127}\s+--output-dir\s+\.loopat-ci\s*$/
+const CI_TRACE_RUNNER_COMMAND_RE = /^\/usr\/local\/bin\/loopat-ci-trace-plan\s+--summary\s+\.loopat-ci\/parser_output\.json\s+--workspace\s+[A-Za-z0-9][A-Za-z0-9_-]{3,127}\s+--output-dir\s+\.loopat-ci(?:\s+2>&1\s*\|\s*tail\s+-200)?\s*$/
 const CI_TRACE_COVERAGE_RE = /TRACE_PLAN_COVERAGE:\s*executed=(\d+);\s*planned=(\d+);\s*untraceable=(\d+);\s*failed=(\d+)/i
 const CI_ROOT_DENOMINATOR_RE = /ROOT_CAUSE_DENOMINATOR:\s*confirmed_root=(\d+);\s*boundary_only=(\d+);\s*unknown=(\d+);\s*untraced=(\d+);\s*total=(\d+)/i
 const GENERIC_TECHNICAL_IDENTIFIERS = new Set([
