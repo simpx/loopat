@@ -744,6 +744,11 @@ class LoopSession {
     if (ciReportToolchain && !extraEnv.SPECTRUM_KEY) {
       throw new Error(`${A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE}:reason=spectrum_credential_missing`)
     }
+    // The knowledge runbook's read-only curl fallback uses this spelling while
+    // modelctl uses SPECTRUM_KEY. Keep both aliases scoped to routed CI turns.
+    if (ciReportToolchain && !extraEnv.SPECTRUM_API_KEY) {
+      extraEnv.SPECTRUM_API_KEY = extraEnv.SPECTRUM_KEY
+    }
     const sdkEnv = Object.fromEntries(
       Object.entries({ ...process.env, ...extraEnv }).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
     )

@@ -8,6 +8,16 @@ export const MANAGED_MODELCTL_VERSION = "v1.0.0"
 export const MANAGED_MODELCTL_CONTAINER_PATH = "/usr/local/bin/modelctl"
 export const A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE = "A2A_CI_TOOLCHAIN_UNAVAILABLE"
 
+// modelctl v1 validates that ~/.modelctl/config.json contains at least one
+// workspace before it applies the SPECTRUM_KEY environment override. Routed CI
+// turns always pass the report's raw workspace id explicitly, so the managed
+// config deliberately contains no credential and no usable default alias. It
+// only satisfies that startup invariant; the selected Loopat vault remains the
+// sole source of the Spectrum credential.
+const MANAGED_MODELCTL_CONFIG = JSON.stringify({
+  workspaces: { "loopat-explicit-workspace-required": "" },
+}, null, 2) + "\n"
+
 const MODELCTL_OSS_BASE = "https://aquila-bj.oss-cn-beijing.aliyuncs.com/modelctl/release"
 const MODELCTL_SHA256: Readonly<Record<string, string>> = {
   amd64: "af0730f71c21ee1cffc1789f6451ebe17237cc9a1e669be1b998346763ada568",
@@ -23,6 +33,30 @@ function modelctlArch(): "amd64" | "arm64" {
 
 export function managedModelctlBinaryPath(): string {
   return join(LOOPAT_HOME, "cache", "managed-tools", "modelctl", MANAGED_MODELCTL_VERSION, modelctlArch(), "modelctl")
+}
+
+export function managedModelctlConfigPath(): string {
+  return join(LOOPAT_HOME, "cache", "managed-tools", "modelctl", MANAGED_MODELCTL_VERSION, "config.json")
+}
+
+export async function ensureManagedModelctlConfig(): Promise<string> {
+  const target = managedModelctlConfigPath()
+  await mkdir(join(LOOPAT_HOME, "cache", "managed-tools", "modelctl", MANAGED_MODELCTL_VERSION), { recursive: true })
+  let current = ""
+  try {
+    current = await readFile(target, "utf8")
+  } catch {}
+  if (current !== MANAGED_MODELCTL_CONFIG) {
+    const temporary = `${target}.${randomUUID()}.tmp`
+    try {
+      await writeFile(temporary, MANAGED_MODELCTL_CONFIG, { mode: 0o600 })
+      await rename(temporary, target)
+    } finally {
+      await rm(temporary, { force: true }).catch(() => {})
+    }
+  }
+  await chmod(target, 0o600)
+  return target
 }
 
 async function hasExpectedChecksum(path: string, expected: string): Promise<boolean> {
