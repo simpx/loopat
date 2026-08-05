@@ -141,3 +141,54 @@ test("failed A2A stream retains loopMeta.loopId after loop creation", async () =
     globalThis.fetch = originalFetch
   }
 })
+
+test("CI toolchain preflight failure is forwarded but remains a failed Aone task", async () => {
+  const { token } = await createApiToken(USER, "ci-toolchain-error")
+  const app = buildA2A()
+  const originalFetch = globalThis.fetch
+  const loopId = "loop_a2a_ci_toolchain_error"
+  let createBody: any
+  globalThis.fetch = (async (input: RequestInfo | URL, init?: RequestInit) => {
+    const url = String(input)
+    if (url.endsWith("/api/v1/loops") && init?.method === "POST") {
+      createBody = JSON.parse(String(init.body))
+      return Response.json({ id: loopId })
+    }
+    if (url.endsWith(`/api/v1/loops/${loopId}/messages`) && init?.method === "POST") {
+      return new Response(
+        "event: error\ndata: {\"message\":\"A2A_CI_TOOLCHAIN_UNAVAILABLE:reason=modelctl_prepare_failed\"}\n\n",
+        { status: 200, headers: { "content-type": "text/event-stream" } },
+      )
+    }
+    throw new Error(`unexpected fetch: ${url}`)
+  }) as typeof globalThis.fetch
+
+  try {
+    const reportUrl = "https://dashscope-spectrum.alibaba-inc.com/console/devops/ci-summary/detail?cnm=unici_chimp_nightly_chat-ms_unici-v2-glm-5.2-ci-for-modelcicd_20260804_202608031600-ed31.yaml&wid=670185ef"
+    const stream = await app.request(`/a2a/${USER}`, {
+      method: "POST",
+      headers: { authorization: `Bearer ${token}`, "content-type": "application/json" },
+      body: rpc("message/stream", {
+        message: {
+          role: "user",
+          messageId: "msg-ci-toolchain-error",
+          contextId: "ctx-parent",
+          taskId: "task-ci-toolchain-error",
+          metadata: { source: "aone-ai" },
+          parts: [{ kind: "text", text: `请诊断全部失败 case：${reportUrl}` }],
+        },
+      }),
+    })
+    const events = (await stream.text()).split("\n\n")
+      .filter((event) => event.startsWith("data: "))
+      .map((event) => JSON.parse(event.slice(6)))
+    const final = events.at(-1).result
+
+    expect(createBody.metadata.a2a_scenario_id).toBe("ci_report")
+    expect(final.kind).toBe("status-update")
+    expect(final.status.state).toBe("failed")
+    expect(final.status.message.parts[0].text).toContain("未能准备 modelctl")
+  } finally {
+    globalThis.fetch = originalFetch
+  }
+})

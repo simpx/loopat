@@ -47,6 +47,7 @@ import { detectSecretsInText } from "./secret-detector"
 import { recordEvent } from "./tool-events"
 import { A2A_POLICY_NO_PROGRESS_CODE } from "./turn-execution-policy"
 import { A2A_REQUIRED_CAPABILITY_UNAVAILABLE_CODE } from "./mcp-capability-preflight"
+import { A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE } from "./managed-modelctl"
 
 const A2A_PROTOCOL_VERSION = "0.3.0"
 const SELF_BASE = `http://127.0.0.1:${process.env.PORT ?? 10001}`
@@ -611,6 +612,7 @@ export function buildA2ALoopCreateBody(
   cfg: A2AUserConfig,
   contextId: string,
   tokenId?: string,
+  scenarioId?: A2AExecutionRoute["scenarioId"],
 ): Record<string, unknown> {
   const baseTitle = parsed.loopTitle || parsed.text.slice(0, 60) || "a2a"
   // Prefix the invoker's nickname so the loop list attributes the A2A turn to
@@ -630,6 +632,7 @@ export function buildA2ALoopCreateBody(
       ...a2aMetadata(contextId, cfg),
       ...(tokenId ? { a2a_token_id: tokenId } : {}),
       ...(parsed.source ? { a2a_source: parsed.source } : {}),
+      ...(scenarioId ? { a2a_scenario_id: scenarioId } : {}),
       a2a_request_metadata: truncateMetadata(parsed.rawMetadata ?? {}),
     },
   }
@@ -640,6 +643,7 @@ export async function getOrCreateLoop(
   callerAuth: string,
   cfg: A2AUserConfig,
   tokenId?: string,
+  scenarioId?: A2AExecutionRoute["scenarioId"],
 ): Promise<{ loopId: string; contextId: string }> {
   // ── 0) sessionId takes priority — explicit loop target ──────────────
   // loopat extension: `-s <loopId>` on the client maps to
@@ -720,7 +724,7 @@ export async function getOrCreateLoop(
   const res = await fetch(`${SELF_BASE}/api/v1/loops`, {
     method: "POST",
     headers: { authorization: callerAuth, "content-type": "application/json" },
-    body: JSON.stringify(buildA2ALoopCreateBody(parsed, cfg, contextId, tokenId)),
+    body: JSON.stringify(buildA2ALoopCreateBody(parsed, cfg, contextId, tokenId, scenarioId)),
   })
   if (!res.ok) {
     const body = await res.text().catch(() => "")
@@ -878,6 +882,12 @@ function extractAssistantText(d: any): string | null {
 }
 
 export function normalizeA2AExecutionError(message: string): string {
+  if (message.includes(A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE)) {
+    const credentialMissing = message.includes("reason=spectrum_credential_missing")
+    return credentialMissing
+      ? "CI 诊断能力暂不可用：当前 Loop 的所选凭据库未配置 Spectrum 凭据。本次未读取报告或 Trace，也不输出技术根因；请补齐 SPECTRUM_KEY 后重试。"
+      : "CI 诊断能力暂不可用：当前 Loop 未能准备 modelctl。本次未读取报告或 Trace，也不输出技术根因；请检查 pre 环境到 modelctl 发布源的网络后重试。"
+  }
   if (message.includes(A2A_REQUIRED_CAPABILITY_UNAVAILABLE_CODE)) {
     const capability = message.match(/capability=([A-Za-z0-9_.-]+)/)?.[1] ?? "所需诊断"
     return `诊断能力暂不可用：当前 Loop 未连接或未暴露 ${capability} 能力。本次未启动无证据排查，也不输出技术根因；请检查 Spectrum MCP 配置与认证后重试。`
@@ -994,7 +1004,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     let createdLoopId: string | undefined
     let resolvedContextId = parsed.contextId ?? ""
     try {
-      const { loopId, contextId } = await getOrCreateLoop(executionParsed, callerAuth, cfg, tokenId)
+      const { loopId, contextId } = await getOrCreateLoop(executionParsed, callerAuth, cfg, tokenId, prepared.route?.scenarioId)
       const loopCallerId = await bindLoopCallerIdentity(loopId, a2aCallerId)
       createdLoopId = loopId
       resolvedContextId = contextId
@@ -1046,6 +1056,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
       lastActivity = Date.now()
       const finish = async () => {
         if (errMsg) {
+          const ciToolchainFailure = errMsg.includes(A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE)
           const safeErr = maybeSanitizeA2AOutput(
             normalizeA2AExecutionError(errMsg),
             cfg,
@@ -1053,7 +1064,19 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           )
           if (fromAoneAi) {
             await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, safeErr, started, true, { fromAoneAi, errorMsg: safeErr })) })
-            await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "completed", true)) })
+            // Aone normally needs a completed task to forward an explanatory
+            // agent error. A missing CI toolchain is different: no diagnosis
+            // ran at all, so retain the forwardable artifact but mark the task
+            // failed instead of presenting it as a completed investigation.
+            await stream.writeSSE({ data: JSON.stringify(statusUpdate(
+              reqId,
+              loopId,
+              taskId,
+              contextId,
+              ciToolchainFailure ? "failed" : "completed",
+              true,
+              ciToolchainFailure ? safeErr : undefined,
+            )) })
           } else {
             await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "failed", true, safeErr)) })
           }
@@ -1204,7 +1227,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
   const executionParsed = isolateCiReportTurn(parsed, prepared, traceTurnId)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   try {
-    const { loopId, contextId } = await getOrCreateLoop(executionParsed, callerAuth, cfg, tokenId)
+    const { loopId, contextId } = await getOrCreateLoop(executionParsed, callerAuth, cfg, tokenId, prepared.route?.scenarioId)
     const loopCallerId = await bindLoopCallerIdentity(loopId, a2aCallerId)
 
     // ── Handle import data parts (before dev_turn) ────────────────────

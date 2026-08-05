@@ -28,7 +28,7 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("confirmed_root + boundary_only + unknown + untraced")
     expect(route.prompt).toContain("modelctl runtime view")
     expect(route.prompt).toContain("base Podman sandbox does not bundle modelctl")
-    expect(route.prompt).toContain("active A2A profile/toolchain must explicitly provide it")
+    expect(route.prompt).toContain("mounts a pinned, server-managed modelctl binary on demand")
     expect(route.prompt).toContain("pass `--workspace <wid>` on every modelctl invocation")
     expect(route.prompt).toContain("Do not invoke STAROps")
     expect(route.executionPolicy?.allowedTools).toEqual(["Bash", "Read", "Grep", "Glob"])

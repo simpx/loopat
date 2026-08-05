@@ -167,6 +167,17 @@ describe.skipIf(!podmanAvailable)("podman E2E lifecycle", () => {
     expect(stdout.trim()).toBe("absent")
   })
 
+  test("routed CI sandbox mounts the pinned modelctl on demand", async () => {
+    await ensureContainer({ loopId: LOOP_ID, createdBy: USER, managedModelctl: true })
+    const args = buildPodmanExecArgs({
+      loopId: LOOP_ID,
+      command: "modelctl",
+      args: ["-v"],
+    })
+    const { stdout } = await execFileP(podmanBin, args)
+    expect(stdout.trim()).toBe("modelctl v1.0.0")
+  }, 60_000)
+
   test("two execs share the same PID namespace (the whole point of the refactor)", async () => {
     await ensureContainer({ loopId: LOOP_ID, createdBy: USER })
     // Exec A: spawn a background sentinel that sleeps; record its PID.

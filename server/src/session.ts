@@ -57,6 +57,7 @@ import {
   resolveAuthenticatedCallerId,
 } from "./caller-identity"
 import { migrateDeprecatedSpectrumMcpServer } from "./mcp-server-migrations"
+import { A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE } from "./managed-modelctl"
 
 // Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
 // reads stream-json from stdin and writes canned messages back) so we can
@@ -692,6 +693,7 @@ class LoopSession {
     const loopatAppend = await buildLoopatAppend(meta)
     const loopId = this.id
     const a2aRestricted = meta.metadata?.a2a_restricted === true
+    const ciReportToolchain = meta.metadata?.a2a_scenario_id === "ci_report"
 
     // Compose runs ONCE at loop creation (loops.ts:createLoop). At spawn we
     // only re-compose if the snapshot is missing — this happens for loops
@@ -733,6 +735,15 @@ class LoopSession {
       modelIdOverride: meta.config?.default_model_id,
     })
     const extraEnv = { ...baseLoopEnv, ...runtimeEnv }
+    // Legacy internal vaults used the lowercase name before modelctl's public
+    // SPECTRUM_KEY contract stabilized. Adapt it only at the CI A2A boundary;
+    // ordinary loops neither receive the alias nor the managed binary.
+    if (ciReportToolchain && !extraEnv.SPECTRUM_KEY && extraEnv.spectrum_online_key) {
+      extraEnv.SPECTRUM_KEY = extraEnv.spectrum_online_key
+    }
+    if (ciReportToolchain && !extraEnv.SPECTRUM_KEY) {
+      throw new Error(`${A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE}:reason=spectrum_credential_missing`)
+    }
     const sdkEnv = Object.fromEntries(
       Object.entries({ ...process.env, ...extraEnv }).filter((entry): entry is [string, string] => typeof entry[1] === "string"),
     )
@@ -852,6 +863,7 @@ class LoopSession {
       mountAllLoops: meta.config?.mount_all_loops,
       repo: meta.repo,
       extraEnv: baseLoopEnv,
+      managedModelctl: ciReportToolchain,
       ephemeralPorts: loopEphemeralPorts(meta),
       ipWaitMs,
     }, {
