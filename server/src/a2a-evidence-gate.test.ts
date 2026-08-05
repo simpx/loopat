@@ -1194,9 +1194,11 @@ describe("A2A answer evidence gate", () => {
     )
     const answer = [
       "Functional Failed；Effective Failed；Stability Passed；Performance Passed。",
+      "DF-001/DF-002 都需要逐项保留，摘要引用不能重复计入矩阵。",
+      "- **复验**：如果同一用例 A/B 恢复，再归因并发；不得把 boundary_only 写成平台健康。",
       "TRACE_PLAN_COVERAGE: executed=2; planned=3; untraceable=1; failed=0",
       "ROOT_CAUSE_DENOMINATOR: confirmed_root=0; boundary_only=0; unknown=2; untraced=0; total=2",
-      "| DF-001 | 3 | 11111111-1111-1111-1111-111111111111 | entry | chat | assertion mismatch | unknown |",
+      "| DF-001 | 3 | 11111111-1111-1111-1111-111111111111 | entry | chat | unknown error from downstream | unknown |",
       "| DF-002 | 1 | 22222222-2222-2222-2222-222222222222 | entry | model | empty output | unknown |",
     ].join("\n")
 
