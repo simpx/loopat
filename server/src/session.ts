@@ -1113,7 +1113,6 @@ class LoopSession {
               this.currentConsecutivePolicyDenials = 0
               this.currentKnowledgeReadCalls = nextKnowledgeReadCalls
               this.currentToolResultReadCalls = nextToolResultReadCalls
-              this.currentAcceptedToolCapabilities.add(toolCapability(pi.tool_name))
               if (!policy && a2aRestricted && isA2ARestrictedSlsTool(pi.tool_name)) {
                 return {
                   hookSpecificOutput: {
@@ -1143,6 +1142,7 @@ class LoopSession {
               const pi = input as PostToolUseHookInput
               const policy = this.currentExecutionPolicy
               const capability = toolCapability(pi.tool_name)
+              this.currentAcceptedToolCapabilities.add(capability)
               if (capability === policy?.requiredInitialToolCapability) {
                 this.currentRequiredInitialToolFailure = null
               }
@@ -1236,6 +1236,7 @@ This sls_query did not use the canonical exact ds-api-req request_id query, so i
               if (
                 policy?.stopAfterRequiredInitialToolFailure
                 && capability === policy.requiredInitialToolCapability
+                && !this.currentAcceptedToolCapabilities.has(capability)
               ) {
                 this.currentRequiredInitialToolFailure = capability
                 console.warn(
@@ -1258,6 +1259,10 @@ This sls_query did not use the canonical exact ds-api-req request_id query, so i
               if (
                 requiredCapability
                 && !this.currentAcceptedToolCapabilities.has(requiredCapability)
+                && !(
+                  this.currentExecutionPolicy?.stopAfterRequiredInitialToolFailure
+                  && this.currentRequiredInitialToolFailure === requiredCapability
+                )
               ) {
                 if (!si.stop_hook_active) {
                   return {

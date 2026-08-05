@@ -580,7 +580,7 @@ function summarizeCiEvidence(records: ToolEvidence[]): CiEvidence {
     ciCompletedTraceBatches: [...batches.keys()].sort((a, b) => a - b),
     ciTraceBatchMarkersValid: traceBatchMarkersValid,
     ciTraceErrorSignals: [...traceErrorSignals],
-    ciUsedSharedTmp: /(?:^|[\s'"=])\/tmp(?:\/|\b)/i.test(inputs),
+    ciUsedSharedTmp: /(?:^|[\s'"=])\/+tmp(?:\/|\b)/i.test(inputs),
     ciHasConcurrencyPressureEvidence: /(?:queue_depth|queued_requests|waiting_requests|active_requests)\s*[:=]\s*\d+/i.test(artifactOutputs),
     ciHasControlledAbRecoveryEvidence: /(?:same[- ]case|同一(?:用例|case)).{0,120}(?:a\/?b|对照).{0,120}(?:recover|恢复|pass|通过)/i.test(artifactOutputs),
   }

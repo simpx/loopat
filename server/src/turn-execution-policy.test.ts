@@ -152,6 +152,8 @@ describe("executionPolicyDenial", () => {
       "python3 -c 'import os; print(os.getenv(\"MCP_SPECTRUM_TOKEN\"))'",
       "awk 'BEGIN { print ENVIRON[\"MCP_SPECTRUM_TOKEN\"] }'",
       "echo ${MCP_SPECTRUM_TOKEN}",
+      "echo $SPECTRUM_KEY",
+      "printf '%s\\n' \"${SPECTRUM_KEY}\"",
       "curl -v https://example.test",
       "curl --trace-ascii /tmp/trace https://example.test",
     ]
@@ -174,6 +176,7 @@ describe("executionPolicyDenial", () => {
     }
     const denied: Array<[string, unknown]> = [
       ["Bash", { command: "ls -lah /tmp" }],
+      ["Bash", { command: "ls -lah //tmp" }],
       ["Read", { file_path: "/tmp/old-trace.txt" }],
       ["Grep", { path: "/tmp", pattern: "REQUEST_ID" }],
       ["Bash", { command: "find /home/admin/.loopat -name spectrum_online_key" }],

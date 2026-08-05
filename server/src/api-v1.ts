@@ -75,9 +75,9 @@ const EXECUTION_POLICY_TOOL_CALLS_MIN = 1
 const EXECUTION_POLICY_TOOL_CALLS_MAX = 100
 const EXECUTION_POLICY_CONSECUTIVE_DENIALS_MIN = 1
 const EXECUTION_POLICY_CONSECUTIVE_DENIALS_MAX = 10
-const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN = 1
+const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN = 0
 const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MAX = 10
-const EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MIN = 1
+const EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MIN = 0
 const EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MAX = 10
 const EXECUTION_POLICY_LABEL_MAX_BYTES = 100
 
@@ -137,6 +137,7 @@ export function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | unde
     knowledgeReadOnly: raw.knowledgeReadOnly === true,
     stopDocumentationLookupAfterMiss: raw.stopDocumentationLookupAfterMiss === true,
     protectBashSecrets: raw.protectBashSecrets === true,
+    protectCiArtifacts: raw.protectCiArtifacts === true,
     maxToolResultReadCalls: Number.isInteger(raw.maxToolResultReadCalls)
       ? Math.max(
         EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN,

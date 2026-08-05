@@ -46,6 +46,7 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("DF-001")
     expect(route.prompt).toContain(".loopat-ci/")
     expect(route.prompt).toContain("Never inspect, reuse or write /tmp")
+    expect(route.prompt).not.toContain("Temporary files under /tmp are allowed")
     expect(route.prompt).toContain("never call an MCP trace capability")
     expect(executionPolicyDenial(
       route.executionPolicy,

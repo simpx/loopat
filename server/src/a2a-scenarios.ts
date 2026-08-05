@@ -60,6 +60,8 @@ export function resolveA2AScenarioId(
   intent: A2AExecutionIntent,
   boundaries: { usUnitraceOnly: boolean; bailianUnifiedDiagnosis: boolean },
 ): A2AScenarioId {
+  // Boundary signals take precedence over intent. The two remaining aliases
+  // keep public intent names separate from stable execution-policy identities.
   if (boundaries.usUnitraceOnly) return "us_request"
   if (boundaries.bailianUnifiedDiagnosis) return "bailian_unified"
   if (intent === "ci_report_diagnosis") return "ci_report"

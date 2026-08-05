@@ -44,6 +44,8 @@ type ExecutionPolicyScope = {
   knowledgeReadCallNumber?: number
   documentationLookupMisses?: number
   acceptedToolCapabilities?: readonly string[]
+  /** Required initial capability whose current-turn invocation failed before
+   * any successful invocation of that capability was accepted. */
   failedRequiredInitialToolCapability?: string
 }
 
@@ -67,7 +69,8 @@ const SAFE_JQ_OPTIONS = new Set([
   "--sort-keys",
 ])
 
-const SECRET_ENV_NAME_RE = /(?:^|_)(?:API_?KEY|ACCESS_?KEY|AUTH|CREDENTIAL|PASSWORD|SECRET|TOKEN)(?:_|$)/i
+const SECRET_ENV_NAME_RE = /(?:^|_)(?:API_?KEY|ACCESS_?KEY|AUTH|CREDENTIAL|KEY|PASSWORD|SECRET|TOKEN)(?:_|$)/i
+const CREDENTIAL_VAULT_PATH_RE = /(?:\/home\/admin\/\.loopat\b|\/loopat\/context\/personal\/\.loopat\/vaults?\b|\/\.loopat\/(?:personal\/[^/]+\/)?vaults?\b)/i
 
 /** Detect shell shapes whose purpose is credential discovery/exposure rather
  * than using one already-known credential for a read-only command. This is a
@@ -99,7 +102,7 @@ function bashSecretExposureDenial(input: unknown): string | null {
     return "Verbose curl tracing is disabled because it can expose Authorization headers."
   }
   if (
-    /(?:\/home\/admin\/\.loopat\b|\/loopat\/context\/personal\/\.loopat\/vaults?\b|\/\.loopat\/(?:personal\/[^/]+\/)?vaults?\b)/i.test(command)
+    CREDENTIAL_VAULT_PATH_RE.test(command)
     || /\bspectrum_(?:online|dev)_key\b/i.test(command)
   ) {
     return "Bash may not search or read credential vault paths. The selected vault must explicitly provide the documented credential to the configured diagnostic tool."
@@ -112,10 +115,10 @@ function ciArtifactAccessDenial(toolName: string, input: unknown): string | null
     ? inputStringField(input, "command")
     : inputStringField(input, toolName === "Read" ? "file_path" : "path")
   if (!value) return null
-  if (/(?:^|[\s'"=])\/tmp(?:\/|\b)/i.test(value)) {
+  if (/(?:^|[\s'"=])\/+tmp(?:\/|\b)/i.test(value)) {
     return "CI report diagnosis may not read or write shared /tmp. Use the current loop's .loopat-ci/ directory for every report, parser and trace artifact."
   }
-  if (/(?:\/home\/admin\/\.loopat\b|\/loopat\/context\/personal\/\.loopat\/vaults?\b|\/\.loopat\/(?:personal\/[^/]+\/)?vaults?\b)/i.test(value)) {
+  if (CREDENTIAL_VAULT_PATH_RE.test(value)) {
     return "CI report diagnosis may not inspect credential vault paths. The selected vault must explicitly provide modelctl's credential."
   }
   if (toolName === "Bash" && /(?:\.modelctl\/config\.json|modelctl\/release\/install\.sh|MODELCTL_INSTALL_DIR|MODELCTL_CHANNEL)/i.test(value)) {
