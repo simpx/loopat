@@ -164,6 +164,9 @@ export { pickProvider } from "./config"
 
 function resolveContextWindow(p: ProviderConfig, modelId?: string): number {
   const model = modelId ? p.models.find(m => m.id === modelId) : undefined
+  // [1m] suffix is the primary mechanism (CC binary NCi path).
+  if ((model?.id ?? modelId)?.endsWith("[1m]")) return 1_000_000
+  // Fallback: legacy maxContextTokens field (backward-compat).
   if (model?.maxContextTokens && model.maxContextTokens > 0) return model.maxContextTokens
   if (p.maxContextTokens && p.maxContextTokens > 0) return p.maxContextTokens
   return 200_000
@@ -409,8 +412,12 @@ export function gatewayNeedsRebuild(
   gateway: unknown,
   gatewayUpstream: string | null,
   upstream: string,
+  gatewayAllowKey?: string | null,
+  allowKey?: string,
 ): boolean {
-  return !gateway || gatewayUpstream !== upstream
+  return !gateway
+    || gatewayUpstream !== upstream
+    || (allowKey !== undefined && gatewayAllowKey !== allowKey)
 }
 
 class LoopSession {
@@ -489,6 +496,10 @@ class LoopSession {
   private sdkMcpCallerId: string | null = null
   private gateway: LoopGateway | null = null
   private gatewayUpstream: string | null = null
+  /** Comma-joined custom header NAMES the live gateway was built to allowlist.
+   *  Rebuild the gateway when this changes so provider custom-header edits take
+   *  effect (same-upstream case that the upstream diff alone wouldn't catch). */
+  private gatewayAllowKey: string | null = null
   private childPid: number | null = null
   /** Configured context window from provider/model maxContextTokens (set during ensureStarted). */
   private configuredContextWindow: number | null = null
@@ -807,6 +818,16 @@ class LoopSession {
     // already covered by restartOnNextMessage() nulling this.gateway /
     // this.gatewayUpstream, so a genuine provider switch still rebuilds here via
     // the upstream diff; a same-provider next turn reuses the live gateway.
+    //
+    // Custom header NAMES to allowlist through the gateway. Parsed from the
+    // ANTHROPIC_CUSTOM_HEADERS block buildLoopEnv already produced (single
+    // source of truth), same "split on first colon" rule the SDK uses. Without
+    // this the gateway strips provider-configured headers before forwarding.
+    const customHeaderNames = (extraEnv.ANTHROPIC_CUSTOM_HEADERS ?? "")
+      .split("\n")
+      .map(l => { const i = l.indexOf(":"); return i >= 0 ? l.slice(0, i).trim() : "" })
+      .filter(Boolean)
+    const allowKey = customHeaderNames.join(",")
     if (runtimeOverridesAnthropicBaseUrl) {
       // Caller-supplied runtime env is intentionally allowed to override any
       // key for this loop. Respect ANTHROPIC_BASE_URL literally instead of
@@ -814,14 +835,15 @@ class LoopSession {
       if (this.gateway) { try { this.gateway.stop() } catch {} }
       this.gateway = null
       this.gatewayUpstream = null
-    } else if (gatewayNeedsRebuild(this.gateway, this.gatewayUpstream, gatewayUpstream)) {
+    } else if (gatewayNeedsRebuild(this.gateway, this.gatewayUpstream, gatewayUpstream, this.gatewayAllowKey, allowKey)) {
       if (this.gateway) { try { this.gateway.stop() } catch {} }
       // Pass the loop's resolved provider key so the gateway can reject requests
       // bearing a different key (a tell-tale of OS-port recycling — another
       // loop's claude hitting this port) instead of misrouting them upstream.
       const expectedKey = extraEnv.ANTHROPIC_API_KEY ?? extraEnv.ANTHROPIC_AUTH_TOKEN
-      this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE, expectedKey)
+      this.gateway = startLoopGateway(loopId, gatewayUpstream, !!process.env.LOOPAT_EGRESS_TRACE, expectedKey, customHeaderNames)
       this.gatewayUpstream = gatewayUpstream
+      this.gatewayAllowKey = allowKey
       console.log(`[gw:${tag}] gateway port=${this.gateway.port} upstream=${gatewayUpstream.slice(0, 40)}`)
     }
     if (this.gateway) {
@@ -843,6 +865,10 @@ class LoopSession {
       : (provider.maxContextTokens && provider.maxContextTokens > 0 ? provider.maxContextTokens : undefined)
     this.configuredContextWindow = autoCompactWindow ?? null
     this.activeModelId = activeModel?.id ?? null
+    // Context-window is now controlled entirely by the [1m] suffix in model ID.
+    // CC binary's NCi path recognizes it for ALL models (Claude and non-Claude
+    // alike), sets 1M window + auto-compact. DT() strips the suffix before API
+    // calls. No env var injection needed.
     // Non-Claude models are reached via an OpenAI-compatible gateway whose
     // Anthropic→OpenAI conversion rejects images carried in a tool_result
     // (image_url is only valid on a role:user message → "Unexpected item type
@@ -918,9 +944,11 @@ class LoopSession {
         ...(this.currentExecutionPolicy?.effort
           ? { effort: this.currentExecutionPolicy.effort }
           : {}),
-        settings: {
-          ...(autoCompactWindow && autoCompactWindow > 0 ? { autoCompactWindow } : {}),
-        },
+        // Context-window override is delivered via CLAUDE_CODE_MAX_CONTEXT_TOKENS
+        // (+ DISABLE_COMPACT for Claude IDs) in extraEnv above — the officially
+        // documented env-var path. `settings.autoCompactWindow` was a private SDK
+        // key with unclear semantics and no doc entry; removed to prevent silent
+        // divergence when the SDK renames or repurposes it.
         permissionMode: this.currentPermissionMode,
         // A2A diagnostic routes have a deliberately narrow execution surface.
         // Remove denied built-ins from the model context so it cannot waste

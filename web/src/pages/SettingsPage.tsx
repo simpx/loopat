@@ -35,13 +35,14 @@ import { A2ASection } from "../components/settings/A2ASection"
 import { SchedulesSection } from "../components/settings/SchedulesSection"
 import { DingTalkBindingSection } from "../components/settings/DingTalkBindingSection"
 // Enterprise admin panels: AdminUsagePanel is an enterprise-only token/member aggregate view.
-import { UsersPanel, WorkspacePanel as AdminWorkspacePanel, ServePanel } from "../components/dialog/AdminDialog"
+import { UsersPanel, ServePanel, WorkspacePanel } from "../components/dialog/AdminDialog"
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
 import { PresetsPanel } from "../components/settings/PresetsPanel"
+import { ProviderCardEditor, parseHeaderRows, serializeHeaderRows, type HeaderRow, type ProviderCardValue, type ProviderModelDraft } from "../components/settings/ProviderCardEditor"
 import { AdminUsagePanel } from "../components/settings/AdminUsagePanel"
 import { ToolUsagePanel } from "../components/settings/ToolUsagePanel"
-import { getAdminPresets, normalizePresetModel, type ProviderPreset } from "../api"
+import { getProviderPresets, normalizePresetModel, type ProviderPreset } from "../api"
 import { TokenUsagePage } from "./TokenUsagePage"
 import { useWorkspace } from "@/ctx"
 import { ArrowLeft, Plus, Trash2, RefreshCw, Check, AlertCircle, Lock, FileCode2, Search, User, Cpu, Terminal, Layers, BarChart3, Users, Globe, Share2, KeyRound, Copy, Wrench, Bookmark, GripVertical, Clock, ChevronDown, ChevronRight } from "lucide-react"
@@ -80,7 +81,7 @@ const TABS: { id: TabId; labelKey: string; gated: boolean; descriptionKey: strin
   { id: "api-tokens",     labelKey: "settingsPage.tabs.apiTokens.label",            gated: false, descriptionKey: "settingsPage.tabs.apiTokens.description", icon: KeyRound },
   { id: "schedules",      labelKey: "settingsPage.tabs.schedules.label",                gated: false, descriptionKey: "settingsPage.tabs.schedules.description", icon: Clock },
   { id: "admin-users",    labelKey: "settingsPage.tabs.users.label",                 gated: false, descriptionKey: "settingsPage.tabs.users.description", icon: Users },
-  { id: "admin-workspace",labelKey: "settingsPage.tabs.workspaceProviders.label", gated: false, descriptionKey: "settingsPage.tabs.workspaceProviders.description", icon: Globe },
+  { id: "admin-workspace", labelKey: "settingsPage.tabs.workspaceProviders.label",  gated: false, descriptionKey: "settingsPage.tabs.workspaceProviders.description", icon: Globe },
   { id: "admin-serve",    labelKey: "settingsPage.tabs.shareArtifactServe.label",   gated: false, descriptionKey: "settingsPage.tabs.shareArtifactServe.description",   icon: Share2 },
   { id: "admin-presets",  labelKey: "settingsPage.tabs.presets.label",                gated: false, descriptionKey: "settingsPage.tabs.presets.description", icon: Bookmark },
   // Enterprise: token/member aggregate usage overview.
@@ -342,8 +343,8 @@ export function SettingsPage() {
                         setRefExists(next.refExists)
                       }}
                       disabled={isGatedAndLocked}
-                      showWorkspaceProviders={!isAdmin}
-                      canManageProviders={isAdmin}
+                      canManageProviders={true}
+                      isAdmin={isAdmin}
                     />
                   )}
                   {active === "claude-config" && (
@@ -365,7 +366,7 @@ export function SettingsPage() {
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><UsersPanel currentUserId={ws.currentUser?.id ?? ""} /></div>
                   )}
                   {active === "admin-workspace" && (
-                    <AdminWorkspacePanel />
+                    <WorkspacePanel />
                   )}
                   {active === "admin-serve" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><ServePanel /></div>
@@ -399,22 +400,24 @@ type ProvidersDraft = {
   providers: Record<string, {
     models: ModelEntry[]
     baseUrl: string
+    /** Preserved for backward-compat round-trip; no longer editable via UI. */
     maxContextTokens: string
     enabled: boolean
     apiKeyNewValue: string
     apiKeyStored: boolean
     bearerAuth: boolean
+    customHeaders: HeaderRow[]
     apiKeyRef?: string
   }>
 }
 
-function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspaceProviders, canManageProviders = true }: {
+function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProviders = true, isAdmin = false }: {
   disk: PersonalConfigDisk | null
   refExists: RefExistsMap
   onSaved: (next: { disk: PersonalConfigDisk; refExists: RefExistsMap }) => void
   disabled?: boolean
-  showWorkspaceProviders?: boolean
   canManageProviders?: boolean
+  isAdmin?: boolean
 }) {
   const { t: i18nT } = useTranslation()
   const [draft, setDraft] = useState<ProvidersDraft | null>(null)
@@ -423,14 +426,6 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
   const [saved, setSaved] = useState(false)
   const [newName, setNewName] = useState("")
   const [adding, setAdding] = useState(false)
-  const [newModelName, setNewModelName] = useState<Record<string, string>>({})
-  const [addingModel, setAddingModel] = useState<Record<string, boolean>>({})
-  const [editingProvName, setEditingProvName] = useState<string | null>(null)
-  const [provRenameValue, setProvRenameValue] = useState("")
-  const [editingModelKey, setEditingModelKey] = useState<string | null>(null)
-  const [newModelIdValue, setNewModelIdValue] = useState("")
-  const [testingModel, setTestingModel] = useState<Record<string, string>>({})
-  const [testError, setTestError] = useState<Record<string, string>>({})
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([])
   const [providerOrder, setProviderOrder] = useState<string[]>([])
   const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings | null>(null)
@@ -441,14 +436,13 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
   )
 
   useEffect(() => {
-    if (!canManageProviders) return
-    getAdminPresets().then(d => setProviderPresets(d.providerPresets)).catch(() => {})
-  }, [canManageProviders])
+    getProviderPresets().then(d => setProviderPresets(d.providerPresets)).catch(() => {})
+  }, [])
 
   useEffect(() => {
-    if (!showWorkspaceProviders) return
+    // Read-only workspace card is always visible; every user needs the settings.
     getWorkspaceSettings().then(setWorkspaceSettings).catch(() => setWorkspaceSettings(null))
-  }, [showWorkspaceProviders])
+  }, [])
 
   useEffect(() => {
     if (!disk) { setDraft({ default: "", providers: {} }); setProviderOrder([]); return }
@@ -474,6 +468,7 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
           apiKeyNewValue: "",
           apiKeyStored: !!refInfo?.exists,
           bearerAuth: p.authScheme === "bearer",
+          customHeaders: parseHeaderRows(p.customHeaders ?? ""),
           apiKeyRef: p.apiKey,
         }
         order.push(name)
@@ -502,74 +497,9 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
     setProviderOrder((o) => o.filter(n => n !== name))
   }
 
-  const updateModel = (provName: string, modelId: string, patch: Partial<ModelEntry>) => {
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      const models = d.providers[provName].models.map(m =>
-        m.id === modelId ? { ...m, ...patch } : m,
-      )
-      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], models } } }
-    })
-  }
-
-  const toggleModel = (provName: string, modelId: string) => {
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      const models = d.providers[provName].models.map(m =>
-        m.id === modelId ? { ...m, enabled: !(m.enabled !== false) } : m,
-      )
-      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], models } } }
-    })
-  }
-
-  const removeModel = (provName: string, modelId: string) => {
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      const models = d.providers[provName].models.filter(m => m.id !== modelId)
-      const clearDefault = d.default === `${provName}/${modelId}`
-      return { ...d, default: clearDefault ? "" : d.default, providers: { ...d.providers, [provName]: { ...d.providers[provName], models } } }
-    })
-  }
-
-  const addModel = (provName: string) => {
-    const id = (newModelName[provName] ?? "").trim()
-    if (!id) return
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      if (d.providers[provName].models.some(m => m.id === id)) return d
-      return {
-        ...d,
-        providers: {
-          ...d.providers,
-          [provName]: {
-            ...d.providers[provName],
-            models: [...d.providers[provName].models, { id, enabled: true }],
-          },
-        },
-      }
-    })
-    setNewModelName((p) => ({ ...p, [provName]: "" }))
-    setAddingModel((p) => ({ ...p, [provName]: false }))
-  }
-
-  const renameModel = (provName: string, oldId: string) => {
-    const newId = newModelIdValue.trim()
-    if (!newId || newId === oldId) { setEditingModelKey(null); return }
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      if (d.providers[provName].models.some(m => m.id === newId)) return d
-      const models = d.providers[provName].models.map(m =>
-        m.id === oldId ? { ...m, id: newId } : m,
-      )
-      const prevDefault = d.default === `${provName}/${oldId}` ? `${provName}/${newId}` : d.default
-      return { ...d, default: prevDefault, providers: { ...d.providers, [provName]: { ...d.providers[provName], models } } }
-    })
-    setEditingModelKey(null)
-  }
-
-  const renameProvider = (oldName: string) => {
-    const newName = provRenameValue.trim()
-    if (!newName || newName === oldName || newName === "default") { setEditingProvName(null); return }
+  const renameProvider = (oldName: string, nextName: string) => {
+    const newName = nextName.trim()
+    if (!newName || newName === oldName || newName === "default") return
     setDraft((d) => {
       if (!d || !d.providers[oldName]) return d
       if (d.providers[newName]) return d
@@ -584,7 +514,6 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
       return { ...d, default: newDefault, providers: { ...rest, [newName]: prov } }
     })
     setProviderOrder((o) => o.map(n => n === oldName ? newName : n))
-    setEditingProvName(null)
   }
 
   const addProvider = () => {
@@ -596,7 +525,7 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
       if (d.providers[n]) return d
       return { ...d, providers: { ...d.providers, [n]: {
         models: [], baseUrl: "", maxContextTokens: "", enabled: true,
-        apiKeyNewValue: "", apiKeyStored: false, bearerAuth: false,
+        apiKeyNewValue: "", apiKeyStored: false, bearerAuth: false, customHeaders: [],
       } } }
     })
     setProviderOrder((o) => o.includes(n) ? o : [...o, n])
@@ -644,10 +573,12 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
       const apiKey = p.apiKeyNewValue.trim()
         ? `\${${providerEnvVarName(name)}}`
         : (p.apiKeyRef ?? `\${${providerEnvVarName(name)}}`)
+      const customHeaders = serializeHeaderRows(p.customHeaders)
       providersOut[name] = {
         baseUrl: p.baseUrl.trim(),
         apiKey,
         ...(p.bearerAuth ? { authScheme: "bearer" as const } : {}),
+        ...(customHeaders ? { customHeaders } : {}),
         ...(models.length > 0 ? { models } : {}),
         ...(p.maxContextTokens ? { maxContextTokens: Number(p.maxContextTokens) } : {}),
         ...(p.enabled ? {} : { enabled: false }),
@@ -729,7 +660,7 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
           </div>
         )}
       </div>
-      {showWorkspaceProviders && workspaceSettings && workspaceNames.length > 0 && (
+      {workspaceSettings && workspaceNames.length > 0 && (
         <section className="rounded-lg border border-blue-200 bg-blue-50/40 overflow-hidden">
           <div className="flex items-start gap-2 border-b border-blue-100 bg-blue-50/70 px-4 py-3">
             <Lock size={14} className="mt-0.5 shrink-0 text-blue-600" />
@@ -818,273 +749,53 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
       <SortableContext items={names} strategy={verticalListSortingStrategy}>
       {names.map((name) => {
         const p = draft.providers[name]
-        const isAddingModel = addingModel[name] ?? false
-        const hasKey = p.apiKeyStored || p.apiKeyNewValue.trim() !== ""
+        // Adapt the personal on-disk draft into the storage-agnostic value the
+        // shared ProviderCardEditor renders. Personal secrecy (apiKey `${VAR}`
+        // ref + vault) stays in save()/hydrate; here we only surface whether a
+        // key is stored (apiKeyStored) + any freshly-typed value (apiKeyInput).
+        const value: ProviderCardValue = {
+          baseUrl: p.baseUrl,
+          bearerAuth: p.bearerAuth,
+          customHeaders: p.customHeaders,
+          models: p.models.map((m) => ({ id: m.id, enabled: m.enabled !== false, ...(m.maxContextTokens ? { maxContextTokens: m.maxContextTokens } : {}) })),
+          enabled: p.enabled,
+          apiKeyStored: p.apiKeyStored,
+          apiKeyInput: p.apiKeyNewValue,
+          defaultModelId: draft.default.startsWith(`${name}/`) ? draft.default.slice(name.length + 1) : undefined,
+        }
         return (
           <SortableProviderCard key={name} id={name}>
-            {(dragHandleProps) => (<>
-            {/* Provider header */}
-            <div className="flex items-center gap-3 px-4 py-2.5 bg-gray-50/50 border-b border-gray-100">
-              <button type="button" className="shrink-0 cursor-grab text-gray-300 hover:text-gray-500 active:cursor-grabbing touch-none" {...dragHandleProps} title={i18nT("auto.pages.SettingsPage.drag_to_reorder")}>
-                <GripVertical size={14} />
-              </button>
-              <label className="flex items-center gap-2.5 flex-1 min-w-0 select-none">
-                <Switch
-                  checked={p.enabled}
-                  onCheckedChange={(v) => hasKey ? updateProv(name, { enabled: v }) : undefined}
-                  disabled={!hasKey}
-                  size="sm"
-                />
-                {editingProvName === name ? (
-                  <input
-                    autoFocus
-                    value={provRenameValue}
-                    onChange={(e) => setProvRenameValue(e.target.value)}
-                    onBlur={() => renameProvider(name)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.nativeEvent.isComposing) renameProvider(name)
-                      if (e.key === "Escape") setEditingProvName(null)
-                    }}
-                    className={cn(inputClass, "text-[13px] font-semibold flex-1 min-w-0")}
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => { setEditingProvName(name); setProvRenameValue(name) }}
-                    className={`text-[13px] font-semibold truncate text-left hover:underline ${p.enabled ? "text-gray-900" : "text-gray-400"}`}
-                    title={i18nT("auto.pages.SettingsPage.click_to_rename")}
-                  >
-                    {name}
-                  </button>
-                )}
-                {!p.enabled && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-400 font-medium shrink-0">disabled</span>
-                )}
-              </label>
-              <button
-                type="button"
-                onClick={() => remove(name)}
-                className="text-[11px] text-gray-400 hover:text-red-500 transition-colors shrink-0"
-              >
-                {i18nT("auto.pages.SettingsPage.remove_provider")}
-              </button>
-            </div>
-
-            {/* Fields */}
-            <div className="p-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                <Labeled label={i18nT("auto.pages.SettingsPage.base_url")}>
-                  <input
-                    value={p.baseUrl}
-                    onChange={(e) => updateProv(name, { baseUrl: e.target.value })}
-                    placeholder="https://api.example.com"
-                    className={inputClass}
-                  />
-                  {OPENAI_COMPAT_URL_RE.test(p.baseUrl) && (
-                    <div className="mt-1 text-[11px] text-amber-700 flex items-start gap-1">
-                      <AlertCircle size={11} className="mt-0.5 shrink-0" />
-                      <span>{i18nT("settings.openaiCompatWarn")}</span>
-                    </div>
-                  )}
-                </Labeled>
-                <Labeled label={i18nT("auto.pages.SettingsPage.max_context_tokens")}>
-                  <input
-                    type="number"
-                    value={p.maxContextTokens}
-                    onChange={(e) => updateProv(name, { maxContextTokens: e.target.value })}
-                    placeholder="auto"
-                    className={inputClass}
-                  />
-                </Labeled>
-                <Labeled label={p.apiKeyStored ? i18nT("auto.pages.SettingsPage.api_key_set_type_to_overwrite") : i18nT("auto.pages.SettingsPage.api_key")} className="sm:col-span-2">
-                  <input
-                    type="password"
-                    value={p.apiKeyNewValue}
-                    onChange={(e) => updateProv(name, { apiKeyNewValue: e.target.value })}
-                    placeholder={p.apiKeyStored ? i18nT("auto.pages.SettingsPage.stored_encrypted_in_vault") : i18nT("auto.pages.SettingsPage.paste_api_key")}
-                    className={inputClass}
-                    autoComplete="new-password"
-                    data-1p-ignore
-                    data-lpignore="true"
-                    data-form-type="other"
-                  />
-                </Labeled>
-                <Labeled label={i18nT("auto.pages.SettingsPage.auth_header")} className="sm:col-span-2">
-                  <label className="flex items-center gap-2 select-none text-[12px] text-gray-600">
-                    <Switch
-                      checked={p.bearerAuth}
-                      onCheckedChange={(v) => updateProv(name, { bearerAuth: v })}
-                      size="sm"
-                    />
-                    {i18nT("auto.pages.SettingsPage.send_key_as")}<code className="text-[11px]">{i18nT("auto.pages.SettingsPage.authorization_bearer")}</code>{i18nT("auto.pages.SettingsPage.for_anthropic_compatible_gateways")}
-                  </label>
-                </Labeled>
-              </div>
-
-              {/* Model list */}
-              <div className="border-t border-gray-100 pt-3">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
-                    {i18nT("auto.pages.SettingsPage.models")}{p.models.length})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setAddingModel((a) => ({ ...a, [name]: !isAddingModel }))}
-                    className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors"
-                  >
-                    <Plus size={11} />{i18nT("auto.pages.SettingsPage.add_model")}
-                  </button>
-                </div>
-
-                {isAddingModel && (
-                  <div className="flex items-center gap-1.5 mb-2">
-                    <input
-                      autoFocus
-                      value={newModelName[name] ?? ""}
-                      onChange={(e) => setNewModelName((a) => ({ ...a, [name]: e.target.value }))}
-                      onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addModel(name); if (e.key === "Escape") setAddingModel((a) => ({ ...a, [name]: false })) }}
-                      placeholder={i18nT("auto.pages.SettingsPage.model_id_e_g_claude_sonnet_4_20250514")}
-                      className={cn(inputClass, "flex-1 text-[11px]")}
-                    />
-                    <Button size="xs" onClick={() => addModel(name)}>add</Button>
-                    <Button variant="ghost" size="xs" onClick={() => setAddingModel((a) => ({ ...a, [name]: false }))}>cancel</Button>
-                  </div>
-                )}
-
-                {p.models.length === 0 && !isAddingModel && (
-                  <div className="text-[11px] text-gray-400 italic py-2">{i18nT("auto.pages.SettingsPage.no_models_add_one_above")}</div>
-                )}
-                <div className="-mx-1">
-                  {p.models.map((m) => {
-                    const isDefaultModel = draft.default === `${name}/${m.id}`
-                    const editKey = `${name}::${m.id}`
-                    const isEditing = editingModelKey === editKey
-                    const tmState = testingModel[`${name}::${m.id}`]
-                    const tmErr = testError[`${name}::${m.id}`]
-                    return (
-                    <div key={m.id} className="flex items-center gap-1.5 px-1 py-1.5 rounded group hover:bg-gray-50 transition-colors">
-                      {/* Default model star */}
-                      <button
-                        type="button"
-                        onClick={() => setDraft((d) => d ? { ...d, default: isDefaultModel ? "" : `${name}/${m.id}` } : d)}
-                        className={`shrink-0 text-[13px] leading-none transition-colors ${isDefaultModel ? "text-amber-500" : "text-gray-200 hover:text-amber-400"}`}
-                        title={isDefaultModel ? i18nT("auto.pages.SettingsPage.current_default_model") : i18nT("auto.pages.SettingsPage.set_as_default_model")}
-                      >
-                        ★
-                      </button>
-                      {/* Per-model enable toggle (enterprise). */}
-                      <label className="flex items-center shrink-0 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={m.enabled !== false}
-                          onChange={() => toggleModel(name, m.id)}
-                          className="h-3.5 w-3.5 rounded border-gray-300 text-gray-900 accent-gray-900"
-                        />
-                      </label>
-                      <div className="flex-1 min-w-0 flex items-center gap-1">
-                        {isEditing ? (
-                          <input
-                            autoFocus
-                            value={newModelIdValue}
-                            onChange={(e) => setNewModelIdValue(e.target.value)}
-                            onBlur={() => renameModel(name, m.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && !e.nativeEvent.isComposing) renameModel(name, m.id)
-                              if (e.key === "Escape") setEditingModelKey(null)
-                            }}
-                            className={cn(inputClass, "text-[11px] flex-1 min-w-0")}
-                          />
-                        ) : (
-                          <code
-                            className={`text-[12px] truncate cursor-pointer hover:bg-gray-100 px-0.5 rounded ${
-                              m.enabled !== false ? "text-gray-700" : "text-gray-300 line-through"
-                            }`}
-                            onClick={() => { setEditingModelKey(editKey); setNewModelIdValue(m.id) }}
-                            title={i18nT("auto.pages.SettingsPage.click_to_edit_model_id")}
-                          >
-                            {m.id}
-                          </code>
-                        )}
-                        {m.enabled === false && (
-                          <span className="text-[10px] text-gray-300 font-medium shrink-0">off</span>
-                        )}
-                      </div>
-                      <input
-                        type="number"
-                        value={m.maxContextTokens ?? ""}
-                        onChange={(e) => updateModel(name, m.id, { maxContextTokens: e.target.value ? Number(e.target.value) : undefined })}
-                        placeholder="auto"
-                        className={`w-24 px-1.5 py-0.5 border border-gray-200 rounded text-[10px] outline-none focus:border-gray-400 shrink-0 ${m.maxContextTokens ? "" : "opacity-0 group-hover:opacity-100 transition-opacity"}`}
-                        title={i18nT("auto.pages.SettingsPage.max_context_tokens_empty_auto")}
-                      />
-                      {/* Test button */}
-                      <button
-                        type="button"
-                        onClick={async () => {
-                          const newKey = p.apiKeyNewValue.trim()
-                          const tk = `${name}::${m.id}`
-                          if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
-                            setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((prev) => ({ ...prev, [tk]: i18nT("settings.openaiCompatWarn") }))
-                            setTimeout(() => {
-                              setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
-                              setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
-                            }, 4000)
-                            return
-                          }
-                          if (!newKey && !p.apiKeyStored) {
-                            setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: i18nT("settings.enterApiKeyFirst") }))
-                            setTimeout(() => {
-                              setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
-                              setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
-                            }, 3000)
-                            return
-                          }
-                          setTestingModel((t) => ({ ...t, [tk]: "testing" }))
-                          setTestError((t) => ({ ...t, [tk]: "" }))
-                          try {
-                            const result = newKey
-                              ? await testProviderConnection(p.baseUrl, newKey, m.id)
-                              : await testProviderConnection(p.baseUrl, "", m.id, name, "personal")
-                            setTestingModel((t) => ({ ...t, [tk]: result.ok ? "ok" : "error" }))
-                            if (!result.ok) setTestError((t) => ({ ...t, [tk]: result.error ?? i18nT("settings.unknownError") }))
-                          } catch (e: any) {
-                            setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: e?.message ?? i18nT("settings.connectionFailed") }))
-                          }
-                          setTimeout(() => {
-                            setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
-                            setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
-                          }, 4000)
-                        }}
-                        disabled={tmState === "testing" || (!p.apiKeyStored && !p.apiKeyNewValue.trim())}
-                        className={`shrink-0 text-[10px] px-1 py-0 rounded transition-colors ${
-                          !p.apiKeyStored && !p.apiKeyNewValue.trim() ? "opacity-0 group-hover:opacity-100 text-gray-300" :
-                          tmState === "ok" ? "bg-emerald-100 text-emerald-700" :
-                          tmState === "error" ? "bg-red-100 text-red-700" :
-                          tmState === "testing" ? "bg-gray-100 text-gray-400 animate-pulse" :
-                          "text-gray-400 hover:text-gray-700 opacity-0 group-hover:opacity-100"
-                        }`}
-                        title={tmErr || (p.apiKeyNewValue.trim() ? i18nT("auto.pages.SettingsPage.test_connection") : p.apiKeyStored ? i18nT("auto.pages.SettingsPage.test_connection") : i18nT("auto.pages.SettingsPage.enter_an_api_key_first"))}
-                      >
-                        {tmState === "ok" ? i18nT("auto.pages.SettingsPage.ok") : tmState === "error" ? i18nT("auto.pages.SettingsPage.fail") : tmState === "testing" ? "..." : "test"}
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => removeModel(name, m.id)}
-                        className="text-gray-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                        title={i18nT("auto.pages.SettingsPage.remove_model")}
-                      >
-                        <Trash2 size={11} />
-                      </button>
-                    </div>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-          </>)}
+            {(dragHandleProps) => (
+              <ProviderCardEditor
+                name={name}
+                value={value}
+                onChange={(patch) => {
+                  const provPatch: Partial<ProvidersDraft["providers"][string]> = {}
+                  if (patch.baseUrl !== undefined) provPatch.baseUrl = patch.baseUrl
+                  if (patch.bearerAuth !== undefined) provPatch.bearerAuth = patch.bearerAuth
+                  if (patch.customHeaders !== undefined) provPatch.customHeaders = patch.customHeaders
+                  if (patch.enabled !== undefined) provPatch.enabled = patch.enabled
+                  if (patch.apiKeyInput !== undefined) provPatch.apiKeyNewValue = patch.apiKeyInput
+                  if (patch.models !== undefined) provPatch.models = patch.models
+                  if (Object.keys(provPatch).length > 0) updateProv(name, provPatch)
+                  // Fold the card's per-provider default pointer back into the
+                  // global `default` selector ("<provider>/<model>").
+                  if ("defaultModelId" in patch) {
+                    const dm = patch.defaultModelId
+                    setDraft((d) => d ? { ...d, default: dm ? `${name}/${dm}` : "" } : d)
+                  }
+                }}
+                onRename={(nv) => renameProvider(name, nv)}
+                onRemove={() => remove(name)}
+                onTestModel={async (modelId) => {
+                  const newKey = p.apiKeyNewValue.trim()
+                  return newKey
+                    ? await testProviderConnection(p.baseUrl, newKey, modelId)
+                    : await testProviderConnection(p.baseUrl, "", modelId, name, "personal")
+                }}
+                dragHandleProps={dragHandleProps}
+              />
+            )}
           </SortableProviderCard>
         )
       })}
@@ -1120,6 +831,7 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, showWorkspacePro
                       apiKeyNewValue: "",
                       apiKeyStored: false,
                       bearerAuth: false,
+                      customHeaders: [],
                     },
                   },
                 }

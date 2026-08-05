@@ -61,7 +61,8 @@ export type ModelEntry = {
   id: string
   /** Per-model enable toggle (enterprise flat-toggle model — default true). */
   enabled?: boolean
-  /** Per-model context-window override (takes precedence over provider-level). */
+  /** Context-window size (tokens). Kept for backward-compat; new configs use
+   *  [1m] suffix on id instead. resolveContextWindow checks both paths. */
   maxContextTokens?: number
   tier?: ModelTier
 }
@@ -71,13 +72,27 @@ export type ModelEntryDisk =
   | string
   | { id: string; enabled?: boolean; maxContextTokens?: number; tier?: ModelTier }
 
-/** Normalize a disk model entry to the canonical ModelEntry shape. */
+/** Normalize a disk model entry to the canonical ModelEntry shape.
+ *  Migrations (transparent, backward-compat):
+ *   • maxContextTokens > 200k without [1m] → append [1m] suffix.
+ *   • Sync maxContextTokens to match [1m] presence: [1m] → 1M, else → 200k.
+ *  This ensures downstream readers (status bar, API) always see the correct value. */
 export function normalizeModelEntry(m: ModelEntryDisk): ModelEntry {
-  if (typeof m === "string") return { id: m, enabled: true }
+  if (typeof m === "string") {
+    const ctx = m.endsWith("[1m]") ? 1_000_000 : 200_000
+    return { id: m, enabled: true, maxContextTokens: ctx }
+  }
+  let id = m.id
+  // Migration: old configs stored maxContextTokens > 200k without [1m] suffix.
+  if (m.maxContextTokens && m.maxContextTokens > 200_000 && !id.endsWith("[1m]")) {
+    id = `${id}[1m]`
+  }
+  // Always sync maxContextTokens with [1m] suffix state.
+  const maxContextTokens = id.endsWith("[1m]") ? 1_000_000 : 200_000
   return {
-    id: m.id,
+    id,
     enabled: m.enabled !== false,
-    ...(m.maxContextTokens ? { maxContextTokens: m.maxContextTokens } : {}),
+    maxContextTokens,
     ...(m.tier ? { tier: m.tier } : {}),
   }
 }
@@ -115,6 +130,11 @@ export type ProviderConfigDisk = {
    *  x-api-key (ANTHROPIC_API_KEY). Needed for Anthropic-compatible
    *  gateways (e.g. bailian claude-code-proxy) that only accept Bearer. */
   authScheme?: "bearer"
+  /** Extra HTTP headers to attach to every model API request, one per line
+   *  as `Header-Name: value`. Injected at spawn via ANTHROPIC_CUSTOM_HEADERS
+   *  (the only custom-header mechanism claude-agent-sdk exposes) and
+   *  name-allowlisted through the per-loop egress gateway. Stored verbatim. */
+  customHeaders?: string
   /** Provider-level context-window override. */
   maxContextTokens?: number
   enabled?: boolean       // provider-level toggle, default true
@@ -131,13 +151,19 @@ export type ProviderConfig = {
   /** See ProviderConfigDisk.authScheme. Selects which auth env var the
    *  resolved apiKey is injected as at spawn time. */
   authScheme?: "bearer"
+  /** See ProviderConfigDisk.customHeaders — verbatim multiline
+   *  `Header-Name: value` block, forwarded to ANTHROPIC_CUSTOM_HEADERS. */
+  customHeaders?: string
   /**
-   * Override cli's context-window detection for this model. cli has a
-   * hardcoded list (DP / XV8 / coral_reef_sonnet predicates) of claude
-   * models that get 1M; everything else falls back to DR1=200000. For
-   * gateway-routed / non-claude models with larger windows, set this so
-   * auto-compact (92% × window) fires at the right point. Activated via
-   * env vars DISABLE_COMPACT=1 + CLAUDE_CODE_MAX_CONTEXT_TOKENS=<value>.
+   * Context-window metadata (informational / frontend state).
+   *
+   * The actual context-window override is handled by the [1m] suffix in model
+   * IDs — CC's binary natively recognizes it (NCi path → 1M, DT() strips the
+   * suffix before API calls). This field stores the numeric equivalent for
+   * display/reference but is NOT injected as an env var at runtime.
+   *
+   * Models ending with [1m] should have maxContextTokens=1_000_000.
+   * Models without the suffix use CC's default 200K.
    */
   maxContextTokens?: number
   enabled: boolean
@@ -543,6 +569,25 @@ export async function loadPersonalConfig(
     disk = JSON.parse(JSON.stringify(PERSONAL_DISK_TEMPLATE)) as PersonalConfigDisk
   }
 
+  // Auto-fix: sync model-level maxContextTokens with [1m] suffix on disk.
+  let diskDirty = false
+  for (const [name, val] of Object.entries(disk.providers)) {
+    if (name === "default" || !val || typeof val !== "object") continue
+    const p = val as ProviderConfigDisk
+    if (!Array.isArray(p.models)) continue
+    for (const m of p.models) {
+      if (typeof m === "string") continue
+      const expected = m.id.endsWith("[1m]") ? 1_000_000 : 200_000
+      if (m.maxContextTokens !== expected) {
+        m.maxContextTokens = expected
+        diskDirty = true
+      }
+    }
+  }
+  if (diskDirty) {
+    writeFile(path, JSON.stringify(disk, null, 2) + "\n").catch(() => {})
+  }
+
   // Vault envs feed both the spawn env and ${VAR} substitution in apiKey.
   const vaultEnvs = await loadVaultEnvs(user, vault)
 
@@ -576,6 +621,7 @@ export async function loadPersonalConfig(
       apiKey,
       enabled: p.enabled !== false,
       ...(p.authScheme === "bearer" ? { authScheme: "bearer" as const } : {}),
+      ...(typeof p.customHeaders === "string" && p.customHeaders.trim() ? { customHeaders: p.customHeaders } : {}),
       ...(p.maxContextTokens ? { maxContextTokens: p.maxContextTokens } : {}),
     }
   }
@@ -850,6 +896,9 @@ export async function savePersonalDisk(
       if (p.authScheme !== undefined && p.authScheme !== "bearer") {
         return { ok: false, error: `provider "${name}" authScheme must be "bearer" if set` }
       }
+      if (p.customHeaders !== undefined && typeof p.customHeaders !== "string") {
+        return { ok: false, error: `provider "${name}" customHeaders must be a string if set` }
+      }
     }
     const defName = patch.providers.default
     if (typeof defName === "string" && defName) {
@@ -1071,7 +1120,7 @@ async function readPersonalDisk(user: string): Promise<PersonalConfigDisk> {
  */
 export async function savePersonalConfig(user: string, cfg: {
   default?: string
-  providers?: Record<string, { model?: string; models?: ModelEntryDisk[]; baseUrl: string; apiKey?: string; authScheme?: "bearer"; maxContextTokens?: number; enabled?: boolean }>
+  providers?: Record<string, { model?: string; models?: ModelEntryDisk[]; baseUrl: string; apiKey?: string; authScheme?: "bearer"; customHeaders?: string; maxContextTokens?: number; enabled?: boolean }>
 }): Promise<void> {
   const disk = await readPersonalDisk(user)
   const existingDefault = typeof disk.providers.default === "string" ? disk.providers.default : ""
@@ -1112,6 +1161,7 @@ export async function savePersonalConfig(user: string, cfg: {
         ...(apiKeyField !== undefined ? { apiKey: apiKeyField } : {}),
         ...(models.length > 0 ? { models } : {}),
         ...(p.authScheme === "bearer" ? { authScheme: "bearer" as const } : {}),
+        ...(typeof p.customHeaders === "string" && p.customHeaders.trim() ? { customHeaders: p.customHeaders } : {}),
         ...(p.maxContextTokens ? { maxContextTokens: p.maxContextTokens } : {}),
         ...(p.enabled === false ? { enabled: false } : {}),
       }
@@ -1170,6 +1220,9 @@ export async function saveWorkspaceConfig(cfg: Partial<WorkspaceConfig>): Promis
         models,
         baseUrl: incoming.baseUrl ?? existingProv?.baseUrl ?? "",
         ...(incoming.authScheme === "bearer" ? { authScheme: "bearer" as const } : (existingProv?.authScheme ? { authScheme: existingProv.authScheme } : {})),
+        ...((typeof incoming.customHeaders === "string" && incoming.customHeaders.trim())
+          ? { customHeaders: incoming.customHeaders }
+          : (incoming.customHeaders === undefined && existingProv?.customHeaders ? { customHeaders: existingProv.customHeaders } : {})),
         ...(incoming.maxContextTokens ? { maxContextTokens: incoming.maxContextTokens } : (existingProv?.maxContextTokens ? { maxContextTokens: existingProv.maxContextTokens } : {})),
         apiKey: incoming.apiKey || existingProv?.apiKey || "",
         enabled: incoming.enabled !== undefined ? incoming.enabled : (existingProv?.enabled ?? true),

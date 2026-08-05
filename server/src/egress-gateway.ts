@@ -30,8 +30,13 @@ export type LoopGateway = {
 }
 
 /** Start a gateway for one loop, forwarding to `upstream` (provider baseUrl). */
-export function startLoopGateway(loopId: string, upstream: string, trace = false, expectedKey?: string): LoopGateway {
+export function startLoopGateway(loopId: string, upstream: string, trace = false, expectedKey?: string, allowHeaders: string[] = []): LoopGateway {
   const base = upstream.replace(/\/+$/, "")
+  // Provider-configured custom header names (from ANTHROPIC_CUSTOM_HEADERS),
+  // lowercased for the case-insensitive Headers.get() below. These extend the
+  // fixed allowlist so provider-required extras reach upstream instead of being
+  // stripped like claude's incidental headers.
+  const extraAllow = allowHeaders.map(h => h.toLowerCase()).filter(Boolean)
   // Per-instance liveness token, returned by /__health. Lives exactly as long
   // as this Bun.serve does — see LoopGateway.isAlive.
   const healthToken = crypto.randomUUID()
@@ -68,7 +73,7 @@ export function startLoopGateway(loopId: string, upstream: string, trace = false
       // Allowlist only the headers the provider needs — claude sends extras
       // (accept-encoding, connection, …) that trip idealab through a proxy.
       const fwd = new Headers()
-      for (const h of ["content-type", "x-api-key", "authorization", "anthropic-version", "anthropic-beta", "user-agent"]) {
+      for (const h of ["content-type", "x-api-key", "authorization", "anthropic-version", "anthropic-beta", "user-agent", ...extraAllow]) {
         const v = req.headers.get(h); if (v) fwd.set(h, v)
       }
       let res: Response

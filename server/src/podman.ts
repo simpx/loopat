@@ -498,6 +498,16 @@ export async function buildLoopEnv(opts: {
     env.ANTHROPIC_BASE_URL = resolved.provider.baseUrl
     const pv = resolved.provider
 
+    // Provider-configured extra request headers. claude-agent-sdk only exposes
+    // custom model-request headers via ANTHROPIC_CUSTOM_HEADERS (newline-
+    // separated "Name: value"); we store the block verbatim and forward it
+    // as-is. The header NAMES must additionally be allowlisted through the
+    // per-loop egress gateway (session.ts) or they're stripped upstream.
+    // Guard with `=== undefined` so a user-set vault env still wins.
+    if (typeof pv.customHeaders === "string" && pv.customHeaders.trim() && env.ANTHROPIC_CUSTOM_HEADERS === undefined) {
+      env.ANTHROPIC_CUSTOM_HEADERS = pv.customHeaders
+    }
+
     // Resolve the single model every CC tier should default to. Most gateway
     // providers serve only the picked model, so CC's built-in tier names
     // (sonnet/opus/haiku/fable) and any subagent tier would 400/403 ("model not
