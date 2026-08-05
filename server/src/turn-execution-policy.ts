@@ -1,3 +1,5 @@
+import type { A2AScenarioId } from "./a2a-scenarios"
+
 export type TurnExecutionPolicy = {
   allowedSkills?: string[]
   allowedTools?: string[]
@@ -11,15 +13,26 @@ export type TurnExecutionPolicy = {
   maxKnowledgeReadCalls?: number
   requiredInitialToolCapability?: string
   requiredInitialToolInput?: Record<string, unknown>
+  /** When the required first capability itself fails, keep later tools closed
+   * and let the model report that blocker. PTU intentionally leaves this off
+   * because its exact request-log lookup is the documented Trace-miss path. */
+  stopAfterRequiredInitialToolFailure?: boolean
   stopDocumentationLookupAfterMiss?: boolean
   /** Block shell commands that enumerate or print credential-bearing process
    * environment. Routed turns may still reference one known env variable in a
    * command (for example an Authorization header), but may not discover or
    * echo the vault wholesale. */
   protectBashSecrets?: boolean
+  /** Keep CI report artifacts inside the fresh loop workdir. In particular,
+   * reject shared /tmp reuse, credential-vault discovery and ad-hoc modelctl
+   * installation/configuration. */
+  protectCiArtifacts?: boolean
   maxToolCalls?: number
   maxConsecutivePolicyDenials?: number
   effort?: "low" | "medium" | "high"
+  /** Machine-readable routing identity. Security and evidence decisions must
+   * use this field instead of parsing the observability label. */
+  scenarioId?: A2AScenarioId
   label?: string
 }
 
@@ -31,6 +44,9 @@ type ExecutionPolicyScope = {
   knowledgeReadCallNumber?: number
   documentationLookupMisses?: number
   acceptedToolCapabilities?: readonly string[]
+  /** Required initial capability whose current-turn invocation failed before
+   * any successful invocation of that capability was accepted. */
+  failedRequiredInitialToolCapability?: string
 }
 
 const TOOL_RESULT_READERS = new Set(["Bash", "Read", "Grep", "Glob"])
@@ -53,7 +69,8 @@ const SAFE_JQ_OPTIONS = new Set([
   "--sort-keys",
 ])
 
-const SECRET_ENV_NAME_RE = /(?:^|_)(?:API_?KEY|ACCESS_?KEY|AUTH|CREDENTIAL|PASSWORD|SECRET|TOKEN)(?:_|$)/i
+const SECRET_ENV_NAME_RE = /(?:^|_)(?:API_?KEY|ACCESS_?KEY|AUTH|CREDENTIAL|KEY|PASSWORD|SECRET|TOKEN)(?:_|$)/i
+const CREDENTIAL_VAULT_PATH_RE = /(?:\/home\/admin\/\.loopat\b|\/loopat\/context\/personal\/\.loopat\/vaults?\b|\/\.loopat\/(?:personal\/[^/]+\/)?vaults?\b)/i
 
 /** Detect shell shapes whose purpose is credential discovery/exposure rather
  * than using one already-known credential for a read-only command. This is a
@@ -83,6 +100,36 @@ function bashSecretExposureDenial(input: unknown): string | null {
   }
   if (/\bcurl\b[^\n]*(?:^|\s)(?:-v|--verbose|--trace(?:-ascii)?)(?:\s|=|$)/i.test(command)) {
     return "Verbose curl tracing is disabled because it can expose Authorization headers."
+  }
+  if (
+    CREDENTIAL_VAULT_PATH_RE.test(command)
+    || /\bspectrum_(?:online|dev)_key\b/i.test(command)
+  ) {
+    return "Bash may not search or read credential vault paths. The selected vault must explicitly provide the documented credential to the configured diagnostic tool."
+  }
+  return null
+}
+
+function ciArtifactAccessDenial(toolName: string, input: unknown): string | null {
+  const value = toolName === "Bash"
+    ? inputStringField(input, "command")
+    : inputStringField(input, toolName === "Read" ? "file_path" : "path")
+  if (!value) return null
+  if (/(?:^|[\s'"=])\/+tmp(?:\/|\b)/i.test(value)) {
+    return "CI report diagnosis may not read or write shared /tmp. Use the current loop's .loopat-ci/ directory for every report, parser and trace artifact."
+  }
+  if (CREDENTIAL_VAULT_PATH_RE.test(value)) {
+    return "CI report diagnosis may not inspect credential vault paths. The selected vault must explicitly provide modelctl's credential."
+  }
+  if (toolName === "Bash" && /(?:\.modelctl\/config\.json|modelctl\/release\/install\.sh|MODELCTL_INSTALL_DIR|MODELCTL_CHANNEL)/i.test(value)) {
+    return "CI report diagnosis may not install or reconfigure modelctl. The active profile/toolchain must provide it explicitly; otherwise stop with a capability blocker."
+  }
+  if (
+    toolName === "Bash"
+    && /\bmodelctl\s+(?:trace|ci\s+view|runtime\s+view)\b/i.test(value)
+    && !/(?:^|\s)(?:--workspace|-w)(?:\s+|=)[^\s;&|]+/i.test(value)
+  ) {
+    return "CI report diagnosis must pass the report's exact workspace explicitly on every modelctl data query; global workspace aliases are not trusted."
   }
   return null
 }
@@ -359,6 +406,12 @@ export function executionPolicyDenial(
   }
   const capability = toolCapability(toolName)
   if (
+    policy.stopAfterRequiredInitialToolFailure
+    && scope.failedRequiredInitialToolCapability === policy.requiredInitialToolCapability
+  ) {
+    return `${policy.requiredInitialToolCapability} failed, so this fail-closed route cannot call another tool. Report the exact capability blocker and stop.`
+  }
+  if (
     policy.requiredInitialToolCapability
     && !scope.acceptedToolCapabilities?.includes(policy.requiredInitialToolCapability)
   ) {
@@ -389,6 +442,10 @@ export function executionPolicyDenial(
   }
   if (policy.protectBashSecrets && toolName === "Bash") {
     const denial = bashSecretExposureDenial(input)
+    if (denial) return denial
+  }
+  if (policy.protectCiArtifacts && ["Bash", "Read", "Grep", "Glob"].includes(toolName)) {
+    const denial = ciArtifactAccessDenial(toolName, input)
     if (denial) return denial
   }
   if (policy.knowledgeReadOnly && isKnowledgeAccessAttempt(toolName, input)) {

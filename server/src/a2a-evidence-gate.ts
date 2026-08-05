@@ -42,6 +42,18 @@ export type A2AEvidenceSummary = {
   knowledgeIdentifiers: string[]
   knowledgeRemediationSignals: string[]
   ptuTraceTriage: PtuTraceTriage
+  ciDiagnosticFamilyCount: number | null
+  ciTracePlanCount: number | null
+  ciTracePlanBatchCount: number | null
+  ciTracePlanUntraceableCount: number | null
+  ciTraceExecutedCount: number
+  ciTraceFailedCount: number
+  ciCompletedTraceBatches: number[]
+  ciTraceBatchMarkersValid: boolean
+  ciTraceErrorSignals: string[]
+  ciUsedSharedTmp: boolean
+  ciHasConcurrencyPressureEvidence: boolean
+  ciHasControlledAbRecoveryEvidence: boolean
 }
 
 export type A2AAnswerGateResult = {
@@ -80,9 +92,19 @@ const REQUEST_ID_FIELD_RE = /^(?:request_?id|request_?uuid|x[-_]?request[-_]?id)
 const DOWNSTREAM_UNCERTAINTY_RE = /(?:(?:无法|不能|不可|尚不能|未能).{0,40}(?:确认|判断|验证).{0,40}(?:断连|中断|发起方|哪一方|根因|责任)|(?:断连|中断).{0,40}(?:发起方|哪一方|根因|责任).{0,24}(?:未知|不明|无法|不能|未能))/is
 const DOWNSTREAM_NEXT_ACTION_RE = /(?:(?:下一步|请|需要|建议).{0,120}(?:补充|提供|查询|检查|核对).{0,120}(?:上游|调用方|最上游|根\s*span|超时|取消|连接关闭|关闭连接))/is
 const NO_TARGET_EVIDENCE_ANSWER_RE = /(?:未查到|未找到|没有找到|零命中|无)(?:任何)?(?:相关|匹配|对应|目标)?(?:调用链路|链路|trace|请求记录|记录|结果)|no (?:matching )?(?:trace|record|result|request)s? found/i
+const REQUIRED_CAPABILITY_BLOCKER_RE = /(?:uni_trace|trace_request).{0,120}(?:HTTP\s*40[13]|鉴权失败|授权失败|authorization failed|unauthorized|forbidden|不可用|被拒绝|denied)/is
 const PTU_UNCERTAIN_ANSWER_RE = /(?:(?:无法|不能|不可|尚不能|未能|证据不足).{0,36}(?:确认|判断)?.{0,24}溢出|溢出.{0,36}(?:无法|不能|不可|尚不能|未能|证据不足)|cannot\s+confirm.{0,36}overflow|insufficient\s+evidence.{0,36}overflow)/i
 const PTU_NO_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?)?.{0,16}(?:未|没有|无)(?:发生)?(?:到)?(?:共享池)?溢出|(?:did\s+not|no)\s+overflow)/i
 const PTU_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?).{0,20}(?:已|发生)?(?:到)?(?:共享池)?溢出|(?:已|发生了?|存在).{0,12}(?:到)?(?:共享池)?溢出|overflowed?\s+to\s+(?:the\s+)?shared)/i
+const CI_CONCURRENCY_CAUSE_RE = /(?:(?:根因|直接原因|主因|归因|导致|造成).{0,80}(?:并发|容量压力|排队|队列压力)|(?:并发|容量压力|排队|队列压力).{0,80}(?:根因|主因|导致|造成|归因))/i
+const CI_TIMEOUT_CAUSE_RE = /(?:(?:根因|直接原因|主因|归因|导致|造成).{0,80}(?:测试框架超时|调用方超时|客户端超时)|(?:测试框架超时|调用方超时|客户端超时).{0,80}(?:根因|主因|导致|造成|归因))/i
+const CI_PLATFORM_HEALTH_RE = /(?:平台|服务端).{0,12}(?:功能正常|正常|健康|无故障|没有问题)|(?:非|不是)(?:模型|平台|服务端)(?:本身)?(?:问题|故障|回归|根因)/i
+const CI_EXPLICIT_UNCERTAINTY_RE = /(?:无法|不能|不可|不足以|证据不足|未证实|未确认|不可归因|不能归因|unknown|untraced)/i
+const CI_FAMILY_META_RE = /DIAGNOSTIC_FAMILY_META:\s*total=(\d+)/gi
+const CI_TRACE_META_RE = /TRACE_PLAN_META:\s*planned=(\d+);\s*batches=(\d+);\s*untraceable=(\d+)/gi
+const CI_TRACE_BATCH_RE = /TRACE_BATCH_RESULT:\s*batch=(\d+);\s*executed=(\d+);\s*failed=(\d+);\s*ids=([^\n\r]+)/gi
+const CI_TRACE_COVERAGE_RE = /TRACE_PLAN_COVERAGE:\s*executed=(\d+);\s*planned=(\d+);\s*untraceable=(\d+);\s*failed=(\d+)/i
+const CI_ROOT_DENOMINATOR_RE = /ROOT_CAUSE_DENOMINATOR:\s*confirmed_root=(\d+);\s*boundary_only=(\d+);\s*unknown=(\d+);\s*untraced=(\d+);\s*total=(\d+)/i
 const GENERIC_TECHNICAL_IDENTIFIERS = new Set([
   "fast_mode",
   "merge_log",
@@ -438,6 +460,10 @@ function isDerivedTraceRead(record: ToolEvidence, hasTraceCall: boolean): boolea
   return /\/tool-results\//.test(safeString(record.input))
 }
 
+function isModelctlTrace(record: ToolEvidence): boolean {
+  return record.name === "Bash" && /\bmodelctl\s+trace\b/i.test(commandInput(record))
+}
+
 function parameterIdentifiers(text: string): string[] {
   return [...new Set((text.match(PARAMETER_IDENTIFIER_RE) ?? []).map((value) => value.toLowerCase()))]
 }
@@ -448,6 +474,116 @@ function technicalIdentifiers(text: string): string[] {
       .map((value) => value.toLowerCase())
       .filter((value) => !GENERIC_TECHNICAL_IDENTIFIERS.has(value)),
   )]
+}
+
+function commandInput(record: ToolEvidence): string {
+  if (!record.input || typeof record.input !== "object" || Array.isArray(record.input)) return ""
+  const command = (record.input as Record<string, unknown>).command
+  return typeof command === "string" ? command : ""
+}
+
+function lastNumberMatch(text: string, pattern: RegExp): number | null {
+  let value: number | null = null
+  for (const match of text.matchAll(pattern)) value = Number.parseInt(match[1], 10)
+  return value
+}
+
+type CiEvidence = Pick<
+  A2AEvidenceSummary,
+  | "ciDiagnosticFamilyCount"
+  | "ciTracePlanCount"
+  | "ciTracePlanBatchCount"
+  | "ciTracePlanUntraceableCount"
+  | "ciTraceExecutedCount"
+  | "ciTraceFailedCount"
+  | "ciCompletedTraceBatches"
+  | "ciTraceBatchMarkersValid"
+  | "ciTraceErrorSignals"
+  | "ciUsedSharedTmp"
+  | "ciHasConcurrencyPressureEvidence"
+  | "ciHasControlledAbRecoveryEvidence"
+>
+
+function summarizeCiEvidence(records: ToolEvidence[]): CiEvidence {
+  const outputs = records.filter((record) => record.ok).map((record) => safeString(record.output)).join("\n")
+  const inputs = records.map((record) => safeString(record.input)).join("\n")
+  const invokedRequestIds = new Set<string>()
+  for (const record of records) {
+    for (const match of commandInput(record).matchAll(/\bmodelctl\s+trace\s+([0-9a-f-]{36})\b/gi)) {
+      invokedRequestIds.add(match[1].toLowerCase())
+    }
+  }
+  const familyCount = lastNumberMatch(outputs, new RegExp(CI_FAMILY_META_RE.source, "gi"))
+  let tracePlanCount: number | null = null
+  let tracePlanBatchCount: number | null = null
+  let tracePlanUntraceableCount: number | null = null
+  for (const match of outputs.matchAll(new RegExp(CI_TRACE_META_RE.source, "gi"))) {
+    tracePlanCount = Number.parseInt(match[1], 10)
+    tracePlanBatchCount = Number.parseInt(match[2], 10)
+    tracePlanUntraceableCount = Number.parseInt(match[3], 10)
+  }
+  const batches = new Map<number, { executed: number; failed: number; ids: string[] }>()
+  for (const match of outputs.matchAll(new RegExp(CI_TRACE_BATCH_RE.source, "gi"))) {
+    const ids = match[4].trim().toLowerCase() === "none"
+      ? []
+      : match[4].split(",").map((id) => id.trim().toLowerCase()).filter(Boolean)
+    batches.set(Number.parseInt(match[1], 10), {
+      executed: Number.parseInt(match[2], 10),
+      failed: Number.parseInt(match[3], 10),
+      ids,
+    })
+  }
+  const batchValues = [...batches.values()]
+  const reportedIds = batchValues.flatMap((batch) => batch.ids)
+  const traceBatchMarkersValid = batchValues.every((batch) => (
+    batch.ids.length === batch.executed
+    && new Set(batch.ids).size === batch.ids.length
+    && batch.ids.every((id) => invokedRequestIds.has(id))
+  )) && new Set(reportedIds).size === reportedIds.length
+  const artifactOutputs = records
+    .filter((record) => safeString(record.input).includes(".loopat-ci"))
+    .map((record) => safeString(record.output))
+    .join("\n")
+  const traceArtifactOutputs = records
+    .filter((record) => isModelctlTrace(record) || /\.loopat-ci\/traces\//i.test(safeString(record.input)))
+    .map((record) => safeString(record.output))
+    .join("\n")
+  const traceErrorSignals = new Set<string>()
+  const addTraceErrorSignal = (value: string) => {
+    const normalized = value.replace(/[│|]/g, " ").replace(/\s+/g, " ").trim().toLowerCase()
+    if (
+      normalized.length < 4
+      || normalized.length > 200
+      || /^(?:error|failed|failure|unknown|clientdisconnect|lastpacketfailure|[45]\d\d)$/i.test(normalized)
+      || /trace_batch_result/i.test(normalized)
+    ) return
+    traceErrorSignals.add(normalized)
+  }
+  for (const match of traceArtifactOutputs.matchAll(/(?:root_?cause|error_?code|error_?message|failure_?reason|reject_?reason|status_?name)\s*[:=]\s*["']?([^"';\n}]+)/gi)) {
+    addTraceErrorSignal(match[1])
+  }
+  for (const match of traceArtifactOutputs.matchAll(/\b[a-z][a-z0-9]*(?:error|exception)\.[a-z0-9_.-]+\b/gi)) {
+    addTraceErrorSignal(match[0])
+  }
+  for (const line of traceArtifactOutputs.split("\n")) {
+    for (const cell of line.split(/[│|]/)) {
+      if (FAILURE_RE.test(cell) || /\bnot found\b/i.test(cell)) addTraceErrorSignal(cell)
+    }
+  }
+  return {
+    ciDiagnosticFamilyCount: familyCount,
+    ciTracePlanCount: tracePlanCount,
+    ciTracePlanBatchCount: tracePlanBatchCount,
+    ciTracePlanUntraceableCount: tracePlanUntraceableCount,
+    ciTraceExecutedCount: batchValues.reduce((sum, batch) => sum + batch.executed, 0),
+    ciTraceFailedCount: batchValues.reduce((sum, batch) => sum + batch.failed, 0),
+    ciCompletedTraceBatches: [...batches.keys()].sort((a, b) => a - b),
+    ciTraceBatchMarkersValid: traceBatchMarkersValid,
+    ciTraceErrorSignals: [...traceErrorSignals],
+    ciUsedSharedTmp: /(?:^|[\s'"=])\/+tmp(?:\/|\b)/i.test(inputs),
+    ciHasConcurrencyPressureEvidence: /(?:queue_depth|queued_requests|waiting_requests|active_requests)\s*[:=]\s*\d+/i.test(artifactOutputs),
+    ciHasControlledAbRecoveryEvidence: /(?:same[- ]case|同一(?:用例|case)).{0,120}(?:a\/?b|对照).{0,120}(?:recover|恢复|pass|通过)/i.test(artifactOutputs),
+  }
 }
 
 export class A2AEvidenceCollector {
@@ -481,18 +617,18 @@ export class A2AEvidenceCollector {
     const records = [...this.calls.values()]
     const successful = records.filter((record) => record.ok)
     const normalizedRequestIds = normalizedExpectedRequestIds(expectedRequestIds)
-    const hasTraceCall = records.some((record) => TRACE_TOOL_RE.test(record.name))
+    const hasTraceCall = records.some((record) => TRACE_TOOL_RE.test(record.name) || isModelctlTrace(record))
     const hasTargetedTraceCall = successful.some((record) => (
       TRACE_TOOL_RE.test(record.name) && targetedRequestIds(record, normalizedRequestIds).length > 0
     ))
     const runtimeMatches = successful
-      .filter((record) => RUNTIME_TOOL_RE.test(record.name) || isDerivedTraceRead(record, hasTraceCall))
+      .filter((record) => RUNTIME_TOOL_RE.test(record.name) || isModelctlTrace(record) || isDerivedTraceRead(record, hasTraceCall))
       .map((record) => ({
         record,
         match: runtimeRecordRequestMatch(record, normalizedRequestIds, hasTargetedTraceCall),
       }))
     const runtimeRecords = runtimeMatches.filter(({ match }) => match.relevant).map(({ record }) => record)
-    const traceRecords = runtimeRecords.filter((record) => TRACE_TOOL_RE.test(record.name) || isDerivedTraceRead(record, hasTraceCall))
+    const traceRecords = runtimeRecords.filter((record) => TRACE_TOOL_RE.test(record.name) || isModelctlTrace(record) || isDerivedTraceRead(record, hasTraceCall))
     const matchedRequestIds = new Set(runtimeMatches.flatMap(({ match }) => match.matchedRequestIds))
     let hasDirectFailureSignal = false
     let hasRecommendationEvidence = false
@@ -556,6 +692,7 @@ export class A2AEvidenceCollector {
     const knowledgeRemediationSignals = remediationSignals(
       authoritativeKnowledgeRecords.map(({ evidenceText }) => evidenceText).join("\n"),
     )
+    const ciEvidence = summarizeCiEvidence(records)
     return {
       toolCalls: records.length,
       successfulTools: successful.length,
@@ -582,6 +719,7 @@ export class A2AEvidenceCollector {
       knowledgeIdentifiers,
       knowledgeRemediationSignals,
       ptuTraceTriage,
+      ...ciEvidence,
     }
   }
 }
@@ -635,10 +773,28 @@ function stripMarkdownSections(text: string, sectionPattern: RegExp): string {
   return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim()
 }
 
+function stripUnsupportedRemediationLines(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      if (!REMEDIATION_CLAIM_RE.test(line)) return line
+      const actionStart = line.search(/(?:下一步|建议|处理方式|修复方式|解决方式|需要|应当|应该)\s*[:：]?/i)
+      return actionStart > 0 ? line.slice(0, actionStart).trim() : ""
+    })
+    .filter(Boolean)
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+}
+
 function pruneUnsupportedBailianSections(answer: string, reasons: string[]): string {
   let pruned = answer
   if (reasons.some((reason) => ["missing_remediation_knowledge", "remediation_not_present_in_knowledge"].includes(reason))) {
     pruned = stripMarkdownSections(pruned, /^(?:修复|处理|处置)?建议|^下一步|^行动/i)
+    // Models also place actionable advice inside an evidence-gap paragraph.
+    // Remove those individual lines so a supported root cause survives even
+    // when the section heading is not one of the recognized action headings.
+    pruned = stripUnsupportedRemediationLines(pruned)
   }
   if (reasons.includes("missing_responsibility_evidence")) {
     pruned = stripMarkdownSections(pruned, /^责任(?:归属|判断|分析)?$/i)
@@ -651,6 +807,22 @@ function safeFallback(
   evidence: A2AEvidenceSummary,
   reasons: string[],
 ): string {
+  if (route.intent === "ci_report_diagnosis" && reasons.some((reason) => reason.startsWith("ci_"))) {
+    const labels: Record<string, string> = {
+      ci_parser_contract_missing: "解析器覆盖元数据缺失",
+      ci_trace_batches_incomplete: "trace 批次未完整执行",
+      ci_trace_coverage_mismatch: "trace 覆盖数字与实际执行不一致",
+      ci_confirmed_root_without_direct_trace_evidence: "confirmed_root 未命中本轮 trace 的直接错误证据",
+      ci_family_ledger_incomplete: "diagnostic family 未逐项列全",
+      ci_root_denominator_mismatch: "根因分类分母不守恒",
+      ci_shared_tmp_used: "使用了可能跨 loop 污染的 /tmp 证据",
+      ci_concurrency_claim_without_evidence: "并发/容量归因缺少压力指标与同 case A/B",
+      ci_timeout_claim_without_caller_root: "超时归因缺少调用方根 span",
+      ci_platform_health_claim_without_responsibility_evidence: "平台正常或责任归属缺少证据",
+    }
+    const failures = [...new Set(reasons.filter((reason) => reason.startsWith("ci_")).map((reason) => labels[reason] ?? reason))]
+    return `本次 CI 报告诊断未通过证据完整性校验，已阻止发布未经支持的根因。校验失败：${failures.join("；")}。请在当前独立 loop 中补齐证据后重试。`
+  }
   if (reasons.some((reason) => reason.startsWith("ptu_overflow_claim_"))) {
     const triage = evidence.ptuTraceTriage
     if (triage.outcome === "confirmed_overflow") {
@@ -736,6 +908,91 @@ export function applyA2AAnswerEvidenceGate(
     (parameter) => !evidence.documentedParameters.includes(parameter),
   )
   const reasons: string[] = []
+  if (route.intent === "ci_report_diagnosis") {
+    const expectedFamilies = evidence.ciDiagnosticFamilyCount
+    const expectedTraces = evidence.ciTracePlanCount
+    const expectedBatches = evidence.ciTracePlanBatchCount
+    const expectedUntraceable = evidence.ciTracePlanUntraceableCount
+    if (expectedFamilies === null || expectedTraces === null || expectedBatches === null || expectedUntraceable === null) {
+      reasons.push("ci_parser_contract_missing")
+    }
+    if (
+      expectedBatches !== null
+      && (evidence.ciCompletedTraceBatches.length !== expectedBatches
+        || evidence.ciCompletedTraceBatches.some((batch, index) => batch !== index + 1))
+    ) {
+      reasons.push("ci_trace_batches_incomplete")
+    }
+    const traceCoverage = answer.match(CI_TRACE_COVERAGE_RE)
+    if (
+      !traceCoverage
+      || expectedTraces === null
+      || expectedUntraceable === null
+      || Number.parseInt(traceCoverage[1], 10) !== evidence.ciTraceExecutedCount
+      || Number.parseInt(traceCoverage[2], 10) !== expectedTraces
+      || Number.parseInt(traceCoverage[3], 10) !== expectedUntraceable
+      || Number.parseInt(traceCoverage[4], 10) !== evidence.ciTraceFailedCount
+      || Number.parseInt(traceCoverage[1], 10) + Number.parseInt(traceCoverage[3], 10) + Number.parseInt(traceCoverage[4], 10) !== Number.parseInt(traceCoverage[2], 10)
+      || !evidence.ciTraceBatchMarkersValid
+    ) {
+      reasons.push("ci_trace_coverage_mismatch")
+    }
+    const familyRows = answer.split("\n").filter((line) => /\bDF-\d{3}\b/.test(line))
+    const familyLabels = familyRows.flatMap((line) => [...line.matchAll(/\bDF-(\d{3})\b/g)].map((match) => Number.parseInt(match[1], 10)))
+    const uniqueFamilyLabels = [...new Set(familyLabels)].sort((a, b) => a - b)
+    const familyClassifications = familyRows.map((line) => {
+      const matches = line.match(/\b(?:confirmed_root|boundary_only|unknown|untraced)\b/g) ?? []
+      return matches.length === 1 ? matches[0] : null
+    })
+    if (
+      expectedFamilies === null
+      || familyRows.length !== expectedFamilies
+      || familyLabels.length !== expectedFamilies
+      || uniqueFamilyLabels.length !== expectedFamilies
+      || uniqueFamilyLabels.some((label, index) => label !== index + 1)
+      || familyClassifications.some((classification) => classification === null)
+    ) {
+      reasons.push("ci_family_ledger_incomplete")
+    }
+    const denominator = answer.match(CI_ROOT_DENOMINATOR_RE)
+    const classificationCounts = familyClassifications.reduce<Record<string, number>>((counts, classification) => {
+      if (classification) counts[classification] = (counts[classification] ?? 0) + 1
+      return counts
+    }, {})
+    if (
+      !denominator
+      || expectedFamilies === null
+      || Number.parseInt(denominator[5], 10) !== expectedFamilies
+      || Number.parseInt(denominator[1], 10) !== (classificationCounts.confirmed_root ?? 0)
+      || Number.parseInt(denominator[2], 10) !== (classificationCounts.boundary_only ?? 0)
+      || Number.parseInt(denominator[3], 10) !== (classificationCounts.unknown ?? 0)
+      || Number.parseInt(denominator[4], 10) !== (classificationCounts.untraced ?? 0)
+      || [1, 2, 3, 4].reduce((sum, index) => sum + Number.parseInt(denominator[index], 10), 0) !== Number.parseInt(denominator[5], 10)
+    ) {
+      reasons.push("ci_root_denominator_mismatch")
+    }
+    const confirmedRows = familyRows.filter((_, index) => familyClassifications[index] === "confirmed_root")
+    if (confirmedRows.some((row) => {
+      const normalizedRow = row.replace(/\s+/g, " ").toLowerCase()
+      return !evidence.ciTraceErrorSignals.some((signal) => normalizedRow.includes(signal))
+    })) {
+      reasons.push("ci_confirmed_root_without_direct_trace_evidence")
+    }
+    if (evidence.ciUsedSharedTmp) reasons.push("ci_shared_tmp_used")
+    const decisiveLines = normalizedClaims.split("\n").filter((line) => !CI_EXPLICIT_UNCERTAINTY_RE.test(line)).join("\n")
+    if (
+      CI_CONCURRENCY_CAUSE_RE.test(decisiveLines)
+      && (!evidence.ciHasConcurrencyPressureEvidence || !evidence.ciHasControlledAbRecoveryEvidence)
+    ) {
+      reasons.push("ci_concurrency_claim_without_evidence")
+    }
+    if (CI_TIMEOUT_CAUSE_RE.test(decisiveLines) && !evidence.hasUpstreamCallerRootEvidence) {
+      reasons.push("ci_timeout_claim_without_caller_root")
+    }
+    if (CI_PLATFORM_HEALTH_RE.test(decisiveLines) && !evidence.hasResponsibilityEvidence) {
+      reasons.push("ci_platform_health_claim_without_responsibility_evidence")
+    }
+  }
   const ptuAnswerClaim = route.intent === "quota_request_diagnosis"
     ? ptuAnswerOutcomeClaim(normalizedClaims)
     : undefined
@@ -760,6 +1017,8 @@ export function applyA2AAnswerEvidenceGate(
     && !evidence.hasUpstreamCallerRootEvidence
   const targetRequestEvidenceMissing = route.params.requestIds.length > 0
     && evidence.missingRequestIds.length > 0
+  const explicitRequiredCapabilityBlocker = !!route.executionPolicy?.requiredInitialToolCapability
+    && REQUIRED_CAPABILITY_BLOCKER_RE.test(answer)
   const confirmedPtuFallbackCause = route.intent === "quota_request_diagnosis"
     && evidence.ptuTraceTriage.outcome === "confirmed_overflow"
     && !responsibility
@@ -767,6 +1026,7 @@ export function applyA2AAnswerEvidenceGate(
   if (
     diagnosisIntent
     && targetRequestEvidenceMissing
+    && !explicitRequiredCapabilityBlocker
     && !NO_TARGET_EVIDENCE_ANSWER_RE.test(normalizedClaims)
   ) {
     reasons.push("target_request_evidence_missing")
@@ -871,7 +1131,7 @@ export function applyA2AAnswerEvidenceGate(
   // remediation or responsibility section, remove only those sections and
   // preserve the independently supported runtime root cause. Re-run the same
   // gate on the reduced answer so no unsupported causal claim slips through.
-  if (route.executionPolicy?.label?.endsWith(":bailian-unitrace")) {
+  if (route.scenarioId === "bailian_unified") {
     const pruned = pruneUnsupportedBailianSections(answer, reasons)
     if (pruned && pruned !== answer) {
       const rechecked = applyA2AAnswerEvidenceGate(pruned, route, collector)

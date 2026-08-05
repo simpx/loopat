@@ -42,6 +42,7 @@ import {
   BASE64_RE,
 } from "./session"
 import type { TurnExecutionPolicy } from "./turn-execution-policy"
+import { isA2AScenarioId } from "./a2a-scenarios"
 import { consumeA2ATurnCallerContext } from "./caller-identity"
 import { loadConfig, loadPersonalConfig, parseDefault, type ModelEntry, type ProviderConfig } from "./config"
 import { listProfiles } from "./profiles"
@@ -74,9 +75,9 @@ const EXECUTION_POLICY_TOOL_CALLS_MIN = 1
 const EXECUTION_POLICY_TOOL_CALLS_MAX = 100
 const EXECUTION_POLICY_CONSECUTIVE_DENIALS_MIN = 1
 const EXECUTION_POLICY_CONSECUTIVE_DENIALS_MAX = 10
-const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN = 1
+const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN = 0
 const EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MAX = 10
-const EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MIN = 1
+const EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MIN = 0
 const EXECUTION_POLICY_KNOWLEDGE_READ_CALLS_MAX = 10
 const EXECUTION_POLICY_LABEL_MAX_BYTES = 100
 
@@ -136,6 +137,7 @@ export function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | unde
     knowledgeReadOnly: raw.knowledgeReadOnly === true,
     stopDocumentationLookupAfterMiss: raw.stopDocumentationLookupAfterMiss === true,
     protectBashSecrets: raw.protectBashSecrets === true,
+    protectCiArtifacts: raw.protectCiArtifacts === true,
     maxToolResultReadCalls: Number.isInteger(raw.maxToolResultReadCalls)
       ? Math.max(
         EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN,
@@ -150,6 +152,7 @@ export function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | unde
       : undefined,
     requiredInitialToolCapability,
     requiredInitialToolInput,
+    stopAfterRequiredInitialToolFailure: raw.stopAfterRequiredInitialToolFailure === true,
     maxToolCalls: Number.isInteger(raw.maxToolCalls)
       ? Math.max(EXECUTION_POLICY_TOOL_CALLS_MIN, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, raw.maxToolCalls as number))
       : undefined,
@@ -162,6 +165,7 @@ export function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | unde
     effort: raw.effort === "low" || raw.effort === "medium" || raw.effort === "high"
       ? raw.effort
       : undefined,
+    scenarioId: isA2AScenarioId(raw.scenarioId) ? raw.scenarioId : undefined,
     label: typeof raw.label === "string" ? raw.label.slice(0, EXECUTION_POLICY_LABEL_MAX_BYTES) : undefined,
   }
 }

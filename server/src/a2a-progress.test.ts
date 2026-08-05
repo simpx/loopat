@@ -4,6 +4,7 @@ import type { A2AExecutionRoute } from "./a2a-execution-router"
 
 function route(requestIds: string[] = ["request-1"]): A2AExecutionRoute {
   return {
+    scenarioId: "request_diagnosis",
     profile: "customer-support-diagnostics",
     audience: "customer",
     intent: "request_diagnosis",

@@ -1,5 +1,7 @@
 import { describe, expect, test } from "bun:test"
 import { parseExecutionPolicy } from "./api-v1"
+import { routeA2ATurn } from "./a2a-execution-router"
+import { executionPolicyDenial } from "./turn-execution-policy"
 
 describe("parseExecutionPolicy", () => {
   test("preserves bounded knowledge and trace-first controls across loopback API", () => {
@@ -15,8 +17,12 @@ describe("parseExecutionPolicy", () => {
         fast_mode: true,
         merge_log: true,
       },
+      stopAfterRequiredInitialToolFailure: true,
       maxConsecutivePolicyDenials: 3,
       protectBashSecrets: true,
+      protectCiArtifacts: true,
+      scenarioId: "ptu_overflow",
+      label: "this-label-is-observability-only",
     })
 
     expect(parsed).toMatchObject({
@@ -27,9 +33,33 @@ describe("parseExecutionPolicy", () => {
         fast_mode: true,
         merge_log: true,
       },
+      stopAfterRequiredInitialToolFailure: true,
       maxConsecutivePolicyDenials: 3,
       protectBashSecrets: true,
+      protectCiArtifacts: true,
+      scenarioId: "ptu_overflow",
     })
+  })
+
+  test("preserves explicit zero read budgets across loopback API", () => {
+    const parsed = parseExecutionPolicy({
+      maxToolResultReadCalls: 0,
+      maxKnowledgeReadCalls: 0,
+    })
+
+    expect(parsed?.maxToolResultReadCalls).toBe(0)
+    expect(parsed?.maxKnowledgeReadCalls).toBe(0)
+  })
+
+  test("preserves the CI artifact guard from router through loopback parsing", () => {
+    const route = routeA2ATurn(
+      "诊断 https://dashscope-spectrum.alibaba-inc.com/console/devops/ci-summary/detail?cnm=unici_chimp_case.yaml&wid=670185ef",
+      { skillId: "pipeline_diagnose", cardName: "研小喵" },
+    )
+    const parsed = parseExecutionPolicy(route.executionPolicy)
+
+    expect(parsed?.protectCiArtifacts).toBe(true)
+    expect(executionPolicyDenial(parsed, "Bash", { command: "ls /tmp" }, 1)).toContain("may not read or write shared /tmp")
   })
 
   test("clamps budgets and drops unsafe required-input values", () => {
@@ -41,11 +71,13 @@ describe("parseExecutionPolicy", () => {
         fast_mode: true,
         nested: { unsafe: true },
       },
+      scenarioId: "invented_from_label",
     })
 
     expect(parsed?.maxKnowledgeReadCalls).toBe(10)
     expect(parsed?.maxConsecutivePolicyDenials).toBe(10)
     expect(parsed?.requiredInitialToolCapability).toBeUndefined()
     expect(parsed?.requiredInitialToolInput).toEqual({ fast_mode: true })
+    expect(parsed?.scenarioId).toBeUndefined()
   })
 })

@@ -1,19 +1,17 @@
-export type A2AExecutionIntent =
-  | "model_availability"
-  | "ci_report_diagnosis"
-  | "request_diagnosis"
-  | "quota_request_diagnosis"
-  | "ttft_comparison"
-  | "throttling_analysis"
-  | "product_behavior"
-  | "integration_config"
-  | "mixed"
-  | "general"
+import type { TurnExecutionPolicy } from "./turn-execution-policy"
+import {
+  resolveA2AScenarioId,
+  type A2AExecutionIntent,
+  type A2AScenarioId,
+} from "./a2a-scenarios"
+
+export type { A2AExecutionIntent, A2AScenarioId } from "./a2a-scenarios"
 
 export type A2AExecutionAudience = "internal" | "customer" | "default"
 export type A2AExecutionProfile = "sre-diagnostics" | "customer-support-diagnostics" | "general"
 
 export type A2AExecutionRoute = {
+  scenarioId: A2AScenarioId
   profile: A2AExecutionProfile
   audience: A2AExecutionAudience
   intent: A2AExecutionIntent
@@ -32,25 +30,7 @@ export type A2AExecutionRoute = {
     ciReportFile?: string
   }
   missingParams: string[]
-  executionPolicy?: {
-    allowedSkills: string[]
-    allowedTools: string[]
-    deniedTools: string[]
-    allowedToolCapabilities: string[]
-    deniedToolCapabilities: string[]
-    allowedMcpPrefixes: string[]
-    toolResultReadOnly: boolean
-    maxToolResultReadCalls: number
-    knowledgeReadOnly: boolean
-    maxKnowledgeReadCalls: number
-    requiredInitialToolCapability?: string
-    requiredInitialToolInput?: Record<string, unknown>
-    stopDocumentationLookupAfterMiss: boolean
-    protectBashSecrets?: boolean
-    maxConsecutivePolicyDenials: number
-    effort: "low" | "medium" | "high"
-    label: string
-  }
+  executionPolicy?: TurnExecutionPolicy
   prompt: string
 }
 
@@ -586,8 +566,11 @@ function toolAccessGuidance(
   if (intent === "ci_report_diagnosis") {
     return [
       "Use modelctl and the read-only Spectrum CI report APIs through Bash to obtain the complete report and failed-case facts. Use the mounted /loopat/context/knowledge/tools/ci_report_summary.py parser instead of manually recounting a large report.",
-      "For request evidence, use only `modelctl trace <request-id> --fast --merge-log` with its default compact table output. Never add `-o json` and never call an MCP trace capability on this route; raw Trace JSON exhausts the turn context before all batches finish.",
-      "Execute one parser batch at a time with up to four modelctl processes in parallel. Save each compact table under /tmp, update the ledger, then continue to the next batch.",
+      "The base Podman sandbox does not bundle modelctl. The active A2A profile/toolchain must explicitly provide it on PATH, and the selected vault must explicitly provide SPECTRUM_KEY. Run `command -v modelctl && modelctl -v` once as the preflight. Never install modelctl, create or edit ~/.modelctl/config.json, synthesize credential aliases, enumerate environment variables, or search any vault/credential path. If the preflight fails, record one external capability blocker and stop.",
+      "Parse the exact wid from the supplied report URL and pass `--workspace <wid>` on every modelctl invocation; do not depend on a global workspace alias.",
+      "For request evidence, use only `modelctl trace <request-id> --workspace <wid> --fast --merge-log` with its default compact table output. Never add `-o json` and never call an MCP trace capability on this route; raw Trace JSON exhausts the turn context before all batches finish.",
+      "Create `.loopat-ci/` in the current fresh loop workdir and save the exact downloaded report, parser JSON and ledger there; save trace tables specifically under `.loopat-ci/traces/`. Never inspect, reuse or write /tmp; it is shared infrastructure and may contain evidence from another loop.",
+      "Execute one parser batch at a time with up to four modelctl processes in parallel. Save each compact table under .loopat-ci/, update the ledger, then continue to the next batch.",
       "Do not invoke STAROps, any starops MCP capability, raw SLS, web search, helper agents or write-capable CI commands for this diagnosis.",
       "Never enumerate or print environment variables. A documented credential variable may be referenced directly in an Authorization header, but its value must not be echoed, grepped or included in notes/output.",
     ].join("\n")
@@ -628,15 +611,24 @@ const TEMPLATE_BY_INTENT: Record<Exclude<A2AExecutionIntent, "general">, string>
   ci_report_diagnosis: `
 Execution template: complete CI report failed-case diagnosis
 0. The task is to explain why the report's tests failed. A pipeline/report summary, a list of test counts, or a few arbitrary traces is not a diagnosis and must not be the final answer.
-1. Parse the exact cnm and wid from the supplied Spectrum report URL. Fetch the complete report; do not infer the pipeline-run name from the filename and do not treat the top-level pipeline status as the test verdict. When a pipeline run is known, modelctl ci view <run> --report -o json may provide run metadata, but it does not replace the complete report.
+1. Parse the exact cnm and wid from the supplied Spectrum report URL. Pass --workspace <wid> on every modelctl invocation; do not use an implicit or global workspace alias. Fetch the complete report; do not infer the pipeline-run name from the filename and do not treat the top-level pipeline status as the test verdict. When a pipeline run is known, modelctl ci view <run> --workspace <wid> --report -o json may provide run metadata, but it does not replace the complete report.
 2. Read /loopat/context/knowledge/docs/cicd/README.md and run python3 /loopat/context/knowledge/tools/ci_report_summary.py on the downloaded report JSON. Copy stage_totals, warnings, diagnostic_families, trace_plan and trace_plan_coverage from parser output; do not manually recount them.
+   Store both the exact report and parser output under .loopat-ci/. Do not list or read /tmp and do not accept a pre-existing file as the report for this turn.
 3. Build a coverage ledger for every reported functional, performance, stability and effective/accuracy stage. Distinguish failed, incomplete/not reported and passed. Enumerate every diagnostic family, failing job and monitor family, including entries without request IDs.
-4. Execute the complete trace_plan in batch order. A batch may contain at most four independent traces, but four is not a global trace limit: continue through every batch until each traceable diagnostic family, failing job and monitor family is covered. Use only modelctl trace <request-id> --fast --merge-log with the default compact table output; never use -o json or an MCP Trace call. Run up to four modelctl processes concurrently, save their table outputs under /tmp, update the coverage ledger, and then start the next batch. Do not trace every duplicate case when one trace covers the same normalized diagnostic family, but never omit a distinct family or failing job.
+   Immediately print two compact parser-derived records: DIAGNOSTIC_FAMILY_META: total=<integer> and TRACE_PLAN_META: planned=<integer>; batches=<integer>; untraceable=<integer>. These values must come from the parser JSON, not manual counting.
+4. Execute the complete trace_plan in its original batch order. A batch may contain at most four independent traces, but four is not a global trace limit: continue through every batch until each traceable diagnostic family, failing job and monitor family is covered. Use only modelctl trace <request-id> --workspace <wid> --fast --merge-log with the default compact table output; never use -o json or an MCP Trace call. Run up to four modelctl processes concurrently, save their table outputs under .loopat-ci/traces/, read those current-turn tables, update the coverage ledger, and then start the next batch. Do not treat an old file or a request traced outside this turn as executed. Do not trace every duplicate case when one trace covers the same normalized diagnostic family, but never omit a distinct family or failing job.
+   After each original parser batch completes, print exactly one compact record: TRACE_BATCH_RESULT: batch=<integer>; executed=<integer>; failed=<integer>; ids=<comma-separated request ids or none>. executed counts successful modelctl invocations whose compact table was saved in this turn; failed counts attempted invocations that did not produce a table. Never renumber or regroup the parser batches.
 5. For each family, record the last normal layer, first abnormal layer, direct error evidence, excluded causes and one of confirmed_root, boundary_only, unknown or untraced. A successful HTTP/Trace, terminal 500, ClientDisconnect, timeout, large input or one request is insufficient by itself to confirm a code root cause.
-6. Only after Trace identifies the responsible layer, extract dependent_deployments runtime name/version from the report, resolve component commits with modelctl runtime view <runtime-name> <runtime-version> --commits -o json, and compare only relevant components with a comparable green run. Without a green baseline, commit diff or code evidence, keep code attribution probable/unknown.
+   Use confirmed_root only when that row's direct-evidence field copies a specific error code or error message verbatim from a current-turn table under .loopat-ci/traces/. Otherwise classify it boundary_only, unknown or untraced.
+6. Only after Trace identifies the responsible layer, extract dependent_deployments runtime name/version from the report, resolve component commits with modelctl runtime view <runtime-name> <runtime-version> --workspace <wid> --commits -o json, and compare only relevant components with a comparable green run. Without a green baseline, commit diff or code evidence, keep code attribution probable/unknown.
 7. Audit accuracy/effective failures separately. Do not attribute an accuracy drop to configured concurrency limits without observed concurrency pressure plus a controlled same-case A/B recovery. Do not call a missing performance baseline a performance regression.
-8. Before answering, verify: planned_case_detail_ratio >= 0.95 or list every uncovered case; every diagnostic family appears exactly once in the root-cause denominator; all trace_plan batches are completed or explicitly marked untraced; confirmed_root + boundary_only + unknown + untraced equals total diagnostic families.
-9. Final answer must contain: true stage verdicts; trace-plan and root-cause coverage; an evidence matrix with one row per diagnostic family; runtime/commit evidence; prioritized fix and minimal retest set; explicit evidence gaps. Never say "其余类似" and never claim all failures are diagnosed while any family or batch remains untraced.
+8. Before answering, verify: planned_case_detail_ratio >= 0.95 or list every uncovered case; every diagnostic family appears exactly once in the root-cause denominator; all trace_plan entries are executed in this turn or explicitly marked untraceable/failed; confirmed_root + boundary_only + unknown + untraced equals total diagnostic families.
+9. Final answer must contain these machine-checkable lines exactly once:
+   TRACE_PLAN_COVERAGE: executed=<integer>; planned=<integer>; untraceable=<integer>; failed=<integer>
+   ROOT_CAUSE_DENOMINATOR: confirmed_root=<integer>; boundary_only=<integer>; unknown=<integer>; untraced=<integer>; total=<integer>
+   The trace numbers must satisfy executed + untraceable + failed = planned. The denominator numbers must sum to total.
+10. The evidence matrix must contain exactly one compact row per parser diagnostic family, labeled consecutively DF-001, DF-002, ... through the parser-reported total. Do not use ranges such as "DF-001-DF-022", do not merge rows, and do not count effective jobs as diagnostic families. Each row must include count, representative request_id or none, last normal layer, first abnormal layer, direct evidence and exactly one classification: confirmed_root, boundary_only, unknown or untraced.
+11. Return true stage verdicts first, then the two coverage lines, the per-family matrix, runtime/commit evidence, prioritized fix, minimal retest set and explicit evidence gaps. Never say "其余类似" and never claim all failures are diagnosed while any family or batch remains untraced. ClientDisconnect without an upstream caller/root span remains boundary_only; it cannot support claims such as CI concurrency pressure, caller timeout, test-framework timeout, platform healthy or non-model regression. Concurrency is a root cause only with observed pressure metrics and controlled same-case A/B recovery.
 `,
   model_availability: `
 Execution template: model availability
@@ -843,8 +835,8 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     : ""
   const resolvedRelativeRange = resolveRelativeRange(route.params.timeRange, now)
   const resolvedAbsoluteRange = resolveAbsoluteTimestamp(route.params.timeRange)
-  const usUnitraceOnly = isUsRequest(route.params.requestIds, route.params.regions)
-  const bailianUnifiedDiagnosis = isBailianUnifiedDiagnosis(original, route.params.requestIds, route.params) && !usUnitraceOnly
+  const usUnitraceOnly = route.scenarioId === "us_request"
+  const bailianUnifiedDiagnosis = route.scenarioId === "bailian_unified"
   const execution = usUnitraceOnly
     ? US_UNITRACE_ONLY_TEMPLATE
     : bailianUnifiedDiagnosis
@@ -860,9 +852,8 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     ? `Keep the full report and raw Trace JSON in temporary files and project only compact parser/trace evidence into context. Maintain the coverage ledger after every trace batch. Do not stop after the first batch of four, and do not dump raw case payloads or Trace logs into the final answer.`
     : bailianUnifiedDiagnosis
     ? "Consume Spectrum MCP results directly from the tool response. Filesystem result inspection is disabled for this skill; narrow oversized evidence with fast uni_trace plus one specifically justified sls_query."
-    : route.intent === "quota_request_diagnosis" && route.audience !== "customer"
-    ? `If the compact Trace result is saved because it is too large, use exactly one current-loop jq projection to extract all node app/model/status/span values plus any workspace_id/workspace, request time, service_tier, subtype and PTU marker fields. Do not inspect an individual Trace node and do not spend the second read on Trace details; the Trace cannot establish PTU overflow.
-Reserve the second current-loop tool-result read for sls_query if its result is saved. Project only rows[].request_id, request_attr, fallback_retry_count, fallback_service_id, retried_status_code, retried_status_name, status_code, status_name, model and service/deployment fields in one jq call. Do not probe keys or inspect another file. The two reads are a shared hard budget across Trace and ds-api-req.`
+    : route.scenarioId === "ptu_overflow" && route.audience !== "customer"
+    ? `Use the compact trace_request and exact ds-api-req sls_query responses directly. Built-in filesystem and shell tools are not available on this route: do not invent /tmp or tool-result paths, announce an MCP call with Bash, or inspect saved files. The server injects a conservative PTU evidence scan after each accepted diagnostic response. If a result is too large to expose the required fields directly, return cannot confirm and name those missing fields.`
     : `If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
 The current-loop tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. Make that second and final query return the selected node's status, app, model, span, ops and first 10 raw log entries in one projection; do not guess log field names and never query keys afterward. After the second current-loop tool-result Bash/Read/Grep/Glob call, stop inspecting Trace files even if some projected fields are null or the result is denied. The separate two-call /loopat/context/knowledge budget remains available only when the routed execution template requires remediation evidence; otherwise answer immediately. Attempting another Trace-result read only adds latency.`
   const audience = audienceBoundary(route.audience)
@@ -870,7 +861,7 @@ The current-loop tool-result read budget is exactly two calls: the full-node pro
     ? `A CI diagnosis may require multiple root-cause groups. Return the true stage verdicts first, followed by complete coverage numbers and one evidence-matrix row per diagnostic family. Separate report facts, Trace evidence and runtime/code inference. If any planned family is unknown or untraced, say the overall root-cause coverage is incomplete.`
     : `Keep the final answer focused: include one conclusion, the evidence bullets needed to support it, and one next action. Do not repeat a full topology table or dump infrastructure identifiers. If the caller/root span is absent and the observed terminal status is ClientDisconnect or LastPacketFailure, the conclusion must say: "下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的根因无法验证。" In that case, do not later claim "平台无故障", "非平台问题", "客户端侧根因" or equivalent responsibility language. The next action must request the upstream caller/root span's timeout, cancellation or connection-close evidence rather than assuming a client-side cause.`
   const turnDiscipline = route.intent === "ci_report_diagnosis"
-    ? `Use only read-only CI/report/runtime/code inspection. Temporary files under /tmp are allowed for the downloaded report, parser output and compact trace projections; do not mutate CI runs, repositories, knowledge or production state. Do not start a helper agent. Complete all planned batches before the final answer unless a concrete external blocker is recorded per family.`
+    ? `Use only read-only CI/report/runtime/code inspection. Keep the downloaded report, parser output and compact trace projections under the current loop's .loopat-ci/ directory; never inspect, read or write /tmp. Do not mutate CI runs, repositories, knowledge or production state. Do not start a helper agent. Complete all planned batches before the final answer unless a concrete external blocker is recorded per family.`
     : `For a single request_id, diagnose it in the current agent. A helper agent adds no independent evidence and must not be started.\nDo not write case files, notes or knowledge during the synchronous answer. Persist reusable knowledge asynchronously after returning the answer.`
   const missing = route.intent === "quota_request_diagnosis" && route.missingParams.includes("request_id")
     ? "Missing parameter: request_id. Do not call a diagnostic tool and do not reuse an identifier from an earlier turn. State that a complete current request_id is required for PTU/shared-pool route diagnosis."
@@ -906,10 +897,11 @@ ${original}`
 function executionPolicyFor(
   intent: A2AExecutionIntent,
   audience: A2AExecutionAudience,
-  usUnitraceOnly = false,
-  bailianUnifiedDiagnosis = false,
+  scenarioId: A2AScenarioId,
   hasRequestId = false,
 ): A2AExecutionRoute["executionPolicy"] {
+  const usUnitraceOnly = scenarioId === "us_request"
+  const bailianUnifiedDiagnosis = scenarioId === "bailian_unified"
   if (intent === "general" && !usUnitraceOnly) return undefined
   const profile = diagnosticProfileFor(audience)
   if (intent === "ci_report_diagnosis") {
@@ -942,15 +934,20 @@ function executionPolicyFor(
       maxKnowledgeReadCalls: 0,
       stopDocumentationLookupAfterMiss: false,
       protectBashSecrets: true,
+      protectCiArtifacts: true,
       maxConsecutivePolicyDenials: 3,
       effort: "high",
+      scenarioId,
       label: `a2a-route:${profile}:${intent}`,
     }
   }
   const customer = audience === "customer"
   const productOnly = intent === "product_behavior" || intent === "integration_config"
   const mixed = intent === "mixed"
+  const deterministicPtu = scenarioId === "ptu_overflow"
   const allowedTools = bailianUnifiedDiagnosis
+    ? []
+    : deterministicPtu
     ? []
     : usUnitraceOnly
     ? ["Bash", "Read", "Grep", "Glob"]
@@ -989,18 +986,20 @@ function executionPolicyFor(
     ],
     allowedMcpPrefixes: [],
     toolResultReadOnly: true,
-    maxToolResultReadCalls: bailianUnifiedDiagnosis ? 0 : 2,
+    maxToolResultReadCalls: bailianUnifiedDiagnosis || deterministicPtu ? 0 : 2,
     knowledgeReadOnly: intent === "request_diagnosis" || mixed,
     maxKnowledgeReadCalls: intent === "request_diagnosis" || mixed ? 2 : 0,
     ...(bailianUnifiedDiagnosis
       ? {
           requiredInitialToolCapability: "uni_trace",
           requiredInitialToolInput: { region_id: "cn", fast_mode: true, merge_log: true },
+          stopAfterRequiredInitialToolFailure: true,
         }
       : usUnitraceOnly
       ? {
           requiredInitialToolCapability: "uni_trace",
           requiredInitialToolInput: { region_id: "us", fast_mode: false },
+          stopAfterRequiredInitialToolFailure: true,
         }
       : intent === "quota_request_diagnosis" && hasRequestId
       ? {
@@ -1011,6 +1010,7 @@ function executionPolicyFor(
       ? {
           requiredInitialToolCapability: "trace_request",
           requiredInitialToolInput: { fast_mode: false, merge_log: true },
+          stopAfterRequiredInitialToolFailure: true,
         }
       : {}),
     stopDocumentationLookupAfterMiss: !usUnitraceOnly && (productOnly || mixed),
@@ -1018,6 +1018,7 @@ function executionPolicyFor(
     // that repeatedly selects tools rejected by the same turn policy.
     maxConsecutivePolicyDenials: 3,
     effort: "low",
+    scenarioId,
     label: `a2a-route:${profile}:${intent}${bailianUnifiedDiagnosis ? ":bailian-unitrace" : usUnitraceOnly ? ":us-unitrace-only" : ""}`,
   }
 }
@@ -1053,12 +1054,14 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     confidence = 0.99
   }
   const bailianUnifiedDiagnosis = bailianUnifiedDiagnosisRequested && !usUnitraceOnly
+  const scenarioId = resolveA2AScenarioId(intent, { usUnitraceOnly, bailianUnifiedDiagnosis })
   const missingParams = missingFor(intent, models, requestIds, timeRange, ciReport)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
     ? "fast_path"
     : "slow_path"
   const base = {
+    scenarioId,
     profile,
     audience,
     intent,
@@ -1080,8 +1083,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     executionPolicy: executionPolicyFor(
       intent,
       audience,
-      usUnitraceOnly,
-      bailianUnifiedDiagnosis,
+      scenarioId,
       requestIds.length > 0,
     ),
   }

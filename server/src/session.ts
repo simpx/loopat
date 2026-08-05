@@ -1,4 +1,4 @@
-import { query, type Query, type SDKMessage, type SDKUserMessage, type PermissionMode as SdkPermissionMode, type PostToolUseHookInput, type PreToolUseHookInput, type StopHookInput } from "@anthropic-ai/claude-agent-sdk"
+import { query, type Query, type SDKMessage, type SDKUserMessage, type PermissionMode as SdkPermissionMode, type PostToolUseFailureHookInput, type PostToolUseHookInput, type PreToolUseHookInput, type StopHookInput } from "@anthropic-ai/claude-agent-sdk"
 import type { WSContext } from "hono/ws"
 import { appendFile, readFile, readdir, rm, writeFile, mkdir } from "node:fs/promises"
 import { createWriteStream, mkdirSync, existsSync } from "node:fs"
@@ -428,6 +428,7 @@ class LoopSession {
   private currentToolCalls = 0
   private currentConsecutivePolicyDenials = 0
   private currentPolicyBreakerError: string | null = null
+  private currentRequiredInitialToolFailure: string | null = null
   private currentToolResultReadCalls = 0
   private currentKnowledgeReadCalls = 0
   private currentDocumentationLookupMisses = 0
@@ -903,6 +904,13 @@ class LoopSession {
         ...(this.currentExecutionPolicy?.deniedTools?.length
           ? { disallowedTools: [...new Set(this.currentExecutionPolicy.deniedTools)] }
           : {}),
+        // A routed execution policy also defines the complete built-in tool
+        // surface. Passing an empty list leaves MCP tools available while
+        // preventing the model from inventing Bash/file detours before the
+        // required diagnostic capability runs.
+        ...(this.currentExecutionPolicy?.allowedTools
+          ? { tools: [...new Set(this.currentExecutionPolicy.allowedTools)] }
+          : {}),
         // Required by SDK when using permissionMode: "bypassPermissions"
         ...(this.currentPermissionMode === "bypassPermissions" ? { allowDangerouslySkipPermissions: true } : {}),
         systemPrompt: { type: "preset", preset: "claude_code", append: loopatAppend },
@@ -1045,6 +1053,7 @@ class LoopSession {
                 knowledgeReadCallNumber: nextKnowledgeReadCalls,
                 documentationLookupMisses: this.currentDocumentationLookupMisses,
                 acceptedToolCapabilities: [...this.currentAcceptedToolCapabilities],
+                failedRequiredInitialToolCapability: this.currentRequiredInitialToolFailure ?? undefined,
               })
               if (denial) {
                 this.currentConsecutivePolicyDenials += 1
@@ -1107,7 +1116,6 @@ class LoopSession {
               this.currentConsecutivePolicyDenials = 0
               this.currentKnowledgeReadCalls = nextKnowledgeReadCalls
               this.currentToolResultReadCalls = nextToolResultReadCalls
-              this.currentAcceptedToolCapabilities.add(toolCapability(pi.tool_name))
               if (!policy && a2aRestricted && isA2ARestrictedSlsTool(pi.tool_name)) {
                 return {
                   hookSpecificOutput: {
@@ -1117,7 +1125,7 @@ class LoopSession {
                   },
                 }
               }
-              const boundedPtuSlsInput = policy?.label?.includes(":quota_request_diagnosis")
+              const boundedPtuSlsInput = policy?.scenarioId === "ptu_overflow"
                 && toolCapability(pi.tool_name) === "sls_query"
                 ? ensurePtuApiRequestTimeBounds(pi.tool_input, undefined, this.currentPtuTraceEpoch)
                 : undefined
@@ -1137,8 +1145,12 @@ class LoopSession {
               const pi = input as PostToolUseHookInput
               const policy = this.currentExecutionPolicy
               const capability = toolCapability(pi.tool_name)
+              this.currentAcceptedToolCapabilities.add(capability)
+              if (capability === policy?.requiredInitialToolCapability) {
+                this.currentRequiredInitialToolFailure = null
+              }
               const needsRemediationKnowledge = requiresRemediationKnowledgeLookup(pi.tool_name, pi.tool_response)
-              if (policy?.label?.startsWith("a2a-route:")) {
+              if (policy?.scenarioId) {
                 const responseLength = typeof pi.tool_response === "string"
                   ? pi.tool_response.length
                   : JSON.stringify(pi.tool_response ?? "").length
@@ -1149,14 +1161,14 @@ class LoopSession {
 
               const additionalContext: string[] = []
               if (
-                policy?.label?.includes(":quota_request_diagnosis")
+                policy?.scenarioId === "ptu_overflow"
                 && (capability === "trace_request" || isToolResultReader(pi.tool_name))
               ) {
                 this.currentPtuTraceEpoch = await ptuTraceEpochFromToolResponse(pi.tool_response, loopId)
                   ?? this.currentPtuTraceEpoch
               }
               if (
-                policy?.label?.includes(":quota_request_diagnosis")
+                policy?.scenarioId === "ptu_overflow"
                 && !this.currentInjectedPostInitialToolContext
                 && capability === "trace_request"
                 && capability === policy.requiredInitialToolCapability
@@ -1166,13 +1178,13 @@ class LoopSession {
                 additionalContext.push(buildPtuTraceTriageContext(pi.tool_response))
               }
               if (
-                policy?.label?.includes(":quota_request_diagnosis")
+                policy?.scenarioId === "ptu_overflow"
                 && isToolResultReader(pi.tool_name)
               ) {
                 additionalContext.push(buildPtuTraceTriageContext(pi.tool_response))
               }
               if (
-                policy?.label?.includes(":quota_request_diagnosis")
+                policy?.scenarioId === "ptu_overflow"
                 && capability === "sls_query"
               ) {
                 additionalContext.push(isCanonicalPtuApiRequestQueryInput(pi.tool_input)
@@ -1219,6 +1231,30 @@ This sls_query did not use the canonical exact ds-api-req request_id query, so i
               }
             }],
           }],
+          PostToolUseFailure: [{
+            hooks: [async (input) => {
+              const pi = input as PostToolUseFailureHookInput
+              const policy = this.currentExecutionPolicy
+              const capability = toolCapability(pi.tool_name)
+              if (
+                policy?.stopAfterRequiredInitialToolFailure
+                && capability === policy.requiredInitialToolCapability
+                && !this.currentAcceptedToolCapabilities.has(capability)
+              ) {
+                this.currentRequiredInitialToolFailure = capability
+                console.warn(
+                  `[a2a-policy] required initial tool failed loop=${loopId.slice(0, 8)} capability=${capability}`,
+                )
+                return {
+                  hookSpecificOutput: {
+                    hookEventName: "PostToolUseFailure" as const,
+                    additionalContext: `[Loopat fail-closed execution boundary]\n${capability} failed for the current turn. Do not call another tool or use fallback evidence. Report this exact capability blocker and stop.`,
+                  },
+                }
+              }
+              return { continue: true }
+            }],
+          }],
           Stop: [{
             hooks: [async (input) => {
               const si = input as StopHookInput
@@ -1226,6 +1262,10 @@ This sls_query did not use the canonical exact ds-api-req request_id query, so i
               if (
                 requiredCapability
                 && !this.currentAcceptedToolCapabilities.has(requiredCapability)
+                && !(
+                  this.currentExecutionPolicy?.stopAfterRequiredInitialToolFailure
+                  && this.currentRequiredInitialToolFailure === requiredCapability
+                )
               ) {
                 if (!si.stop_hook_active) {
                   return {
@@ -2214,6 +2254,7 @@ This sls_query did not use the canonical exact ds-api-req request_id query, so i
     this.currentToolCalls = 0
     this.currentConsecutivePolicyDenials = 0
     this.currentPolicyBreakerError = null
+    this.currentRequiredInitialToolFailure = null
     this.currentToolResultReadCalls = 0
     this.currentKnowledgeReadCalls = 0
     this.currentDocumentationLookupMisses = 0
