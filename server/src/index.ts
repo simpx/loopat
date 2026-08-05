@@ -1393,10 +1393,21 @@ app.post("/api/plugins/refresh", requireAuth, async (c) => {
 
 app.get("/api/settings/workspace", requireAuth, async (c) => {
   const cfg = await loadConfig()
-  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; hasKey: boolean; enabled: boolean }> = {}
+  const providers: Record<string, { models: ModelEntry[]; baseUrl: string; hasKey: boolean; enabled: boolean; authScheme?: "bearer"; customHeaders?: string }> = {}
   if (cfg.providers) {
     for (const [name, p] of Object.entries(cfg.providers)) {
-      providers[name] = { models: p.models, baseUrl: p.baseUrl, hasKey: !!(p as any).apiKey, enabled: p.enabled }
+      // authScheme + customHeaders are non-secret provider metadata (never the
+      // apiKey). The shared provider-card editor renders bearer + custom-header
+      // fields, so returning these lets the admin panel hydrate them accurately
+      // and round-trip on save instead of silently dropping them.
+      providers[name] = {
+        models: p.models,
+        baseUrl: p.baseUrl,
+        hasKey: !!(p as any).apiKey,
+        enabled: p.enabled,
+        ...((p as any).authScheme === "bearer" ? { authScheme: "bearer" as const } : {}),
+        ...((p as any).customHeaders ? { customHeaders: (p as any).customHeaders as string } : {}),
+      }
     }
   }
   // Provider metadata is visible to every authenticated workspace member so

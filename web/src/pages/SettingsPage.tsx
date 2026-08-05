@@ -20,8 +20,6 @@ import {
   writeVaultEnv,
   testProviderConnection,
   getWorkspaceSettings,
-  updateWorkspaceSettings,
-  getPersonalVaultValue,
   listApiTokens,
   createApiToken,
   revokeApiToken,
@@ -37,10 +35,11 @@ import { A2ASection } from "../components/settings/A2ASection"
 import { SchedulesSection } from "../components/settings/SchedulesSection"
 import { DingTalkBindingSection } from "../components/settings/DingTalkBindingSection"
 // Enterprise admin panels: AdminUsagePanel is an enterprise-only token/member aggregate view.
-import { UsersPanel, ServePanel } from "../components/dialog/AdminDialog"
+import { UsersPanel, ServePanel, WorkspacePanel } from "../components/dialog/AdminDialog"
 import { ClaudeConfigPanel } from "../components/settings/ClaudeConfigPanel"
 import { MiseConfigPanel } from "../components/settings/MiseConfigPanel"
 import { PresetsPanel } from "../components/settings/PresetsPanel"
+import { ProviderCardEditor, parseHeaderRows, serializeHeaderRows, type HeaderRow, type ProviderCardValue, type ProviderModelDraft } from "../components/settings/ProviderCardEditor"
 import { AdminUsagePanel } from "../components/settings/AdminUsagePanel"
 import { ToolUsagePanel } from "../components/settings/ToolUsagePanel"
 import { getProviderPresets, normalizePresetModel, type ProviderPreset } from "../api"
@@ -82,8 +81,7 @@ const TABS: { id: TabId; labelKey: string; gated: boolean; descriptionKey: strin
   { id: "api-tokens",     labelKey: "settingsPage.tabs.apiTokens.label",            gated: false, descriptionKey: "settingsPage.tabs.apiTokens.description", icon: KeyRound },
   { id: "schedules",      labelKey: "settingsPage.tabs.schedules.label",                gated: false, descriptionKey: "settingsPage.tabs.schedules.description", icon: Clock },
   { id: "admin-users",    labelKey: "settingsPage.tabs.users.label",                 gated: false, descriptionKey: "settingsPage.tabs.users.description", icon: Users },
-  // Historical: the admin-workspace tab was replaced by a per-card "share to
-  // team" switch inside the personal Providers tab (admin only).
+  { id: "admin-workspace", labelKey: "settingsPage.tabs.workspaceProviders.label",  gated: false, descriptionKey: "settingsPage.tabs.workspaceProviders.description", icon: Globe },
   { id: "admin-serve",    labelKey: "settingsPage.tabs.shareArtifactServe.label",   gated: false, descriptionKey: "settingsPage.tabs.shareArtifactServe.description",   icon: Share2 },
   { id: "admin-presets",  labelKey: "settingsPage.tabs.presets.label",                gated: false, descriptionKey: "settingsPage.tabs.presets.description", icon: Bookmark },
   // Enterprise: token/member aggregate usage overview.
@@ -367,6 +365,9 @@ export function SettingsPage() {
                   {active === "admin-users" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><UsersPanel currentUserId={ws.currentUser?.id ?? ""} /></div>
                   )}
+                  {active === "admin-workspace" && (
+                    <WorkspacePanel />
+                  )}
                   {active === "admin-serve" && (
                     <div className="rounded-lg border border-gray-200 bg-white p-5"><ServePanel /></div>
                   )}
@@ -393,30 +394,6 @@ export function SettingsPage() {
 // ────────────────────────────────────────────────────────────────────────────
 // Providers
 // ────────────────────────────────────────────────────────────────────────────
-
-/** One editable custom-header row. The on-disk/env format stays a verbatim
- *  `Name: value` block (one per line) — see ProviderConfigDisk.customHeaders —
- *  so we parse it into rows for editing and serialize back on save. */
-type HeaderRow = { name: string; value: string }
-
-/** Stored `Name: value` block → editable rows. Split on the FIRST colon (same
- *  rule the SDK/gateway use); drop blank or nameless lines. */
-function parseHeaderRows(s: string): HeaderRow[] {
-  return (s ?? "")
-    .split("\n")
-    .map(l => { const i = l.indexOf(":"); return i >= 0 ? { name: l.slice(0, i).trim(), value: l.slice(i + 1).trim() } : { name: l.trim(), value: "" } })
-    .filter(r => r.name)
-}
-
-/** Editable rows → on-disk `Name: value` block, dropping empty-name rows. This
- *  is the exact string buildLoopEnv forwards as ANTHROPIC_CUSTOM_HEADERS. */
-function serializeHeaderRows(rows: HeaderRow[]): string {
-  return rows
-    .map(r => ({ name: r.name.trim(), value: r.value.trim() }))
-    .filter(r => r.name)
-    .map(r => `${r.name}: ${r.value}`)
-    .join("\n")
-}
 
 type ProvidersDraft = {
   default: string
@@ -449,24 +426,10 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
   const [saved, setSaved] = useState(false)
   const [newName, setNewName] = useState("")
   const [adding, setAdding] = useState(false)
-  const [newModelName, setNewModelName] = useState<Record<string, string>>({})
-  const [addingModel, setAddingModel] = useState<Record<string, boolean>>({})
-  const [editingProvName, setEditingProvName] = useState<string | null>(null)
-  const [provRenameValue, setProvRenameValue] = useState("")
-  const [editingModelKey, setEditingModelKey] = useState<string | null>(null)
-  const [newModelIdValue, setNewModelIdValue] = useState("")
-  const [testingModel, setTestingModel] = useState<Record<string, string>>({})
-  const [testError, setTestError] = useState<Record<string, string>>({})
   const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([])
   const [providerOrder, setProviderOrder] = useState<string[]>([])
   const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings | null>(null)
   const [tierHintOpen, setTierHintOpen] = useState(false)
-  // Per-provider transient state for the admin-only "share to team" switch.
-  // `shareBusy` toggles the switch's spinner while the PUT/refresh is in-flight;
-  // `shareError` surfaces the server's error (e.g. apiKey too short) inline
-  // under the switch so admins don't have to guess why a share failed.
-  const [shareBusy, setShareBusy] = useState<Record<string, boolean>>({})
-  const [shareError, setShareError] = useState<Record<string, string>>({})
   const dndSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
@@ -524,30 +487,6 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
     })
   }
 
-  const addHeader = (provName: string) => {
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      const rows = [...d.providers[provName].customHeaders, { name: "", value: "" }]
-      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], customHeaders: rows } } }
-    })
-  }
-
-  const updateHeader = (provName: string, idx: number, patch: Partial<HeaderRow>) => {
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      const rows = d.providers[provName].customHeaders.map((h, i) => i === idx ? { ...h, ...patch } : h)
-      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], customHeaders: rows } } }
-    })
-  }
-
-  const removeHeader = (provName: string, idx: number) => {
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      const rows = d.providers[provName].customHeaders.filter((_, i) => i !== idx)
-      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], customHeaders: rows } } }
-    })
-  }
-
   const remove = (name: string) => {
     setDraft((d) => {
       if (!d) return d
@@ -558,214 +497,9 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
     setProviderOrder((o) => o.filter(n => n !== name))
   }
 
-  // Build a single-provider payload compatible with updateWorkspaceSettings.
-  // Team config stores apiKey as plaintext (unlike personal, which stores
-  // `${VAR}` refs); the caller supplies the resolved plaintext so this helper
-  // stays UI-only. Empty apiKey is omitted so a follow-up "share" (that we
-  // couldn't resolve) doesn't overwrite an existing team key with "".
-  const buildProviderPayloadFromDraft = (
-    name: string,
-    apiKey: string,
-  ): { model?: string; models?: ModelEntry[]; baseUrl: string; apiKey?: string; enabled?: boolean; maxContextTokens?: number; customHeaders?: string; authScheme?: "bearer" } | null => {
-    const p = draft?.providers[name]
-    if (!p) return null
-    const models: ModelEntry[] = p.models
-      .filter(m => m.id.trim())
-      .map(m => ({
-        id: m.id.trim(),
-        ...(m.enabled === false ? { enabled: false } : {}),
-        ...(m.maxContextTokens && m.maxContextTokens > 0 ? { maxContextTokens: m.maxContextTokens } : {}),
-      }))
-    const customHeaders = serializeHeaderRows(p.customHeaders)
-    return {
-      baseUrl: p.baseUrl.trim(),
-      ...(apiKey ? { apiKey } : {}),
-      ...(p.bearerAuth ? { authScheme: "bearer" as const } : {}),
-      ...(customHeaders ? { customHeaders } : {}),
-      ...(models.length > 0 ? { models } : {}),
-      ...(p.maxContextTokens ? { maxContextTokens: Number(p.maxContextTokens) } : {}),
-      ...(p.enabled ? {} : { enabled: false }),
-    } as any
-  }
-
-  // Admin-only: share a personal provider to team config. Reads current team
-  // config (so we don't accidentally drop OTHER shared providers with a
-  // full-replace PUT), resolves the personal apiKey plaintext via the caller's
-  // own vault, then writes the merged team providers. Sets shareBusy/error so
-  // the toggling Switch reflects progress inline.
-  const pushProviderToTeam = async (name: string): Promise<boolean> => {
-    setShareBusy(b => ({ ...b, [name]: true }))
-    setShareError(e => ({ ...e, [name]: "" }))
-    try {
-      // Resolve plaintext apiKey from personal vault. If the user just typed a
-      // new key but hasn't hit Save yet, prefer that live value over the vault
-      // read (which would still show the old value until Save persists it).
-      const p = draft?.providers[name]
-      if (!p) { setShareError(e => ({ ...e, [name]: "provider not found" })); return false }
-      const varName = providerEnvVarName(name)
-      const liveKey = p.apiKeyNewValue.trim()
-      const apiKey = liveKey || (p.apiKeyStored ? await getPersonalVaultValue(varName) : "")
-      // Merge with existing team providers; buildProviderPayloadFromDraft
-      // shapes the entry the way the PUT expects.
-      const current = await getWorkspaceSettings().catch(() => null)
-      const providersOut: Record<string, { model?: string; models?: ModelEntry[]; baseUrl: string; apiKey?: string; enabled?: boolean }> = {}
-      if (current?.providers) {
-        for (const [n, prov] of Object.entries(current.providers)) {
-          if (n === name) continue
-          providersOut[n] = {
-            models: prov.models,
-            baseUrl: prov.baseUrl,
-            enabled: prov.enabled,
-            // Omit apiKey so the server-side merge preserves existing team keys
-            // (saveWorkspaceConfig falls back to existingProv.apiKey when
-            // incoming.apiKey is falsy).
-          }
-        }
-      }
-      const payload = buildProviderPayloadFromDraft(name, apiKey)
-      if (!payload) { setShareError(e => ({ ...e, [name]: "provider not found" })); return false }
-      providersOut[name] = payload
-      const res = await updateWorkspaceSettings({ providers: providersOut, default: current?.default })
-      if (!res.ok) {
-        setShareError(e => ({ ...e, [name]: res.error ?? "share failed" }))
-        return false
-      }
-      // Refresh so isSharedProvider(name) below flips to true.
-      const refreshed = await getWorkspaceSettings().catch(() => null)
-      if (refreshed) setWorkspaceSettings(refreshed)
-      return true
-    } catch (e: any) {
-      setShareError(er => ({ ...er, [name]: e?.message ?? "share failed" }))
-      return false
-    } finally {
-      setShareBusy(b => ({ ...b, [name]: false }))
-    }
-  }
-
-  // Admin-only: remove a provider from team config. Full-replace PUT semantics
-  // means we must send the remaining team providers explicitly (dropping the
-  // one being unshared); otherwise saveWorkspaceConfig would keep the old set.
-  const unshareProviderFromTeam = async (name: string): Promise<boolean> => {
-    setShareBusy(b => ({ ...b, [name]: true }))
-    setShareError(e => ({ ...e, [name]: "" }))
-    try {
-      const current = await getWorkspaceSettings().catch(() => null)
-      if (!current) return false
-      const providersOut: Record<string, { model?: string; models?: ModelEntry[]; baseUrl: string; apiKey?: string; enabled?: boolean }> = {}
-      for (const [n, prov] of Object.entries(current.providers)) {
-        if (n === name) continue
-        providersOut[n] = { models: prov.models, baseUrl: prov.baseUrl, enabled: prov.enabled }
-      }
-      // If team default pointed at the removed provider, clear it.
-      const nextDefault = current.default && (current.default === name || current.default.startsWith(`${name}/`))
-        ? ""
-        : current.default
-      const res = await updateWorkspaceSettings({ providers: providersOut, default: nextDefault })
-      if (!res.ok) {
-        setShareError(er => ({ ...er, [name]: res.error ?? "unshare failed" }))
-        return false
-      }
-      const refreshed = await getWorkspaceSettings().catch(() => null)
-      if (refreshed) setWorkspaceSettings(refreshed)
-      return true
-    } catch (e: any) {
-      setShareError(er => ({ ...er, [name]: e?.message ?? "unshare failed" }))
-      return false
-    } finally {
-      setShareBusy(b => ({ ...b, [name]: false }))
-    }
-  }
-
-  // Admin-only orphan clone: team has a provider the admin's personal config
-  // doesn't. Copy the team entry into personal draft so admin can take over
-  // editing. apiKey is intentionally NOT copied — GET /api/settings/workspace
-  // never returns plaintext keys — admin has to re-enter it, which then flows
-  // back to team on next share/save. Model list, baseUrl, enabled state are
-  // preserved so the admin sees a familiar starting point.
-  const cloneOrphanToPersonal = (name: string) => {
-    if (!workspaceSettings?.providers[name]) return
-    const prov = workspaceSettings.providers[name]
-    setDraft((d) => {
-      if (!d) return d
-      if (d.providers[name]) return d
-      return {
-        ...d,
-        providers: {
-          ...d.providers,
-          [name]: {
-            models: prov.models.map(m => ({ id: m.id, enabled: m.enabled !== false, ...(m.maxContextTokens ? { maxContextTokens: m.maxContextTokens } : {}) })),
-            baseUrl: prov.baseUrl ?? "",
-            maxContextTokens: "",
-            enabled: prov.enabled !== false,
-            apiKeyNewValue: "",
-            apiKeyStored: false,
-            bearerAuth: false,
-            customHeaders: [],
-          },
-        },
-      }
-    })
-    setProviderOrder((o) => o.includes(name) ? o : [...o, name])
-  }
-
-  const toggleModel = (provName: string, modelId: string) => {
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      const models = d.providers[provName].models.map(m =>
-        m.id === modelId ? { ...m, enabled: !(m.enabled !== false) } : m,
-      )
-      return { ...d, providers: { ...d.providers, [provName]: { ...d.providers[provName], models } } }
-    })
-  }
-
-  const removeModel = (provName: string, modelId: string) => {
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      const models = d.providers[provName].models.filter(m => m.id !== modelId)
-      const clearDefault = d.default === `${provName}/${modelId}`
-      return { ...d, default: clearDefault ? "" : d.default, providers: { ...d.providers, [provName]: { ...d.providers[provName], models } } }
-    })
-  }
-
-  const addModel = (provName: string) => {
-    const id = (newModelName[provName] ?? "").trim()
-    if (!id) return
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      if (d.providers[provName].models.some(m => m.id === id)) return d
-      return {
-        ...d,
-        providers: {
-          ...d.providers,
-          [provName]: {
-            ...d.providers[provName],
-            models: [...d.providers[provName].models, { id, enabled: true }],
-          },
-        },
-      }
-    })
-    setNewModelName((p) => ({ ...p, [provName]: "" }))
-    setAddingModel((p) => ({ ...p, [provName]: false }))
-  }
-
-  const renameModel = (provName: string, oldId: string) => {
-    const newId = newModelIdValue.trim()
-    if (!newId || newId === oldId) { setEditingModelKey(null); return }
-    setDraft((d) => {
-      if (!d || !d.providers[provName]) return d
-      if (d.providers[provName].models.some(m => m.id === newId)) return d
-      const models = d.providers[provName].models.map(m =>
-        m.id === oldId ? { ...m, id: newId } : m,
-      )
-      const prevDefault = d.default === `${provName}/${oldId}` ? `${provName}/${newId}` : d.default
-      return { ...d, default: prevDefault, providers: { ...d.providers, [provName]: { ...d.providers[provName], models } } }
-    })
-    setEditingModelKey(null)
-  }
-
-  const renameProvider = (oldName: string) => {
-    const newName = provRenameValue.trim()
-    if (!newName || newName === oldName || newName === "default") { setEditingProvName(null); return }
+  const renameProvider = (oldName: string, nextName: string) => {
+    const newName = nextName.trim()
+    if (!newName || newName === oldName || newName === "default") return
     setDraft((d) => {
       if (!d || !d.providers[oldName]) return d
       if (d.providers[newName]) return d
@@ -780,7 +514,6 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
       return { ...d, default: newDefault, providers: { ...rest, [newName]: prov } }
     })
     setProviderOrder((o) => o.map(n => n === oldName ? newName : n))
-    setEditingProvName(null)
   }
 
   const addProvider = () => {
@@ -867,19 +600,6 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
     setSaving(false)
     setSaved(true)
     setTimeout(() => setSaved(false), 2500)
-
-    // Admin-only follow-up: for every provider that's currently shared to team
-    // (name-match against workspaceSettings), re-push its fresh state so team
-    // config tracks personal config on every save. We don't await these before
-    // clearing the saving flag — the personal save has already succeeded, and
-    // per-card shareBusy/shareError already convey per-provider progress.
-    if (isAdmin && workspaceSettings) {
-      const sharedNames = Object.keys(workspaceSettings.providers).filter(n => providersOut[n])
-      for (const name of sharedNames) {
-        // Fire-and-forget; pushProviderToTeam sets shareError on failure.
-        void pushProviderToTeam(name)
-      }
-    }
   }
 
   const handleDragEnd = (event: DragEndEvent) => {
@@ -1029,394 +749,58 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
       <SortableContext items={names} strategy={verticalListSortingStrategy}>
       {names.map((name) => {
         const p = draft.providers[name]
-        const isAddingModel = addingModel[name] ?? false
-        const hasKey = p.apiKeyStored || p.apiKeyNewValue.trim() !== ""
+        // Adapt the personal on-disk draft into the storage-agnostic value the
+        // shared ProviderCardEditor renders. Personal secrecy (apiKey `${VAR}`
+        // ref + vault) stays in save()/hydrate; here we only surface whether a
+        // key is stored (apiKeyStored) + any freshly-typed value (apiKeyInput).
+        const value: ProviderCardValue = {
+          baseUrl: p.baseUrl,
+          bearerAuth: p.bearerAuth,
+          customHeaders: p.customHeaders,
+          models: p.models.map((m) => ({ id: m.id, enabled: m.enabled !== false, ...(m.maxContextTokens ? { maxContextTokens: m.maxContextTokens } : {}) })),
+          enabled: p.enabled,
+          apiKeyStored: p.apiKeyStored,
+          apiKeyInput: p.apiKeyNewValue,
+          defaultModelId: draft.default.startsWith(`${name}/`) ? draft.default.slice(name.length + 1) : undefined,
+        }
         return (
           <SortableProviderCard key={name} id={name}>
-            {(dragHandleProps) => (<>
-            {/* Provider header */}
-            <div className="flex items-center gap-3 px-4 py-2.5 bg-gray-50/50 border-b border-gray-100">
-              <button type="button" className="shrink-0 cursor-grab text-gray-300 hover:text-gray-500 active:cursor-grabbing touch-none" {...dragHandleProps} title={i18nT("auto.pages.SettingsPage.drag_to_reorder")}>
-                <GripVertical size={14} />
-              </button>
-              <label className="flex items-center gap-2.5 flex-1 min-w-0 select-none">
-                <Switch
-                  checked={p.enabled}
-                  onCheckedChange={(v) => hasKey ? updateProv(name, { enabled: v }) : undefined}
-                  disabled={!hasKey}
-                  size="sm"
-                />
-                {editingProvName === name ? (
-                  <input
-                    autoFocus
-                    value={provRenameValue}
-                    onChange={(e) => setProvRenameValue(e.target.value)}
-                    onBlur={() => renameProvider(name)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter" && !e.nativeEvent.isComposing) renameProvider(name)
-                      if (e.key === "Escape") setEditingProvName(null)
-                    }}
-                    className={cn(inputClass, "text-[13px] font-semibold flex-1 min-w-0")}
-                  />
-                ) : (
-                  <button
-                    type="button"
-                    onClick={() => { setEditingProvName(name); setProvRenameValue(name) }}
-                    className={`text-[13px] font-semibold truncate text-left hover:underline ${p.enabled ? "text-gray-900" : "text-gray-400"}`}
-                    title={i18nT("auto.pages.SettingsPage.click_to_rename")}
-                  >
-                    {name}
-                  </button>
-                )}
-                {!p.enabled && (
-                  <span className="text-[10px] px-1.5 py-0.5 rounded-full bg-gray-100 text-gray-400 font-medium shrink-0">disabled</span>
-                )}
-              </label>
-              {isAdmin && (() => {
-                const isShared = !!workspaceSettings?.providers[name]
-                const busy = !!shareBusy[name]
-                const errMsg = shareError[name]
-                return (
-                  <div className="flex flex-col items-end gap-0.5 shrink-0">
-                    <label className="flex items-center gap-1.5 select-none" title={i18nT("settingsPage.providers.shareToTeamTitle")}>
-                      <span className={`text-[11px] ${isShared ? "text-emerald-700" : "text-gray-500"}`}>
-                        {isShared ? i18nT("settingsPage.providers.sharedToTeam") : i18nT("settingsPage.providers.shareToTeam")}
-                      </span>
-                      <Switch
-                        checked={isShared}
-                        size="sm"
-                        disabled={busy}
-                        onCheckedChange={(v) => { if (v) void pushProviderToTeam(name); else void unshareProviderFromTeam(name) }}
-                      />
-                    </label>
-                    {errMsg && (
-                      <span className="text-[10px] text-red-600 max-w-[240px] text-right truncate" title={errMsg}>{errMsg}</span>
-                    )}
-                  </div>
-                )
-              })()}
-              <button
-                type="button"
-                onClick={() => remove(name)}
-                className="text-[11px] text-gray-400 hover:text-red-500 transition-colors shrink-0"
-              >
-                {i18nT("auto.pages.SettingsPage.remove_provider")}
-              </button>
-            </div>
-
-            {/* Fields */}
-            <div className="p-4">
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-3 mb-3">
-                <Labeled label={i18nT("auto.pages.SettingsPage.base_url")} className="sm:col-span-2">
-                  <input
-                    value={p.baseUrl}
-                    onChange={(e) => updateProv(name, { baseUrl: e.target.value })}
-                    placeholder="https://api.example.com"
-                    className={inputClass}
-                  />
-                  {OPENAI_COMPAT_URL_RE.test(p.baseUrl) && (
-                    <div className="mt-1 text-[11px] text-amber-700 flex items-start gap-1">
-                      <AlertCircle size={11} className="mt-0.5 shrink-0" />
-                      <span>{i18nT("settings.openaiCompatWarn")}</span>
-                    </div>
-                  )}
-                </Labeled>
-                <Labeled label={p.apiKeyStored ? i18nT("auto.pages.SettingsPage.api_key_set_type_to_overwrite") : i18nT("auto.pages.SettingsPage.api_key")} className="sm:col-span-2">
-                  <input
-                    type="password"
-                    value={p.apiKeyNewValue}
-                    onChange={(e) => updateProv(name, { apiKeyNewValue: e.target.value })}
-                    placeholder={p.apiKeyStored ? i18nT("auto.pages.SettingsPage.stored_encrypted_in_vault") : i18nT("auto.pages.SettingsPage.paste_api_key")}
-                    className={inputClass}
-                    autoComplete="new-password"
-                    data-1p-ignore
-                    data-lpignore="true"
-                    data-form-type="other"
-                  />
-                </Labeled>
-                <Labeled label={i18nT("auto.pages.SettingsPage.auth_header")} className="sm:col-span-2">
-                  <label className="flex items-center gap-2 select-none text-[12px] text-gray-600">
-                    <Switch
-                      checked={p.bearerAuth}
-                      onCheckedChange={(v) => updateProv(name, { bearerAuth: v })}
-                      size="sm"
-                    />
-                    {i18nT("auto.pages.SettingsPage.send_key_as")}<code className="text-[11px]">{i18nT("auto.pages.SettingsPage.authorization_bearer")}</code>{i18nT("auto.pages.SettingsPage.for_anthropic_compatible_gateways")}
-                  </label>
-                </Labeled>
-                <Labeled label={i18nT("auto.pages.SettingsPage.custom_headers")} className="sm:col-span-2">
-                  {p.customHeaders.length > 0 && (
-                    <div className="flex flex-col gap-1.5 mb-1.5">
-                      {p.customHeaders.map((h, i) => (
-                        <div key={i} className="flex items-center gap-1.5">
-                          <input
-                            value={h.name}
-                            onChange={(e) => updateHeader(name, i, { name: e.target.value })}
-                            placeholder={i18nT("auto.pages.SettingsPage.header_name")}
-                            spellCheck={false}
-                            className={`${inputClass} font-mono flex-1`}
-                          />
-                          <span className="text-gray-400 text-[13px] shrink-0">:</span>
-                          <input
-                            value={h.value}
-                            onChange={(e) => updateHeader(name, i, { value: e.target.value })}
-                            placeholder={i18nT("auto.pages.SettingsPage.header_value")}
-                            spellCheck={false}
-                            className={`${inputClass} font-mono flex-1`}
-                          />
-                          <button
-                            type="button"
-                            onClick={() => removeHeader(name, i)}
-                            className="text-gray-300 hover:text-red-500 transition-colors shrink-0 p-1"
-                            title={i18nT("auto.pages.SettingsPage.remove_header")}
-                          >
-                            <Trash2 size={13} />
-                          </button>
-                        </div>
-                      ))}
-                    </div>
-                  )}
-                  <button
-                    type="button"
-                    onClick={() => addHeader(name)}
-                    className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors"
-                  >
-                    <Plus size={11} />{i18nT("auto.pages.SettingsPage.add_header")}
-                  </button>
-                </Labeled>
-              </div>
-
-              {/* Model list */}
-              <div className="border-t border-gray-100 pt-3">
-                <div className="flex items-center justify-between mb-2">
-                  <span className="text-[11px] font-semibold text-gray-400 uppercase tracking-wider">
-                    {i18nT("auto.pages.SettingsPage.models")}{p.models.length})
-                  </span>
-                  <button
-                    type="button"
-                    onClick={() => setAddingModel((a) => ({ ...a, [name]: !isAddingModel }))}
-                    className="text-[11px] text-gray-500 hover:text-gray-900 inline-flex items-center gap-1 transition-colors"
-                  >
-                    <Plus size={11} />{i18nT("auto.pages.SettingsPage.add_model")}
-                  </button>
-                </div>
-
-                {isAddingModel && (
-                  <div className="flex items-center gap-1.5 mb-2">
-                    <input
-                      autoFocus
-                      value={newModelName[name] ?? ""}
-                      onChange={(e) => setNewModelName((a) => ({ ...a, [name]: e.target.value }))}
-                      onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addModel(name); if (e.key === "Escape") setAddingModel((a) => ({ ...a, [name]: false })) }}
-                      placeholder={i18nT("auto.pages.SettingsPage.model_id_e_g_claude_sonnet_4_20250514")}
-                      className={cn(inputClass, "flex-1 text-[11px]")}
-                    />
-                    <Button size="xs" onClick={() => addModel(name)}>add</Button>
-                    <Button variant="ghost" size="xs" onClick={() => setAddingModel((a) => ({ ...a, [name]: false }))}>cancel</Button>
-                  </div>
-                )}
-
-                {p.models.length === 0 && !isAddingModel && (
-                  <div className="text-[11px] text-gray-400 italic py-2">{i18nT("auto.pages.SettingsPage.no_models_add_one_above")}</div>
-                )}
-                <div className="-mx-1">
-                  {p.models.map((m) => {
-                    const isDefaultModel = draft.default === `${name}/${m.id}`
-                    const editKey = `${name}::${m.id}`
-                    const isEditing = editingModelKey === editKey
-                    const tmState = testingModel[`${name}::${m.id}`]
-                    const tmErr = testError[`${name}::${m.id}`]
-                    return (
-                    <div key={m.id} className="flex items-center gap-1.5 px-1 py-1.5 rounded group hover:bg-gray-50 transition-colors">
-                      {/* Default model star */}
-                      <button
-                        type="button"
-                        onClick={() => setDraft((d) => d ? { ...d, default: isDefaultModel ? "" : `${name}/${m.id}` } : d)}
-                        className={`shrink-0 text-[13px] leading-none transition-colors ${isDefaultModel ? "text-amber-500" : "text-gray-200 hover:text-amber-400"}`}
-                        title={isDefaultModel ? i18nT("auto.pages.SettingsPage.current_default_model") : i18nT("auto.pages.SettingsPage.set_as_default_model")}
-                      >
-                        ★
-                      </button>
-                      {/* Per-model enable toggle (enterprise). */}
-                      <label className="flex items-center shrink-0 cursor-pointer">
-                        <input
-                          type="checkbox"
-                          checked={m.enabled !== false}
-                          onChange={() => toggleModel(name, m.id)}
-                          className="h-3.5 w-3.5 rounded border-gray-300 text-gray-900 accent-gray-900"
-                        />
-                      </label>
-                      <div className="flex-1 min-w-0 flex items-center gap-1">
-                        {isEditing ? (
-                          <input
-                            autoFocus
-                            value={newModelIdValue}
-                            onChange={(e) => setNewModelIdValue(e.target.value)}
-                            onBlur={() => renameModel(name, m.id)}
-                            onKeyDown={(e) => {
-                              if (e.key === "Enter" && !e.nativeEvent.isComposing) renameModel(name, m.id)
-                              if (e.key === "Escape") setEditingModelKey(null)
-                            }}
-                            className={cn(inputClass, "text-[11px] flex-1 min-w-0")}
-                          />
-                        ) : (
-                          <code
-                            className={`text-[12px] truncate cursor-pointer hover:bg-gray-100 px-0.5 rounded ${
-                              m.enabled !== false ? "text-gray-700" : "text-gray-300 line-through"
-                            }`}
-                            onClick={() => { setEditingModelKey(editKey); setNewModelIdValue(m.id) }}
-                            title={i18nT("auto.pages.SettingsPage.click_to_edit_model_id")}
-                          >
-                            {m.id}
-                          </code>
-                        )}
-                        {m.enabled === false && (
-                          <span className="text-[10px] text-gray-300 font-medium shrink-0">off</span>
-                        )}
-                      </div>
-                      <select
-                        value={m.id.endsWith("[1m]") ? "1m" : "200k"}
-                        onChange={(e) => {
-                          const baseId = m.id.replace(/\[1m\]$/, "")
-                          const newId = e.target.value === "1m" ? `${baseId}[1m]` : baseId
-                          const newCtx = e.target.value === "1m" ? 1_000_000 : 200_000
-                          if (newId !== m.id) {
-                            setDraft((d) => {
-                              if (!d || !d.providers[name]) return d
-                              const models = d.providers[name].models.map(x =>
-                                x.id === m.id ? { ...x, id: newId, maxContextTokens: newCtx } : x,
-                              )
-                              const newDefault = d.default === `${name}/${m.id}` ? `${name}/${newId}` : d.default
-                              return { ...d, default: newDefault, providers: { ...d.providers, [name]: { ...d.providers[name], models } } }
-                            })
-                          }
-                        }}
-                        className="shrink-0 w-16 px-1 py-0.5 bg-white border border-gray-200 rounded text-[11px] text-gray-600 outline-none focus:border-gray-400 cursor-pointer"
-                      >
-                        <option value="1m">1M</option>
-                        <option value="200k">200K</option>
-                      </select>
-                      <div className="relative shrink-0">
-                        <button
-                        type="button"
-                        onClick={async () => {
-                          const newKey = p.apiKeyNewValue.trim()
-                          const tk = `${name}::${m.id}`
-                          if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
-                            setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((prev) => ({ ...prev, [tk]: i18nT("settings.openaiCompatWarn") }))
-                            setTimeout(() => {
-                              setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
-                              setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
-                            }, 4000)
-                            return
-                          }
-                          if (!newKey && !p.apiKeyStored) {
-                            setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: i18nT("settings.enterApiKeyFirst") }))
-                            setTimeout(() => {
-                              setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
-                              setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
-                            }, 3000)
-                            return
-                          }
-                          setTestingModel((t) => ({ ...t, [tk]: "testing" }))
-                          setTestError((t) => ({ ...t, [tk]: "" }))
-                          try {
-                            const result = newKey
-                              ? await testProviderConnection(p.baseUrl, newKey, m.id)
-                              : await testProviderConnection(p.baseUrl, "", m.id, name, "personal")
-                            setTestingModel((t) => ({ ...t, [tk]: result.ok ? "ok" : "error" }))
-                            if (!result.ok) setTestError((t) => ({ ...t, [tk]: result.error ?? i18nT("settings.unknownError") }))
-                          } catch (e: any) {
-                            setTestingModel((t) => ({ ...t, [tk]: "error" }))
-                            setTestError((t) => ({ ...t, [tk]: e?.message ?? i18nT("settings.connectionFailed") }))
-                          }
-                          setTimeout(() => {
-                            setTestingModel((t) => { const { [tk]: _, ...rest } = t; return rest })
-                            setTestError((t) => { const { [tk]: _, ...rest } = t; return rest })
-                          }, 4000)
-                        }}
-                        disabled={tmState === "testing" || (!p.apiKeyStored && !p.apiKeyNewValue.trim())}
-                        className={`shrink-0 text-[10px] px-1 py-0 rounded transition-colors ${
-                          !p.apiKeyStored && !p.apiKeyNewValue.trim() ? "opacity-0 group-hover:opacity-100 text-gray-300" :
-                          tmState === "ok" ? "bg-emerald-100 text-emerald-700" :
-                          tmState === "error" ? "bg-red-100 text-red-700" :
-                          tmState === "testing" ? "bg-gray-100 text-gray-400 animate-pulse" :
-                          "text-gray-400 hover:text-gray-700 opacity-0 group-hover:opacity-100"
-                        }`}
-                        title={p.apiKeyNewValue.trim() ? i18nT("auto.pages.SettingsPage.test_connection") : p.apiKeyStored ? i18nT("auto.pages.SettingsPage.test_connection") : i18nT("auto.pages.SettingsPage.enter_an_api_key_first")}
-                      >
-                        {tmState === "ok" ? i18nT("auto.pages.SettingsPage.ok") : tmState === "error" ? i18nT("auto.pages.SettingsPage.fail") : tmState === "testing" ? "..." : i18nT("auto.pages.SettingsPage.test_connection")}
-                      </button>
-                      {tmState === "error" && tmErr && (
-                        <div className="absolute bottom-full right-0 mb-1 w-80 max-w-sm px-2 py-1.5 rounded bg-red-50 border border-red-200 text-red-700 text-[11px] leading-tight z-50 shadow-md break-words whitespace-normal">
-                          {tmErr}
-                        </div>
-                      )}
-                      </div>
-                      <button
-                        type="button"
-                        onClick={() => removeModel(name, m.id)}
-                        className="text-gray-300 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-opacity shrink-0"
-                        title={i18nT("auto.pages.SettingsPage.remove_model")}
-                      >
-                        <Trash2 size={11} />
-                      </button>
-                    </div>
-                    )
-                  })}
-                </div>
-              </div>
-            </div>
-          </>)}
+            {(dragHandleProps) => (
+              <ProviderCardEditor
+                name={name}
+                value={value}
+                onChange={(patch) => {
+                  const provPatch: Partial<ProvidersDraft["providers"][string]> = {}
+                  if (patch.baseUrl !== undefined) provPatch.baseUrl = patch.baseUrl
+                  if (patch.bearerAuth !== undefined) provPatch.bearerAuth = patch.bearerAuth
+                  if (patch.customHeaders !== undefined) provPatch.customHeaders = patch.customHeaders
+                  if (patch.enabled !== undefined) provPatch.enabled = patch.enabled
+                  if (patch.apiKeyInput !== undefined) provPatch.apiKeyNewValue = patch.apiKeyInput
+                  if (patch.models !== undefined) provPatch.models = patch.models
+                  if (Object.keys(provPatch).length > 0) updateProv(name, provPatch)
+                  // Fold the card's per-provider default pointer back into the
+                  // global `default` selector ("<provider>/<model>").
+                  if ("defaultModelId" in patch) {
+                    const dm = patch.defaultModelId
+                    setDraft((d) => d ? { ...d, default: dm ? `${name}/${dm}` : "" } : d)
+                  }
+                }}
+                onRename={(nv) => renameProvider(name, nv)}
+                onRemove={() => remove(name)}
+                onTestModel={async (modelId) => {
+                  const newKey = p.apiKeyNewValue.trim()
+                  return newKey
+                    ? await testProviderConnection(p.baseUrl, newKey, modelId)
+                    : await testProviderConnection(p.baseUrl, "", modelId, name, "personal")
+                }}
+                dragHandleProps={dragHandleProps}
+              />
+            )}
           </SortableProviderCard>
         )
       })}
       </SortableContext>
       </DndContext>
-
-      {/* Admin-only: team-config providers that don't exist in this admin's
-          personal draft. Historically these arise when a previous admin (or the
-          initial template) populated team config, but the current admin never
-          had a personal copy. Clone lets the admin take over editing; apiKey
-          is intentionally left blank because GET /api/settings/workspace never
-          returns plaintext keys. */}
-      {isAdmin && workspaceSettings && (() => {
-        const orphans = Object.keys(workspaceSettings.providers).filter(n => !draft.providers[n])
-        if (orphans.length === 0) return null
-        return (
-          <section className="rounded-lg border border-amber-200 bg-amber-50/40 overflow-hidden">
-            <div className="flex items-start gap-2 border-b border-amber-100 bg-amber-50/70 px-4 py-3">
-              <AlertCircle size={14} className="mt-0.5 shrink-0 text-amber-700" />
-              <div className="min-w-0 flex-1">
-                <h3 className="text-[13px] font-semibold text-gray-900">{i18nT("settingsPage.providers.orphanTeamTitle")}</h3>
-                <p className="mt-0.5 text-[11px] text-gray-600">{i18nT("settingsPage.providers.orphanTeamDescription")}</p>
-              </div>
-            </div>
-            <div className="divide-y divide-amber-100">
-              {orphans.map((name) => {
-                const prov = workspaceSettings.providers[name]
-                return (
-                  <div key={name} className="flex items-center gap-3 bg-white/70 px-4 py-2.5">
-                    <div className="min-w-0 flex-1">
-                      <div className="text-[13px] font-semibold text-gray-900 truncate">{name}</div>
-                      <div className="mt-0.5 truncate font-mono text-[10px] text-gray-400" title={prov.baseUrl}>{prov.baseUrl}</div>
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => cloneOrphanToPersonal(name)}
-                      className="shrink-0 rounded border border-amber-300 bg-white px-2 py-1 text-[11px] text-amber-800 hover:bg-amber-50"
-                    >
-                      {i18nT("settingsPage.providers.cloneToPersonal")}
-                    </button>
-                  </div>
-                )
-              })}
-            </div>
-          </section>
-        )
-      })()}
 
       {/* Fallback order hint */}
       {names.length > 1 && (

@@ -3,8 +3,9 @@ import { useTranslation } from "react-i18next"
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
-import { Check, AlertCircle, Copy } from "lucide-react"
+import { Check, AlertCircle, Copy, Plus } from "lucide-react"
 import copyToClipboard from "copy-to-clipboard"
+import { cn } from "@/lib/utils"
 import {
   listAdminUsers,
   activateAdminUser,
@@ -13,8 +14,23 @@ import {
   resetAdminUserPassword,
   getServeConfig,
   setServeConfig,
+  getWorkspaceSettings,
+  updateWorkspaceSettings,
+  getAdminPresets,
+  testProviderConnection,
+  normalizePresetModel,
   type AdminUser,
+  type ModelEntry,
+  type ProviderPreset,
 } from "@/api"
+import {
+  ProviderCardEditor,
+  parseHeaderRows,
+  serializeHeaderRows,
+  OPENAI_COMPAT_URL_RE,
+  type HeaderRow,
+  type ProviderCardValue,
+} from "@/components/settings/ProviderCardEditor"
 
 const inputClass = "w-full px-2.5 py-1.5 border border-gray-300 rounded text-[13px] outline-none bg-white focus:border-gray-900 focus:ring-1 focus:ring-gray-900 transition-colors disabled:bg-gray-50 disabled:text-gray-400"
 
@@ -445,6 +461,310 @@ export function ServePanel() {
         {saved && !error && <span className="text-xs text-emerald-700 flex items-center gap-1"><Check size={12} /> saved</span>}
         <Button onClick={handleSave} disabled={saving}>
           {saving ? "Saving…" : i18nT("auto.components.dialog.AdminDialog.save")}
+        </Button>
+      </div>
+    </div>
+  )
+}
+
+// ────────────────────────────────────────────────────────────────────────────
+// Team / workspace provider editor (admin-only)
+//
+// Rebuilt to reuse the shared ProviderCardEditor. The team↔personal secrecy
+// asymmetry lives in the adapter below: workspace API keys are stored server
+// side (never returned), so the draft carries a plaintext `apiKey` with
+// keyDirty/hasKey semantics — only a freshly-typed key (keyDirty) is sent on
+// save, and an untouched provider keeps its stored key via the server merge.
+// No drag reorder here (team ordering is not user-sortable), so we omit
+// dragHandleProps.
+// ────────────────────────────────────────────────────────────────────────────
+
+type WorkspaceProviderDraft = {
+  models: ModelEntry[]
+  baseUrl: string
+  enabled: boolean
+  apiKey: string
+  keyDirty: boolean
+  hasKey: boolean
+  bearerAuth: boolean
+  customHeaders: HeaderRow[]
+}
+
+type WorkspaceDraft = {
+  default: string
+  providers: Record<string, WorkspaceProviderDraft>
+}
+
+export function WorkspacePanel() {
+  const { t: i18nT } = useTranslation()
+  const [draft, setDraft] = useState<WorkspaceDraft | null>(null)
+  const [loading, setLoading] = useState(true)
+  const [saving, setSaving] = useState(false)
+  const [err, setErr] = useState<string | null>(null)
+  const [saved, setSaved] = useState(false)
+  const [newName, setNewName] = useState("")
+  const [adding, setAdding] = useState(false)
+  const [providerPresets, setProviderPresets] = useState<ProviderPreset[]>([])
+
+  useEffect(() => {
+    getAdminPresets().then((d) => setProviderPresets(d.providerPresets)).catch(() => {})
+  }, [])
+
+  useEffect(() => {
+    setLoading(true)
+    setErr(null)
+    getWorkspaceSettings().then((w) => {
+      const next: WorkspaceDraft = { default: w.default ?? "", providers: {} }
+      for (const [name, prov] of Object.entries(w.providers)) {
+        next.providers[name] = {
+          models: prov.models?.map((m) => ({
+            id: m.id,
+            enabled: m.enabled !== false,
+            ...(m.maxContextTokens && m.maxContextTokens > 0 ? { maxContextTokens: m.maxContextTokens } : {}),
+          })) ?? [],
+          baseUrl: prov.baseUrl ?? "",
+          enabled: prov.enabled !== false,
+          apiKey: "",
+          keyDirty: false,
+          hasKey: prov.hasKey ?? false,
+          bearerAuth: prov.authScheme === "bearer",
+          customHeaders: parseHeaderRows(prov.customHeaders ?? ""),
+        }
+      }
+      setDraft(next)
+    }).catch((e) => {
+      setErr(e?.message ?? "load failed")
+    }).finally(() => setLoading(false))
+  }, [])
+
+  const names = draft ? Object.keys(draft.providers) : []
+
+  const updateProv = (name: string, patch: Partial<WorkspaceProviderDraft>) => {
+    setDraft((d) => {
+      if (!d || !d.providers[name]) return d
+      return { ...d, providers: { ...d.providers, [name]: { ...d.providers[name], ...patch } } }
+    })
+  }
+
+  const remove = (name: string) => {
+    setDraft((d) => {
+      if (!d) return d
+      const { [name]: _, ...rest } = d.providers
+      const clearDefault = d.default === name || d.default.startsWith(`${name}/`)
+      return { ...d, providers: rest, default: clearDefault ? "" : d.default }
+    })
+  }
+
+  const renameProvider = (oldName: string, nextName: string) => {
+    const nm = nextName.trim()
+    if (!nm || nm === oldName || nm === "default") return
+    let warnReEnterKey = false
+    setDraft((d) => {
+      if (!d || !d.providers[oldName]) return d
+      if (d.providers[nm]) return d
+      const { [oldName]: prov, ...rest } = d.providers
+      let newDefault = d.default
+      if (d.default === oldName) newDefault = nm
+      else if (d.default.startsWith(`${oldName}/`)) newDefault = nm + d.default.slice(oldName.length)
+      // Workspace keys are server-side and never exposed to the client, so a
+      // stored key can't be carried across the rename. Drop the "stored"
+      // indicator and force re-entry under the new name before saving.
+      if (prov.hasKey && !prov.keyDirty) warnReEnterKey = true
+      return { ...d, default: newDefault, providers: { ...rest, [nm]: { ...prov, hasKey: false } } }
+    })
+    if (warnReEnterKey) setErr(i18nT("settings.providerRenamed", { oldName, newName: nm }))
+  }
+
+  const addProvider = () => {
+    const n = newName.trim()
+    if (!n) return
+    if (draft?.providers[n]) { setErr(i18nT("auto.components.dialog.AdminDialog.provider_name_already_exists")); return }
+    setDraft((d) => {
+      if (!d) return d
+      return { ...d, providers: { ...d.providers, [n]: {
+        models: [], baseUrl: "", enabled: true, apiKey: "", keyDirty: false, hasKey: false, bearerAuth: false, customHeaders: [],
+      } } }
+    })
+    setNewName("")
+    setAdding(false)
+    setErr(null)
+  }
+
+  const save = async () => {
+    if (!draft) return
+    for (const [name, p] of Object.entries(draft.providers)) {
+      if (OPENAI_COMPAT_URL_RE.test(p.baseUrl)) {
+        setErr(`${name}: ${i18nT("settings.openaiCompatWarn")}`)
+        return
+      }
+    }
+    setSaving(true); setErr(null)
+    try {
+      const out: Record<string, { models: ModelEntry[]; baseUrl: string; enabled: boolean; apiKey?: string; authScheme?: "bearer"; customHeaders?: string }> = {}
+      for (const [name, p] of Object.entries(draft.providers)) {
+        const models: ModelEntry[] = p.models
+          .filter((m) => m.id.trim())
+          .map((m) => ({
+            id: m.id.trim(),
+            ...(m.enabled === false ? { enabled: false } : {}),
+            ...(m.maxContextTokens && m.maxContextTokens > 0 ? { maxContextTokens: m.maxContextTokens } : {}),
+          }))
+        const customHeaders = serializeHeaderRows(p.customHeaders)
+        out[name] = {
+          models,
+          baseUrl: p.baseUrl.trim(),
+          enabled: p.enabled,
+          ...(p.bearerAuth ? { authScheme: "bearer" as const } : {}),
+          ...(customHeaders ? { customHeaders } : {}),
+        }
+        // Only send a freshly-typed key; an untouched provider keeps its stored
+        // key via the server-side merge (saveWorkspaceConfig falls back to the
+        // existing apiKey when the field is empty/omitted).
+        if (p.keyDirty && p.apiKey.trim()) out[name].apiKey = p.apiKey.trim()
+      }
+      const res = await updateWorkspaceSettings({ providers: out, default: draft.default })
+      if (!res.ok) { setErr(res.error ?? i18nT("auto.components.dialog.AdminDialog.save_failed")); return }
+      setSaved(true)
+      setTimeout(() => setSaved(false), 2500)
+      setDraft((d) => {
+        if (!d) return d
+        const next = { ...d, providers: { ...d.providers } }
+        for (const k of Object.keys(next.providers)) {
+          const wasDirty = next.providers[k].keyDirty
+          next.providers[k] = { ...next.providers[k], keyDirty: false, apiKey: "", hasKey: wasDirty || next.providers[k].hasKey }
+        }
+        return next
+      })
+    } catch (e: any) {
+      setErr(e?.message ?? "save failed")
+    } finally {
+      setSaving(false)
+    }
+  }
+
+  if (loading) return <div className="text-[12px] text-gray-400 italic py-12 text-center">loading…</div>
+  if (!draft) return null
+
+  return (
+    <div className="flex flex-col gap-3">
+      {/* Enterprise: Anthropic-only protocol notice. */}
+      <div className="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 flex items-start gap-2">
+        <AlertCircle size={16} className="text-amber-700 mt-0.5 shrink-0" />
+        <div className="text-[13px] text-amber-900 flex-1">
+          <div className="font-medium">{i18nT("settings.anthropicOnlyTitle")}</div>
+          <div className="text-[12px] text-amber-800/90 mt-0.5">{i18nT("settings.anthropicOnlyDesc")}</div>
+        </div>
+      </div>
+
+      {names.map((name) => {
+        const p = draft.providers[name]
+        // Adapt the team plaintext draft into the storage-agnostic value the
+        // shared ProviderCardEditor renders. apiKeyStored=hasKey (server-side),
+        // apiKeyInput=the freshly-typed plaintext key (empty = keep stored).
+        const value: ProviderCardValue = {
+          baseUrl: p.baseUrl,
+          bearerAuth: p.bearerAuth,
+          customHeaders: p.customHeaders,
+          models: p.models.map((m) => ({ id: m.id, enabled: m.enabled !== false, ...(m.maxContextTokens ? { maxContextTokens: m.maxContextTokens } : {}) })),
+          enabled: p.enabled,
+          apiKeyStored: p.hasKey,
+          apiKeyInput: p.apiKey,
+          defaultModelId: draft.default.startsWith(`${name}/`) ? draft.default.slice(name.length + 1) : undefined,
+        }
+        return (
+          <div key={name} className="bg-white border border-gray-200 rounded-lg overflow-hidden">
+            <ProviderCardEditor
+              name={name}
+              value={value}
+              onChange={(patch) => {
+                const provPatch: Partial<WorkspaceProviderDraft> = {}
+                if (patch.baseUrl !== undefined) provPatch.baseUrl = patch.baseUrl
+                if (patch.bearerAuth !== undefined) provPatch.bearerAuth = patch.bearerAuth
+                if (patch.customHeaders !== undefined) provPatch.customHeaders = patch.customHeaders
+                if (patch.enabled !== undefined) provPatch.enabled = patch.enabled
+                if (patch.apiKeyInput !== undefined) { provPatch.apiKey = patch.apiKeyInput; provPatch.keyDirty = true }
+                if (patch.models !== undefined) provPatch.models = patch.models
+                if (Object.keys(provPatch).length > 0) updateProv(name, provPatch)
+                if ("defaultModelId" in patch) {
+                  const dm = patch.defaultModelId
+                  setDraft((d) => d ? { ...d, default: dm ? `${name}/${dm}` : "" } : d)
+                }
+              }}
+              onRename={(nv) => renameProvider(name, nv)}
+              onRemove={() => remove(name)}
+              onTestModel={async (modelId) => {
+                const newKey = p.apiKey.trim()
+                return newKey
+                  ? await testProviderConnection(p.baseUrl, newKey, modelId)
+                  : await testProviderConnection(p.baseUrl, "", modelId, name, "workspace")
+              }}
+            />
+          </div>
+        )
+      })}
+
+      {/* Preset provider shortcuts */}
+      <div className="flex flex-wrap items-center gap-1.5">
+        {providerPresets.filter((p) => !draft.providers[p.name]).map((p) => (
+          <button
+            key={p.name}
+            type="button"
+            onClick={() => {
+              setDraft((d) => {
+                if (!d || d.providers[p.name]) return d
+                return {
+                  ...d,
+                  providers: {
+                    ...d.providers,
+                    [p.name]: {
+                      models: p.models.map((m) => { const n = normalizePresetModel(m); return { id: n.id, enabled: true } }),
+                      baseUrl: p.baseUrl,
+                      enabled: true,
+                      apiKey: "",
+                      keyDirty: false,
+                      hasKey: false,
+                      bearerAuth: false,
+                      customHeaders: [],
+                    },
+                  },
+                }
+              })
+            }}
+            className="px-2 py-0.5 rounded border border-gray-200 bg-white text-[10px] text-gray-500 hover:text-gray-900 hover:border-gray-400 transition-colors"
+            title={`Add ${p.name} preset`}
+          >
+            + {p.name}
+          </button>
+        ))}
+      </div>
+
+      {adding ? (
+        <div className="flex items-center gap-2">
+          <input
+            autoFocus
+            value={newName}
+            onChange={(e) => setNewName(e.target.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) addProvider(); if (e.key === "Escape") setAdding(false) }}
+            placeholder={i18nT("auto.components.dialog.AdminDialog.provider_name")}
+            className={cn(inputClass, "flex-1")}
+          />
+          <Button size="sm" onClick={addProvider}>add</Button>
+          <Button variant="ghost" size="sm" onClick={() => { setAdding(false); setNewName("") }}>cancel</Button>
+        </div>
+      ) : (
+        <button
+          onClick={() => setAdding(true)}
+          className="self-start text-xs text-gray-500 hover:text-gray-900 inline-flex items-center gap-1"
+        >
+          <Plus size={12} />{i18nT("auto.components.dialog.AdminDialog.add_custom_provider")}
+        </button>
+      )}
+
+      <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-gray-100">
+        {err && <span className="text-xs text-red-600">{err}</span>}
+        {saved && !err && <span className="text-xs text-emerald-700 flex items-center gap-1"><Check size={12} /> saved</span>}
+        <Button size="sm" onClick={save} disabled={saving}>
+          {saving ? "saving…" : i18nT("auto.components.dialog.AdminDialog.save_providers")}
         </Button>
       </div>
     </div>

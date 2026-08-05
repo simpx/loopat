@@ -1463,7 +1463,7 @@ export type PersonalSettings = {
 }
 
 export type WorkspaceSettings = {
-  providers: Record<string, { models: ModelEntry[]; baseUrl: string; hasKey: boolean; enabled: boolean }>
+  providers: Record<string, { models: ModelEntry[]; baseUrl: string; hasKey: boolean; enabled: boolean; authScheme?: "bearer"; customHeaders?: string }>
   default: string
   tokenUsage: TokenUsage
 }
@@ -1586,7 +1586,7 @@ export async function getWorkspaceSettings(): Promise<WorkspaceSettings> {
 }
 
 export async function updateWorkspaceSettings(patch: {
-  providers?: Record<string, { model?: string; models?: ModelEntry[]; baseUrl: string; apiKey?: string; enabled?: boolean }>
+  providers?: Record<string, { model?: string; models?: ModelEntry[]; baseUrl: string; apiKey?: string; enabled?: boolean; authScheme?: "bearer"; customHeaders?: string }>
   default?: string
 }): Promise<{ ok: boolean; error?: string }> {
   const r = await apiFetch("/api/settings/workspace", {
