@@ -177,6 +177,14 @@ describe.skipIf(!podmanAvailable)("podman E2E lifecycle", () => {
     const { stdout } = await execFileP(podmanBin, args)
     expect(stdout.trim()).toBe("modelctl v1.0.0")
 
+    const runnerArgs = buildPodmanExecArgs({
+      loopId: LOOP_ID,
+      command: "/usr/local/bin/loopat-ci-trace-plan",
+      args: ["--help"],
+    })
+    const { stdout: runnerHelp } = await execFileP(podmanBin, runnerArgs)
+    expect(runnerHelp).toContain("Execute every batch")
+
     const configArgs = buildPodmanExecArgs({
       loopId: LOOP_ID,
       command: "/bin/bash",

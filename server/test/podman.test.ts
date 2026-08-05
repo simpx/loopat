@@ -40,8 +40,10 @@ const {
 } = await import("../src/paths")
 const {
   ensureManagedModelctlConfig,
+  managedCiTraceRunnerPath,
   managedModelctlBinaryPath,
   managedModelctlConfigPath,
+  MANAGED_CI_TRACE_RUNNER_CONTAINER_PATH,
   MANAGED_MODELCTL_CONTAINER_PATH,
 } = await import("../src/managed-modelctl")
 const TEST_HOME = LOOPAT_HOME
@@ -95,6 +97,12 @@ describe("buildVolumeMounts — core loop visibility", () => {
     expect(ci.find((m) => m.dst === MANAGED_MODELCTL_CONTAINER_PATH)).toEqual({
       src: managedModelctlBinaryPath(),
       dst: MANAGED_MODELCTL_CONTAINER_PATH,
+      ro: true,
+    })
+    expect(ordinary.find((m) => m.dst === MANAGED_CI_TRACE_RUNNER_CONTAINER_PATH)).toBeUndefined()
+    expect(ci.find((m) => m.dst === MANAGED_CI_TRACE_RUNNER_CONTAINER_PATH)).toEqual({
+      src: managedCiTraceRunnerPath(),
+      dst: MANAGED_CI_TRACE_RUNNER_CONTAINER_PATH,
       ro: true,
     })
     expect(ordinary.find((m) => m.dst === join(V_HOME(USER), ".modelctl", "config.json"))).toBeUndefined()

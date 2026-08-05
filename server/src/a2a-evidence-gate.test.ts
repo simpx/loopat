@@ -1176,6 +1176,38 @@ describe("A2A answer evidence gate", () => {
     expect(result.evidence.ciTraceExecutedCount).toBe(2)
   })
 
+  test("accepts deterministic runner evidence across every original batch", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "ci-runner",
+      "Bash",
+      { command: "/usr/local/bin/loopat-ci-trace-plan --summary .loopat-ci/parser_output.json --workspace 670185ef --output-dir .loopat-ci" },
+      [
+        "DIAGNOSTIC_FAMILY_META: total=2",
+        "TRACE_PLAN_META: planned=3; batches=2; untraceable=1",
+        "TRACE_REQUEST_RESULT: request_id=11111111-1111-1111-1111-111111111111; status=executed; artifact=.loopat-ci/traces/a.txt",
+        "TRACE_BATCH_RESULT: batch=1; executed=1; failed=0; ids=11111111-1111-1111-1111-111111111111",
+        "TRACE_REQUEST_RESULT: request_id=22222222-2222-2222-2222-222222222222; status=executed; artifact=.loopat-ci/traces/b.txt",
+        "TRACE_BATCH_RESULT: batch=2; executed=1; failed=0; ids=22222222-2222-2222-2222-222222222222",
+      ].join("\n"),
+    )
+    const answer = [
+      "Functional Failed；Effective Failed；Stability Passed；Performance Passed。",
+      "TRACE_PLAN_COVERAGE: executed=2; planned=3; untraceable=1; failed=0",
+      "ROOT_CAUSE_DENOMINATOR: confirmed_root=0; boundary_only=0; unknown=2; untraced=0; total=2",
+      "| DF-001 | 3 | 11111111-1111-1111-1111-111111111111 | entry | chat | assertion mismatch | unknown |",
+      "| DF-002 | 1 | 22222222-2222-2222-2222-222222222222 | entry | model | empty output | unknown |",
+    ].join("\n")
+
+    const result = applyA2AAnswerEvidenceGate(answer, route("ci_report_diagnosis"), collector)
+
+    expect(result.action).toBe("pass")
+    expect(result.evidence.ciCompletedTraceBatches).toEqual([1, 2])
+    expect(result.evidence.ciTraceBatchMarkersValid).toBe(true)
+    expect(result.evidence.ciTracePlanUntraceableCount).toBe(1)
+  })
+
   test("downgrades CI capacity and timeout attribution without pressure, A/B or caller-root evidence", () => {
     const collector = new A2AEvidenceCollector()
     addTool(
