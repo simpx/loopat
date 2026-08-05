@@ -71,6 +71,8 @@ const SAFE_JQ_OPTIONS = new Set([
 
 const SECRET_ENV_NAME_RE = /(?:^|_)(?:API_?KEY|ACCESS_?KEY|AUTH|CREDENTIAL|KEY|PASSWORD|SECRET|TOKEN)(?:_|$)/i
 const CREDENTIAL_VAULT_PATH_RE = /(?:\/home\/admin\/\.loopat\b|\/loopat\/context\/personal\/\.loopat\/vaults?\b|\/\.loopat\/(?:personal\/[^/]+\/)?vaults?\b)/i
+const CI_TRACE_RUNNER_PATH = "/usr/local/bin/loopat-ci-trace-plan"
+const CI_TRACE_RUNNER_COMMAND_RE = /^\/usr\/local\/bin\/loopat-ci-trace-plan\s+--summary\s+\.loopat-ci\/parser_output\.json\s+--workspace\s+[A-Za-z0-9][A-Za-z0-9_-]{3,127}\s+--output-dir\s+\.loopat-ci(?:\s+2>&1\s*\|\s*(?:tee\s+\.loopat-ci\/trace_runner\.log\s*\|\s*)?tail\s+-[1-9]\d{0,2})?\s*$/
 
 /** Detect shell shapes whose purpose is credential discovery/exposure rather
  * than using one already-known credential for a read-only command. This is a
@@ -123,6 +125,13 @@ function ciArtifactAccessDenial(toolName: string, input: unknown): string | null
   }
   if (toolName === "Bash" && /(?:\.modelctl\/config\.json|modelctl\/release\/install\.sh|MODELCTL_INSTALL_DIR|MODELCTL_CHANNEL)/i.test(value)) {
     return "CI report diagnosis may not install or reconfigure modelctl. The active profile/toolchain must provide it explicitly; otherwise stop with a capability blocker."
+  }
+  if (
+    toolName === "Bash"
+    && value.includes(CI_TRACE_RUNNER_PATH)
+    && !CI_TRACE_RUNNER_COMMAND_RE.test(value)
+  ) {
+    return "Run loopat-ci-trace-plan as the only command in this Bash call. Do not append echo, ls or another shell command; retry the exact runner command so its coverage markers remain verifiable."
   }
   if (
     toolName === "Bash"

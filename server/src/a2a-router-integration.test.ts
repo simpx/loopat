@@ -24,7 +24,7 @@ describe("prepareA2ATurn", () => {
     expect(prepared.route?.executionPolicy?.deniedToolCapabilities).toContain("trace_request")
     expect(prepared.route?.executionPolicy?.protectBashSecrets).toBe(true)
     expect(prepared.text).toContain("complete CI report failed-case diagnosis")
-    expect(prepared.text).toContain("Do not stop after the first batch of four")
+    expect(prepared.text).toContain("It deterministically executes every original parser batch with at most four")
     expect(prepared.text).toContain("Do not invoke STAROps")
   })
 

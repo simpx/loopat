@@ -99,7 +99,8 @@ const PTU_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?).{0,20}(?:已|发生)
 const CI_CONCURRENCY_CAUSE_RE = /(?:(?:根因|直接原因|主因|归因|导致|造成).{0,80}(?:并发|容量压力|排队|队列压力)|(?:并发|容量压力|排队|队列压力).{0,80}(?:根因|主因|导致|造成|归因))/i
 const CI_TIMEOUT_CAUSE_RE = /(?:(?:根因|直接原因|主因|归因|导致|造成).{0,80}(?:测试框架超时|调用方超时|客户端超时)|(?:测试框架超时|调用方超时|客户端超时).{0,80}(?:根因|主因|导致|造成|归因))/i
 const CI_PLATFORM_HEALTH_RE = /(?:平台|服务端).{0,12}(?:功能正常|正常|健康|无故障|没有问题)|(?:非|不是)(?:模型|平台|服务端)(?:本身)?(?:问题|故障|回归|根因)/i
-const CI_EXPLICIT_UNCERTAINTY_RE = /(?:无法|不能|不可|不足以|证据不足|未证实|未确认|不可归因|不能归因|unknown|untraced)/i
+const CI_EXPLICIT_UNCERTAINTY_RE = /(?:无法|不能|不可|不得|不应|不要|禁止|不足以|证据不足|未证实|未确认|不可归因|不能归因|unknown|untraced)/i
+const CI_CONDITIONAL_TEST_PLAN_RE = /(?:^|[:：；。]\s*)(?:若|如果|假如).{0,160}(?:则|再|可|才能)?|(?:^|\*\*)复验(?:\*\*)?[:：]/i
 const CI_FAMILY_META_RE = /DIAGNOSTIC_FAMILY_META:\s*total=(\d+)/gi
 const CI_TRACE_META_RE = /TRACE_PLAN_META:\s*planned=(\d+);\s*batches=(\d+);\s*untraceable=(\d+)/gi
 const CI_TRACE_BATCH_RE = /TRACE_BATCH_RESULT:\s*batch=(\d+);\s*executed=(\d+);\s*failed=(\d+);\s*ids=([^\n\r]+)/gi
@@ -944,13 +945,15 @@ export function applyA2AAnswerEvidenceGate(
     ) {
       reasons.push("ci_trace_coverage_mismatch")
     }
-    const familyRows = answer.split("\n").filter((line) => /\bDF-\d{3}\b/.test(line))
-    const familyLabels = familyRows.flatMap((line) => [...line.matchAll(/\bDF-(\d{3})\b/g)].map((match) => Number.parseInt(match[1], 10)))
-    const uniqueFamilyLabels = [...new Set(familyLabels)].sort((a, b) => a - b)
-    const familyClassifications = familyRows.map((line) => {
-      const matches = line.match(/\b(?:confirmed_root|boundary_only|unknown|untraced)\b/g) ?? []
-      return matches.length === 1 ? matches[0] : null
+    const familyRows = answer.split("\n").filter((line) => /^\s*\|\s*DF-\d{3}\s*\|/.test(line))
+    const familyLabels = familyRows.flatMap((line) => {
+      const match = line.match(/^\s*\|\s*DF-(\d{3})\s*\|/)
+      return match ? [Number.parseInt(match[1], 10)] : []
     })
+    const uniqueFamilyLabels = [...new Set(familyLabels)].sort((a, b) => a - b)
+    const familyClassifications = familyRows.map((line) => (
+      line.match(/\|\s*(confirmed_root|boundary_only|unknown|untraced)\s*\|\s*$/)?.[1] ?? null
+    ))
     if (
       expectedFamilies === null
       || familyRows.length !== expectedFamilies
@@ -986,7 +989,10 @@ export function applyA2AAnswerEvidenceGate(
       reasons.push("ci_confirmed_root_without_direct_trace_evidence")
     }
     if (evidence.ciUsedSharedTmp) reasons.push("ci_shared_tmp_used")
-    const decisiveLines = normalizedClaims.split("\n").filter((line) => !CI_EXPLICIT_UNCERTAINTY_RE.test(line)).join("\n")
+    const decisiveLines = normalizedClaims
+      .split("\n")
+      .filter((line) => !CI_EXPLICIT_UNCERTAINTY_RE.test(line) && !CI_CONDITIONAL_TEST_PLAN_RE.test(line))
+      .join("\n")
     if (
       CI_CONCURRENCY_CAUSE_RE.test(decisiveLines)
       && (!evidence.ciHasConcurrencyPressureEvidence || !evidence.ciHasControlledAbRecoveryEvidence)
