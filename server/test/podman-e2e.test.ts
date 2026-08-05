@@ -176,6 +176,33 @@ describe.skipIf(!podmanAvailable)("podman E2E lifecycle", () => {
     })
     const { stdout } = await execFileP(podmanBin, args)
     expect(stdout.trim()).toBe("modelctl v1.0.0")
+
+    const configArgs = buildPodmanExecArgs({
+      loopId: LOOP_ID,
+      command: "/bin/bash",
+      args: ["-c", "set -e; test -r ~/.modelctl/config.json; ! printf x >> ~/.modelctl/config.json"],
+    })
+    await execFileP(podmanBin, configArgs)
+
+    // Use a deliberately invalid credential and run one read-only command.
+    // Reaching an authorization/run lookup error proves modelctl accepted the
+    // managed config and SPECTRUM_KEY instead of failing during local startup.
+    const probeArgs = buildPodmanExecArgs({
+      loopId: LOOP_ID,
+      command: "modelctl",
+      args: ["ci", "view", "loopat-managed-config-probe", "--workspace", "00000000"],
+      env: { SPECTRUM_KEY: "loopat-invalid-e2e-key" },
+    })
+    let failure = ""
+    try {
+      await execFileP(podmanBin, probeArgs, { timeout: 15_000 })
+    } catch (error: any) {
+      failure = `${error?.stdout ?? ""}\n${error?.stderr ?? ""}\n${error?.message ?? ""}`
+    }
+    expect(failure).not.toContain("no config at")
+    expect(failure).not.toContain("no workspaces defined")
+    expect(failure).not.toContain("no key found")
+    expect(failure.length).toBeGreaterThan(0)
   }, 60_000)
 
   test("two execs share the same PID namespace (the whole point of the refactor)", async () => {

@@ -7,7 +7,7 @@
  * at module load time).
  */
 import { test, expect, describe, beforeAll, afterAll } from "bun:test"
-import { mkdir, rm, writeFile } from "node:fs/promises"
+import { mkdir, readFile, rm, stat, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { homedir } from "node:os"
 
@@ -39,7 +39,9 @@ const {
   LOOPAT_INSTALL_DIR,
 } = await import("../src/paths")
 const {
+  ensureManagedModelctlConfig,
   managedModelctlBinaryPath,
+  managedModelctlConfigPath,
   MANAGED_MODELCTL_CONTAINER_PATH,
 } = await import("../src/managed-modelctl")
 const TEST_HOME = LOOPAT_HOME
@@ -64,6 +66,16 @@ beforeAll(setupFixture)
 afterAll(() => rm(TEST_HOME, { recursive: true, force: true }))
 
 describe("buildVolumeMounts — core loop visibility", () => {
+  test("managed modelctl config is credential-free and requires an explicit workspace", async () => {
+    const path = await ensureManagedModelctlConfig()
+    const config = JSON.parse(await readFile(path, "utf8"))
+    const mode = (await stat(path)).mode & 0o777
+
+    expect(config.key).toBeUndefined()
+    expect(config.workspaces).toEqual({ "loopat-explicit-workspace-required": "" })
+    expect(mode).toBe(0o600)
+  })
+
   test("mounts modelctl only for routed CI-report containers", async () => {
     const ordinary = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER })
     const ci = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER, managedModelctl: true })
@@ -72,6 +84,12 @@ describe("buildVolumeMounts — core loop visibility", () => {
     expect(ci.find((m) => m.dst === MANAGED_MODELCTL_CONTAINER_PATH)).toEqual({
       src: managedModelctlBinaryPath(),
       dst: MANAGED_MODELCTL_CONTAINER_PATH,
+      ro: true,
+    })
+    expect(ordinary.find((m) => m.dst === join(V_HOME(USER), ".modelctl", "config.json"))).toBeUndefined()
+    expect(ci.at(-1)).toEqual({
+      src: managedModelctlConfigPath(),
+      dst: join(V_HOME(USER), ".modelctl", "config.json"),
       ro: true,
     })
   })

@@ -69,7 +69,9 @@ import { setLoopPhase, getLoopPhase } from "./loop-status"
 import {
   A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE,
   ensureManagedModelctlBinary,
+  ensureManagedModelctlConfig,
   managedModelctlBinaryPath,
+  managedModelctlConfigPath,
   MANAGED_MODELCTL_CONTAINER_PATH,
 } from "./managed-modelctl"
 
@@ -416,6 +418,18 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
       if (!existsSync(m.src)) continue
       mounts.push({ src: m.src, dst: join(PASSWD_HOME, m.rel) })
     }
+  }
+
+  // Keep the managed config last so a user/operator home mount cannot shadow
+  // it. It contains no secret or trusted workspace alias; SPECTRUM_KEY still
+  // comes from the selected vault, and every routed command must pass the raw
+  // report workspace explicitly.
+  if (opts.managedModelctl) {
+    mounts.push({
+      src: managedModelctlConfigPath(),
+      dst: join(virtualHome, ".modelctl", "config.json"),
+      ro: true,
+    })
   }
 
   return mounts
@@ -1626,7 +1640,10 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   if (opts.managedModelctl) {
     progress?.onProgress?.("Preparing CI diagnosis tools…")
     try {
-      await ensureManagedModelctlBinary()
+      await Promise.all([
+        ensureManagedModelctlBinary(),
+        ensureManagedModelctlConfig(),
+      ])
     } catch (error: any) {
       console.error(`[podman:${opts.loopId.slice(0, 8)}] managed modelctl preparation failed: ${error?.message ?? error}`)
       throw new Error(`${A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE}:reason=modelctl_prepare_failed`)
@@ -1649,6 +1666,15 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   // them. The bind targets under V_HOME (e.g. .claude/plugins/) and the
   // host-upper itself are the typical culprits.
   await mkdir(loopHomeUpper(opts.loopId), { recursive: true })
+  if (opts.managedModelctl) {
+    // Podman file binds require the destination to be a file. This placeholder
+    // lives in the per-loop home upper but is hidden by the read-only managed
+    // bind for the lifetime of the CI container.
+    const modelctlDir = join(loopHomeUpper(opts.loopId), ".modelctl")
+    const modelctlConfig = join(modelctlDir, "config.json")
+    await mkdir(modelctlDir, { recursive: true })
+    if (!existsSync(modelctlConfig)) await writeFile(modelctlConfig, "", { mode: 0o600 })
+  }
   await mkdir(join(loopHomeUpper(opts.loopId), ".claude", "plugins"), { recursive: true })
   await mkdir(join(loopHomeUpper(opts.loopId), ".local", "share"), { recursive: true })
   await ensureHomeMountTargets(opts.createdBy, opts.vaultName?.trim() || DEFAULT_VAULT, opts.loopId)
