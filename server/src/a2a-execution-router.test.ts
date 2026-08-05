@@ -25,6 +25,8 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("ci_report_summary.py")
     expect(route.prompt).toContain("all parser batches finish in one tool call")
     expect(route.prompt).toContain("every diagnostic family")
+    expect(route.prompt).toContain("Do not call it a model, test-design, client or non-platform root cause")
+    expect(route.prompt).toContain("For unknown or untraced rows, do not add a possible/likely root cause")
     expect(route.prompt).toContain("confirmed_root + boundary_only + unknown + untraced")
     expect(route.prompt).toContain("modelctl runtime view")
     expect(route.prompt).toContain("base Podman sandbox does not bundle modelctl")
