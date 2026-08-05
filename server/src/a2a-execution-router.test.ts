@@ -13,6 +13,8 @@ describe("routeA2ATurn", () => {
     })
 
     expect(route.intent).toBe("ci_report_diagnosis")
+    expect(route.scenarioId).toBe("ci_report")
+    expect(route.executionPolicy?.scenarioId).toBe("ci_report")
     expect(route.profile).toBe("sre-diagnostics")
     expect(route.mode).toBe("fast_path")
     expect(route.params.ciReportFile).toBe(reportFile)
@@ -94,6 +96,8 @@ describe("routeA2ATurn", () => {
     const route = routeA2ATurn(`查看请求 ${id}，分析重复输出和内部重试`)
 
     expect(route.intent).toBe("request_diagnosis")
+    expect(route.scenarioId).toBe("request_diagnosis")
+    expect(route.executionPolicy?.scenarioId).toBe("request_diagnosis")
     expect(route.mode).toBe("fast_path")
     expect(route.params.requestIds).toEqual([id])
     expect(route.prompt).toContain("retry_count")
@@ -134,6 +138,8 @@ describe("routeA2ATurn", () => {
     })
 
     expect(route.intent).toBe("request_diagnosis")
+    expect(route.scenarioId).toBe("bailian_unified")
+    expect(route.executionPolicy?.scenarioId).toBe("bailian_unified")
     expect(route.audience).toBe("internal")
     expect(route.prompt).toContain("Bailian application, MCP and Agent diagnosis")
     expect(route.prompt).toContain("call spectrum-mcp uni_trace first")
@@ -153,6 +159,7 @@ describe("routeA2ATurn", () => {
       fast_mode: true,
       merge_log: true,
     })
+    expect(route.executionPolicy?.stopAfterRequiredInitialToolFailure).toBe(true)
     expect(route.executionPolicy?.label).toBe("a2a-route:sre-diagnostics:request_diagnosis:bailian-unitrace")
 
     expect(executionPolicyDenial(
@@ -197,6 +204,8 @@ describe("routeA2ATurn", () => {
     })
 
     expect(route.intent).toBe("request_diagnosis")
+    expect(route.scenarioId).toBe("us_request")
+    expect(route.executionPolicy?.scenarioId).toBe("us_request")
     expect(route.params.regions).toEqual(["us"])
     expect(route.prompt).toContain("Execution template: US request diagnosis (UniTrace only)")
     expect(route.prompt).toContain("call spectrum-mcp uni_trace directly with region_id=us and fast_mode=false")
@@ -208,6 +217,7 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy?.deniedToolCapabilities).toEqual(["sls_query", "trace_request", "trace_query"])
     expect(route.executionPolicy?.requiredInitialToolCapability).toBe("uni_trace")
     expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ region_id: "us", fast_mode: false })
+    expect(route.executionPolicy?.stopAfterRequiredInitialToolFailure).toBe(true)
 
     expect(executionPolicyDenial(
       route.executionPolicy,
@@ -319,6 +329,8 @@ describe("routeA2ATurn", () => {
     })
 
     expect(route.intent).toBe("quota_request_diagnosis")
+    expect(route.scenarioId).toBe("ptu_overflow")
+    expect(route.executionPolicy?.scenarioId).toBe("ptu_overflow")
     expect(route.mode).toBe("fast_path")
     expect(route.params.requestIds).toEqual([id])
     expect(route.prompt).toContain("per-request PTU, quota and shared-pool diagnosis")
@@ -326,6 +338,9 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("coexisting ptu-chat/tpm-chat nodes")
     expect(route.executionPolicy?.requiredInitialToolCapability).toBe("trace_request")
     expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: true, merge_log: true })
+    expect(route.executionPolicy?.stopAfterRequiredInitialToolFailure).toBeUndefined()
+    expect(route.executionPolicy?.allowedTools).toEqual([])
+    expect(route.executionPolicy?.maxToolResultReadCalls).toBe(0)
     expect(route.prompt).toContain("logstore=ds-api-req")
     expect(route.prompt).toContain('query=request_id: "<current-id>"')
     expect(route.prompt).toContain("any matching fallback_retry_count>0 confirms fallback/overflow")
@@ -333,7 +348,8 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("14-day maximum query window")
     expect(route.prompt).toContain("retried_status_code and retried_status_name")
     expect(route.prompt).toContain("does not prove the configured strategy was enable")
-    expect(route.prompt).toContain("Reserve the second current-loop tool-result read for sls_query")
+    expect(route.prompt).toContain("Built-in filesystem and shell tools are not available on this route")
+    expect(route.prompt).not.toContain("Reserve the second current-loop tool-result read for sls_query")
     expect(route.executionPolicy?.label).toBe("a2a-route:sre-diagnostics:quota_request_diagnosis")
   })
 

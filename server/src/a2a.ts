@@ -20,9 +20,15 @@ import {
   getTokenCardById,
   type A2ARequiredRequestField,
 } from "./api-tokens"
-import { clampA2ARouterRolloutPercent, loadA2AConfig, type A2AUserConfig } from "./config"
+import { loadA2AConfig, type A2AUserConfig } from "./config"
 import { getLoop, patchLoopMeta } from "./loops"
-import { routeA2ATurn, type A2AExecutionAudience, type A2AExecutionRoute } from "./a2a-execution-router"
+import type { A2AExecutionRoute } from "./a2a-execution-router"
+import {
+  isolateCiReportTurn,
+  prepareA2ATurn,
+  type PreparedA2ATurn,
+} from "./a2a-turn-routing"
+export { a2aRouterRolloutBucket, isolateCiReportTurn, prepareA2ATurn } from "./a2a-turn-routing"
 import { sanitizeResponseText, type ResponseRedactionPolicy } from "./a2a-redaction"
 import { A2AProgressTracker, buildA2AStartProgress } from "./a2a-progress"
 import { A2AEvidenceCollector, applyA2AAnswerEvidenceGate } from "./a2a-evidence-gate"
@@ -433,160 +439,6 @@ export function parseMessage(params: any): ParsedMsg {
     env,
     rawMetadata,
     importParts,
-  }
-}
-
-export type PreparedA2ATurn = {
-  text: string
-  route?: A2AExecutionRoute
-  audience?: A2AExecutionAudience
-  routing: {
-    eligible: boolean
-    routed: boolean
-    rolloutPercent: number
-    bucket: number | null
-    intent: A2AExecutionRoute["intent"] | null
-    reason: "routed" | "rollout_control" | "general" | "disabled" | "unsupported_source" | "empty"
-  }
-}
-
-function routerRolloutPercent(cfg: A2AUserConfig): number {
-  const configured = clampA2ARouterRolloutPercent(cfg.a2aRouterRolloutPercent, 100)
-  const env = process.env.LOOPAT_A2A_ROUTER_ROLLOUT_PERCENT
-  return env !== undefined && env.trim() !== "" ? clampA2ARouterRolloutPercent(env, configured) : configured
-}
-
-export function a2aRouterRolloutBucket(key: string): number {
-  // prepareA2ATurn supplies text as the final fallback. Keep direct calls
-  // deterministic instead of relying on the FNV offset bucket for empty keys.
-  if (!key) return 0
-  let hash = 0x811c9dc5
-  for (let i = 0; i < key.length; i++) {
-    hash ^= key.charCodeAt(i)
-    hash = Math.imul(hash, 0x01000193) >>> 0
-  }
-  return hash % 100
-}
-
-function rolloutKey(parsed: ParsedMsg): string {
-  return parsed.taskId
-    ?? parsed.contextId
-    ?? parsed.sessionId
-    ?? parsed.text
-}
-
-function debugA2ARouter(message: string): void {
-  if (process.env.LOOPAT_A2A_ROUTER_DEBUG === "1") console.info(message)
-}
-
-export function prepareA2ATurn(parsed: ParsedMsg, cfg: A2AUserConfig): PreparedA2ATurn {
-  // Aone AI is the supported caller for the diagnostic router. Keep an
-  // explicit per-token opt-out, but do not silently fall back to the
-  // unrestricted baseline when newly created A2A tokens omit this setting.
-  const configured = cfg.a2aRouterEnabled ?? cfg.sreRouterEnabled ?? true
-  const enabled = configured
-    && process.env.LOOPAT_A2A_ROUTER !== "0"
-    && process.env.LOOPAT_A2A_SRE_ROUTER !== "0"
-  const percent = routerRolloutPercent(cfg)
-  const candidateRoute = parsed.text
-    ? routeA2ATurn(parsed.text, {
-        skillId: parsed.skillId,
-        cardName: parsed.cardName ?? cfg.card?.name,
-        profiles: cfg.profiles,
-      })
-    : undefined
-  const enforceUsUnitraceBoundary = candidateRoute?.executionPolicy?.label.endsWith(":us-unitrace-only") === true
-  const enforceBailianUnifiedBoundary = candidateRoute?.executionPolicy?.label.endsWith(":bailian-unitrace") === true
-  const enforceCiReportBoundary = candidateRoute?.intent === "ci_report_diagnosis"
-    && !!(candidateRoute.params.ciReportUrl || candidateRoute.params.ciReportFile)
-
-  // These are fail-closed policies, not experimental router behavior. Never
-  // let feature opt-outs, rollout buckets, or optional caller-source metadata
-  // fall back to an unrestricted turn that can reuse stale evidence or reach
-  // legacy Trace/raw SLS. Explicit CI report links also need this boundary:
-  // legacy pipeline_diagnosis ignores cnm and can diagnose an unrelated latest
-  // run. The A2A token authenticates the caller; `source` is only a routing
-  // hint and is omitted by some Agent Card clients.
-  if (candidateRoute && (enforceUsUnitraceBoundary || enforceBailianUnifiedBoundary || enforceCiReportBoundary)) {
-    const bucket = a2aRouterRolloutBucket(rolloutKey(parsed) || parsed.text)
-    const boundary = enforceUsUnitraceBoundary
-      ? "us-unitrace"
-      : enforceBailianUnifiedBoundary
-        ? "bailian-unitrace"
-        : "ci-report"
-    debugA2ARouter(`[a2a:router] forced-${boundary}-boundary profile=${candidateRoute.profile} intent=${candidateRoute.intent} mode=${candidateRoute.mode} bucket=${bucket}`)
-    return {
-      text: candidateRoute.prompt,
-      route: candidateRoute,
-      audience: candidateRoute.audience,
-      routing: { eligible: true, routed: true, rolloutPercent: percent, bucket, intent: candidateRoute.intent, reason: "routed" },
-    }
-  }
-  if (!enabled) {
-    return {
-      text: parsed.text,
-      routing: { eligible: false, routed: false, rolloutPercent: percent, bucket: null, intent: null, reason: "disabled" },
-    }
-  }
-  if (parsed.source !== "aone-ai") {
-    return {
-      text: parsed.text,
-      routing: { eligible: false, routed: false, rolloutPercent: percent, bucket: null, intent: null, reason: "unsupported_source" },
-    }
-  }
-  if (!parsed.text) {
-    return {
-      text: parsed.text,
-      routing: { eligible: false, routed: false, rolloutPercent: percent, bucket: null, intent: null, reason: "empty" },
-    }
-  }
-  const bucket = a2aRouterRolloutBucket(rolloutKey(parsed) || parsed.text)
-  const route = candidateRoute!
-  if (route.intent === "general") {
-    return {
-      text: parsed.text,
-      audience: route.audience,
-      routing: { eligible: false, routed: false, rolloutPercent: percent, bucket, intent: route.intent, reason: "general" },
-    }
-  }
-  if (percent <= 0 || bucket >= percent) {
-    return {
-      text: parsed.text,
-      audience: route.audience,
-      routing: { eligible: true, routed: false, rolloutPercent: percent, bucket, intent: route.intent, reason: "rollout_control" },
-    }
-  }
-  debugA2ARouter(`[a2a:router] profile=${route.profile} intent=${route.intent} mode=${route.mode} confidence=${route.confidence.toFixed(2)} rollout=${percent}% bucket=${bucket} missing=${route.missingParams.join(",") || "none"}`)
-  return {
-    text: route.prompt,
-    route,
-    audience: route.audience,
-    routing: { eligible: true, routed: true, rolloutPercent: percent, bucket, intent: route.intent, reason: "routed" },
-  }
-}
-
-/** A CI report diagnosis is a large, self-contained investigation. Reusing a
- * group/chat context also replays unrelated historical tool results and can
- * hit auto-compaction before the parser's trace plan is complete. Give every
- * explicit report request a fresh A2A context; the caller receives this new
- * contextId and can use it for report-specific follow-ups. */
-export function isolateCiReportTurn(
-  parsed: ParsedMsg,
-  prepared: PreparedA2ATurn,
-  turnId: string,
-): ParsedMsg {
-  const explicitReport = prepared.route?.intent === "ci_report_diagnosis"
-    && !!(prepared.route.params.ciReportUrl || prepared.route.params.ciReportFile)
-  if (!explicitReport) return parsed
-  return {
-    ...parsed,
-    contextId: `ctx_ci_${turnId}`,
-    sessionId: undefined,
-    rawMetadata: {
-      ...(parsed.rawMetadata ?? {}),
-      ...(parsed.contextId ? { parentContextId: parsed.contextId } : {}),
-      ...(parsed.sessionId ? { parentSessionId: parsed.sessionId } : {}),
-    },
   }
 }
 

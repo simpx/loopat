@@ -1,19 +1,17 @@
-export type A2AExecutionIntent =
-  | "model_availability"
-  | "ci_report_diagnosis"
-  | "request_diagnosis"
-  | "quota_request_diagnosis"
-  | "ttft_comparison"
-  | "throttling_analysis"
-  | "product_behavior"
-  | "integration_config"
-  | "mixed"
-  | "general"
+import type { TurnExecutionPolicy } from "./turn-execution-policy"
+import {
+  resolveA2AScenarioId,
+  type A2AExecutionIntent,
+  type A2AScenarioId,
+} from "./a2a-scenarios"
+
+export type { A2AExecutionIntent, A2AScenarioId } from "./a2a-scenarios"
 
 export type A2AExecutionAudience = "internal" | "customer" | "default"
 export type A2AExecutionProfile = "sre-diagnostics" | "customer-support-diagnostics" | "general"
 
 export type A2AExecutionRoute = {
+  scenarioId: A2AScenarioId
   profile: A2AExecutionProfile
   audience: A2AExecutionAudience
   intent: A2AExecutionIntent
@@ -32,26 +30,7 @@ export type A2AExecutionRoute = {
     ciReportFile?: string
   }
   missingParams: string[]
-  executionPolicy?: {
-    allowedSkills: string[]
-    allowedTools: string[]
-    deniedTools: string[]
-    allowedToolCapabilities: string[]
-    deniedToolCapabilities: string[]
-    allowedMcpPrefixes: string[]
-    toolResultReadOnly: boolean
-    maxToolResultReadCalls: number
-    knowledgeReadOnly: boolean
-    maxKnowledgeReadCalls: number
-    requiredInitialToolCapability?: string
-    requiredInitialToolInput?: Record<string, unknown>
-    stopDocumentationLookupAfterMiss: boolean
-    protectBashSecrets?: boolean
-    protectCiArtifacts?: boolean
-    maxConsecutivePolicyDenials: number
-    effort: "low" | "medium" | "high"
-    label: string
-  }
+  executionPolicy?: TurnExecutionPolicy
   prompt: string
 }
 
@@ -855,8 +834,8 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     : ""
   const resolvedRelativeRange = resolveRelativeRange(route.params.timeRange, now)
   const resolvedAbsoluteRange = resolveAbsoluteTimestamp(route.params.timeRange)
-  const usUnitraceOnly = isUsRequest(route.params.requestIds, route.params.regions)
-  const bailianUnifiedDiagnosis = isBailianUnifiedDiagnosis(original, route.params.requestIds, route.params) && !usUnitraceOnly
+  const usUnitraceOnly = route.scenarioId === "us_request"
+  const bailianUnifiedDiagnosis = route.scenarioId === "bailian_unified"
   const execution = usUnitraceOnly
     ? US_UNITRACE_ONLY_TEMPLATE
     : bailianUnifiedDiagnosis
@@ -872,9 +851,8 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     ? `Keep the full report and raw Trace JSON in temporary files and project only compact parser/trace evidence into context. Maintain the coverage ledger after every trace batch. Do not stop after the first batch of four, and do not dump raw case payloads or Trace logs into the final answer.`
     : bailianUnifiedDiagnosis
     ? "Consume Spectrum MCP results directly from the tool response. Filesystem result inspection is disabled for this skill; narrow oversized evidence with fast uni_trace plus one specifically justified sls_query."
-    : route.intent === "quota_request_diagnosis" && route.audience !== "customer"
-    ? `If the compact Trace result is saved because it is too large, use exactly one current-loop jq projection to extract all node app/model/status/span values plus any workspace_id/workspace, request time, service_tier, subtype and PTU marker fields. Do not inspect an individual Trace node and do not spend the second read on Trace details; the Trace cannot establish PTU overflow.
-Reserve the second current-loop tool-result read for sls_query if its result is saved. Project only rows[].request_id, request_attr, fallback_retry_count, fallback_service_id, retried_status_code, retried_status_name, status_code, status_name, model and service/deployment fields in one jq call. Do not probe keys or inspect another file. The two reads are a shared hard budget across Trace and ds-api-req.`
+    : route.scenarioId === "ptu_overflow" && route.audience !== "customer"
+    ? `Use the compact trace_request and exact ds-api-req sls_query responses directly. Built-in filesystem and shell tools are not available on this route: do not invent /tmp or tool-result paths, announce an MCP call with Bash, or inspect saved files. The server injects a conservative PTU evidence scan after each accepted diagnostic response. If a result is too large to expose the required fields directly, return cannot confirm and name those missing fields.`
     : `If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
 The current-loop tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. Make that second and final query return the selected node's status, app, model, span, ops and first 10 raw log entries in one projection; do not guess log field names and never query keys afterward. After the second current-loop tool-result Bash/Read/Grep/Glob call, stop inspecting Trace files even if some projected fields are null or the result is denied. The separate two-call /loopat/context/knowledge budget remains available only when the routed execution template requires remediation evidence; otherwise answer immediately. Attempting another Trace-result read only adds latency.`
   const audience = audienceBoundary(route.audience)
@@ -918,10 +896,11 @@ ${original}`
 function executionPolicyFor(
   intent: A2AExecutionIntent,
   audience: A2AExecutionAudience,
-  usUnitraceOnly = false,
-  bailianUnifiedDiagnosis = false,
+  scenarioId: A2AScenarioId,
   hasRequestId = false,
 ): A2AExecutionRoute["executionPolicy"] {
+  const usUnitraceOnly = scenarioId === "us_request"
+  const bailianUnifiedDiagnosis = scenarioId === "bailian_unified"
   if (intent === "general" && !usUnitraceOnly) return undefined
   const profile = diagnosticProfileFor(audience)
   if (intent === "ci_report_diagnosis") {
@@ -957,13 +936,17 @@ function executionPolicyFor(
       protectCiArtifacts: true,
       maxConsecutivePolicyDenials: 3,
       effort: "high",
+      scenarioId,
       label: `a2a-route:${profile}:${intent}`,
     }
   }
   const customer = audience === "customer"
   const productOnly = intent === "product_behavior" || intent === "integration_config"
   const mixed = intent === "mixed"
+  const deterministicPtu = scenarioId === "ptu_overflow"
   const allowedTools = bailianUnifiedDiagnosis
+    ? []
+    : deterministicPtu
     ? []
     : usUnitraceOnly
     ? ["Bash", "Read", "Grep", "Glob"]
@@ -1002,18 +985,20 @@ function executionPolicyFor(
     ],
     allowedMcpPrefixes: [],
     toolResultReadOnly: true,
-    maxToolResultReadCalls: bailianUnifiedDiagnosis ? 0 : 2,
+    maxToolResultReadCalls: bailianUnifiedDiagnosis || deterministicPtu ? 0 : 2,
     knowledgeReadOnly: intent === "request_diagnosis" || mixed,
     maxKnowledgeReadCalls: intent === "request_diagnosis" || mixed ? 2 : 0,
     ...(bailianUnifiedDiagnosis
       ? {
           requiredInitialToolCapability: "uni_trace",
           requiredInitialToolInput: { region_id: "cn", fast_mode: true, merge_log: true },
+          stopAfterRequiredInitialToolFailure: true,
         }
       : usUnitraceOnly
       ? {
           requiredInitialToolCapability: "uni_trace",
           requiredInitialToolInput: { region_id: "us", fast_mode: false },
+          stopAfterRequiredInitialToolFailure: true,
         }
       : intent === "quota_request_diagnosis" && hasRequestId
       ? {
@@ -1024,6 +1009,7 @@ function executionPolicyFor(
       ? {
           requiredInitialToolCapability: "trace_request",
           requiredInitialToolInput: { fast_mode: false, merge_log: true },
+          stopAfterRequiredInitialToolFailure: true,
         }
       : {}),
     stopDocumentationLookupAfterMiss: !usUnitraceOnly && (productOnly || mixed),
@@ -1031,6 +1017,7 @@ function executionPolicyFor(
     // that repeatedly selects tools rejected by the same turn policy.
     maxConsecutivePolicyDenials: 3,
     effort: "low",
+    scenarioId,
     label: `a2a-route:${profile}:${intent}${bailianUnifiedDiagnosis ? ":bailian-unitrace" : usUnitraceOnly ? ":us-unitrace-only" : ""}`,
   }
 }
@@ -1066,12 +1053,14 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     confidence = 0.99
   }
   const bailianUnifiedDiagnosis = bailianUnifiedDiagnosisRequested && !usUnitraceOnly
+  const scenarioId = resolveA2AScenarioId(intent, { usUnitraceOnly, bailianUnifiedDiagnosis })
   const missingParams = missingFor(intent, models, requestIds, timeRange, ciReport)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
     ? "fast_path"
     : "slow_path"
   const base = {
+    scenarioId,
     profile,
     audience,
     intent,
@@ -1093,8 +1082,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     executionPolicy: executionPolicyFor(
       intent,
       audience,
-      usUnitraceOnly,
-      bailianUnifiedDiagnosis,
+      scenarioId,
       requestIds.length > 0,
     ),
   }

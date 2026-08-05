@@ -92,6 +92,7 @@ const REQUEST_ID_FIELD_RE = /^(?:request_?id|request_?uuid|x[-_]?request[-_]?id)
 const DOWNSTREAM_UNCERTAINTY_RE = /(?:(?:无法|不能|不可|尚不能|未能).{0,40}(?:确认|判断|验证).{0,40}(?:断连|中断|发起方|哪一方|根因|责任)|(?:断连|中断).{0,40}(?:发起方|哪一方|根因|责任).{0,24}(?:未知|不明|无法|不能|未能))/is
 const DOWNSTREAM_NEXT_ACTION_RE = /(?:(?:下一步|请|需要|建议).{0,120}(?:补充|提供|查询|检查|核对).{0,120}(?:上游|调用方|最上游|根\s*span|超时|取消|连接关闭|关闭连接))/is
 const NO_TARGET_EVIDENCE_ANSWER_RE = /(?:未查到|未找到|没有找到|零命中|无)(?:任何)?(?:相关|匹配|对应|目标)?(?:调用链路|链路|trace|请求记录|记录|结果)|no (?:matching )?(?:trace|record|result|request)s? found/i
+const REQUIRED_CAPABILITY_BLOCKER_RE = /(?:uni_trace|trace_request).{0,120}(?:HTTP\s*40[13]|鉴权失败|授权失败|authorization failed|unauthorized|forbidden|不可用|被拒绝|denied)/is
 const PTU_UNCERTAIN_ANSWER_RE = /(?:(?:无法|不能|不可|尚不能|未能|证据不足).{0,36}(?:确认|判断)?.{0,24}溢出|溢出.{0,36}(?:无法|不能|不可|尚不能|未能|证据不足)|cannot\s+confirm.{0,36}overflow|insufficient\s+evidence.{0,36}overflow)/i
 const PTU_NO_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?)?.{0,16}(?:未|没有|无)(?:发生)?(?:到)?(?:共享池)?溢出|(?:did\s+not|no)\s+overflow)/i
 const PTU_OVERFLOW_ANSWER_RE = /(?:(?:确认|结论[:：]?).{0,20}(?:已|发生)?(?:到)?(?:共享池)?溢出|(?:已|发生了?|存在).{0,12}(?:到)?(?:共享池)?溢出|overflowed?\s+to\s+(?:the\s+)?shared)/i
@@ -772,10 +773,28 @@ function stripMarkdownSections(text: string, sectionPattern: RegExp): string {
   return kept.join("\n").replace(/\n{3,}/g, "\n\n").trim()
 }
 
+function stripUnsupportedRemediationLines(text: string): string {
+  return text
+    .split("\n")
+    .map((line) => {
+      if (!REMEDIATION_CLAIM_RE.test(line)) return line
+      const actionStart = line.search(/(?:下一步|建议|处理方式|修复方式|解决方式|需要|应当|应该)\s*[:：]?/i)
+      return actionStart > 0 ? line.slice(0, actionStart).trim() : ""
+    })
+    .filter(Boolean)
+    .join("\n")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim()
+}
+
 function pruneUnsupportedBailianSections(answer: string, reasons: string[]): string {
   let pruned = answer
   if (reasons.some((reason) => ["missing_remediation_knowledge", "remediation_not_present_in_knowledge"].includes(reason))) {
     pruned = stripMarkdownSections(pruned, /^(?:修复|处理|处置)?建议|^下一步|^行动/i)
+    // Models also place actionable advice inside an evidence-gap paragraph.
+    // Remove those individual lines so a supported root cause survives even
+    // when the section heading is not one of the recognized action headings.
+    pruned = stripUnsupportedRemediationLines(pruned)
   }
   if (reasons.includes("missing_responsibility_evidence")) {
     pruned = stripMarkdownSections(pruned, /^责任(?:归属|判断|分析)?$/i)
@@ -998,6 +1017,8 @@ export function applyA2AAnswerEvidenceGate(
     && !evidence.hasUpstreamCallerRootEvidence
   const targetRequestEvidenceMissing = route.params.requestIds.length > 0
     && evidence.missingRequestIds.length > 0
+  const explicitRequiredCapabilityBlocker = !!route.executionPolicy?.requiredInitialToolCapability
+    && REQUIRED_CAPABILITY_BLOCKER_RE.test(answer)
   const confirmedPtuFallbackCause = route.intent === "quota_request_diagnosis"
     && evidence.ptuTraceTriage.outcome === "confirmed_overflow"
     && !responsibility
@@ -1005,6 +1026,7 @@ export function applyA2AAnswerEvidenceGate(
   if (
     diagnosisIntent
     && targetRequestEvidenceMissing
+    && !explicitRequiredCapabilityBlocker
     && !NO_TARGET_EVIDENCE_ANSWER_RE.test(normalizedClaims)
   ) {
     reasons.push("target_request_evidence_missing")
@@ -1109,7 +1131,7 @@ export function applyA2AAnswerEvidenceGate(
   // remediation or responsibility section, remove only those sections and
   // preserve the independently supported runtime root cause. Re-run the same
   // gate on the reduced answer so no unsupported causal claim slips through.
-  if (route.executionPolicy?.label?.endsWith(":bailian-unitrace")) {
+  if (route.scenarioId === "bailian_unified") {
     const pruned = pruneUnsupportedBailianSections(answer, reasons)
     if (pruned && pruned !== answer) {
       const rechecked = applyA2AAnswerEvidenceGate(pruned, route, collector)

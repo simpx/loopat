@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test"
 import type { A2AExecutionIntent, A2AExecutionRoute } from "./a2a-execution-router"
+import { resolveA2AScenarioId } from "./a2a-scenarios"
 import { A2AEvidenceCollector, applyA2AAnswerEvidenceGate } from "./a2a-evidence-gate"
 import {
   CURATED_KNOWLEDGE_END_MARKER,
@@ -9,6 +10,7 @@ import {
 
 function route(intent: A2AExecutionIntent): A2AExecutionRoute {
   return {
+    scenarioId: resolveA2AScenarioId(intent, { usUnitraceOnly: false, bailianUnifiedDiagnosis: false }),
     profile: "customer-support-diagnostics",
     audience: "customer",
     intent,
@@ -122,6 +124,36 @@ describe("A2A answer evidence gate", () => {
     expect(result.text).not.toContain("UniTrace")
   })
 
+  test("preserves an explicit required-capability blocker without pretending the target was queried", () => {
+    const collector = new A2AEvidenceCollector()
+    addTool(
+      collector,
+      "unitrace-denied",
+      "mcp__spectrum-mcp__uni_trace",
+      { request_id: "request-blocked", region_id: "cn", fast_mode: true, merge_log: true },
+      "uni_trace failed: HTTP 403: UnitTrace authorization failed",
+      false,
+    )
+    const blockedRoute = route("request_diagnosis")
+    blockedRoute.scenarioId = "bailian_unified"
+    blockedRoute.params.requestIds = ["request-blocked"]
+    blockedRoute.executionPolicy = {
+      scenarioId: "bailian_unified",
+      requiredInitialToolCapability: "uni_trace",
+      stopAfterRequiredInitialToolFailure: true,
+    }
+
+    const result = applyA2AAnswerEvidenceGate(
+      "uni_trace 鉴权失败：HTTP 403 authorization failed。下一步：请检查鉴权配置后重试。",
+      blockedRoute,
+      collector,
+    )
+
+    expect(result.reasons).not.toContain("target_request_evidence_missing")
+    expect(result.text).toContain("uni_trace 鉴权失败")
+    expect(result.text).not.toContain("当前调用链路中没有找到")
+  })
+
   test("downgrades request remediation that is not backed by matching knowledge", () => {
     const collector = new A2AEvidenceCollector()
     addTool(
@@ -196,9 +228,11 @@ describe("A2A answer evidence gate", () => {
       }),
     )
     const bailianRoute = route("request_diagnosis")
+    bailianRoute.scenarioId = "bailian_unified"
     bailianRoute.audience = "internal"
     bailianRoute.executionPolicy = {
-      label: "a2a-route:sre-diagnostics:request_diagnosis:bailian-unitrace",
+      scenarioId: "bailian_unified",
+      label: "observability-label-with-no-routing-semantics",
       requiredInitialToolCapability: "uni_trace",
     } as unknown as A2AExecutionRoute["executionPolicy"]
 
@@ -206,6 +240,9 @@ describe("A2A answer evidence gate", () => {
       "**根因定位**：百炼 Workflow 的大模型节点调用失败。",
       "",
       "**2. 根因**：预处理器无法下载请求中的多模态内容，导致下游返回 400，应用编排层包装为 500。",
+      "",
+      "**诊断缺口**",
+      "- 需要开通权限并确认应用参数后才能补齐完整编排证据。",
       "",
       "**3. 责任归属**：客户侧 URL 不可访问。",
       "",
@@ -224,6 +261,7 @@ describe("A2A answer evidence gate", () => {
     expect(result.text).not.toContain("责任归属")
     expect(result.text).not.toContain("10MB")
     expect(result.text).not.toContain("120s")
+    expect(result.text).not.toContain("开通权限")
   })
 
   test("answers an API Key lookup request without exposing an identifier", () => {

@@ -1,3 +1,5 @@
+import type { A2AScenarioId } from "./a2a-scenarios"
+
 export type TurnExecutionPolicy = {
   allowedSkills?: string[]
   allowedTools?: string[]
@@ -11,6 +13,10 @@ export type TurnExecutionPolicy = {
   maxKnowledgeReadCalls?: number
   requiredInitialToolCapability?: string
   requiredInitialToolInput?: Record<string, unknown>
+  /** When the required first capability itself fails, keep later tools closed
+   * and let the model report that blocker. PTU intentionally leaves this off
+   * because its exact request-log lookup is the documented Trace-miss path. */
+  stopAfterRequiredInitialToolFailure?: boolean
   stopDocumentationLookupAfterMiss?: boolean
   /** Block shell commands that enumerate or print credential-bearing process
    * environment. Routed turns may still reference one known env variable in a
@@ -24,6 +30,9 @@ export type TurnExecutionPolicy = {
   maxToolCalls?: number
   maxConsecutivePolicyDenials?: number
   effort?: "low" | "medium" | "high"
+  /** Machine-readable routing identity. Security and evidence decisions must
+   * use this field instead of parsing the observability label. */
+  scenarioId?: A2AScenarioId
   label?: string
 }
 
@@ -35,6 +44,7 @@ type ExecutionPolicyScope = {
   knowledgeReadCallNumber?: number
   documentationLookupMisses?: number
   acceptedToolCapabilities?: readonly string[]
+  failedRequiredInitialToolCapability?: string
 }
 
 const TOOL_RESULT_READERS = new Set(["Bash", "Read", "Grep", "Glob"])
@@ -385,6 +395,12 @@ export function executionPolicyDenial(
     return `Turn tool budget exceeded (${policy.maxToolCalls}). Stop exploring and answer from collected evidence.`
   }
   const capability = toolCapability(toolName)
+  if (
+    policy.stopAfterRequiredInitialToolFailure
+    && scope.failedRequiredInitialToolCapability === policy.requiredInitialToolCapability
+  ) {
+    return `${policy.requiredInitialToolCapability} failed, so this fail-closed route cannot call another tool. Report the exact capability blocker and stop.`
+  }
   if (
     policy.requiredInitialToolCapability
     && !scope.acceptedToolCapabilities?.includes(policy.requiredInitialToolCapability)

@@ -28,6 +28,22 @@ describe("executionPolicyDenial", () => {
     expect(shouldBreakAfterPolicyDenial({ maxConsecutivePolicyDenials: 0 }, 100)).toBe(false)
   })
 
+  test("keeps fail-closed routes locked after the required initial tool fails", () => {
+    const guarded: TurnExecutionPolicy = {
+      allowedToolCapabilities: ["uni_trace", "sls_query"],
+      requiredInitialToolCapability: "uni_trace",
+      stopAfterRequiredInitialToolFailure: true,
+    }
+    expect(executionPolicyDenial(guarded, "mcp__spectrum-mcp__sls_query", {}, 2, {
+      acceptedToolCapabilities: ["uni_trace"],
+      failedRequiredInitialToolCapability: "uni_trace",
+    })).toContain("fail-closed route cannot call another tool")
+    expect(executionPolicyDenial({ ...guarded, stopAfterRequiredInitialToolFailure: false }, "mcp__spectrum-mcp__sls_query", {}, 2, {
+      acceptedToolCapabilities: ["uni_trace"],
+      failedRequiredInitialToolCapability: "uni_trace",
+    })).toBeNull()
+  })
+
   test("classifies failed official document fetches and empty search discovery", () => {
     expect(isDocumentationLookupMiss("WebFetch", "This is a 404 error page.")).toBe(true)
     expect(isDocumentationLookupMiss("WebFetch", "The page does not contain the requested parameter.")).toBe(true)

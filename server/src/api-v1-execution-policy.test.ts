@@ -15,8 +15,11 @@ describe("parseExecutionPolicy", () => {
         fast_mode: true,
         merge_log: true,
       },
+      stopAfterRequiredInitialToolFailure: true,
       maxConsecutivePolicyDenials: 3,
       protectBashSecrets: true,
+      scenarioId: "ptu_overflow",
+      label: "this-label-is-observability-only",
     })
 
     expect(parsed).toMatchObject({
@@ -27,8 +30,10 @@ describe("parseExecutionPolicy", () => {
         fast_mode: true,
         merge_log: true,
       },
+      stopAfterRequiredInitialToolFailure: true,
       maxConsecutivePolicyDenials: 3,
       protectBashSecrets: true,
+      scenarioId: "ptu_overflow",
     })
   })
 
@@ -41,11 +46,13 @@ describe("parseExecutionPolicy", () => {
         fast_mode: true,
         nested: { unsafe: true },
       },
+      scenarioId: "invented_from_label",
     })
 
     expect(parsed?.maxKnowledgeReadCalls).toBe(10)
     expect(parsed?.maxConsecutivePolicyDenials).toBe(10)
     expect(parsed?.requiredInitialToolCapability).toBeUndefined()
     expect(parsed?.requiredInitialToolInput).toEqual({ fast_mode: true })
+    expect(parsed?.scenarioId).toBeUndefined()
   })
 })

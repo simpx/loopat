@@ -42,6 +42,7 @@ import {
   BASE64_RE,
 } from "./session"
 import type { TurnExecutionPolicy } from "./turn-execution-policy"
+import { isA2AScenarioId } from "./a2a-scenarios"
 import { consumeA2ATurnCallerContext } from "./caller-identity"
 import { loadConfig, loadPersonalConfig, parseDefault, type ModelEntry, type ProviderConfig } from "./config"
 import { listProfiles } from "./profiles"
@@ -150,6 +151,7 @@ export function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | unde
       : undefined,
     requiredInitialToolCapability,
     requiredInitialToolInput,
+    stopAfterRequiredInitialToolFailure: raw.stopAfterRequiredInitialToolFailure === true,
     maxToolCalls: Number.isInteger(raw.maxToolCalls)
       ? Math.max(EXECUTION_POLICY_TOOL_CALLS_MIN, Math.min(EXECUTION_POLICY_TOOL_CALLS_MAX, raw.maxToolCalls as number))
       : undefined,
@@ -162,6 +164,7 @@ export function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | unde
     effort: raw.effort === "low" || raw.effort === "medium" || raw.effort === "high"
       ? raw.effort
       : undefined,
+    scenarioId: isA2AScenarioId(raw.scenarioId) ? raw.scenarioId : undefined,
     label: typeof raw.label === "string" ? raw.label.slice(0, EXECUTION_POLICY_LABEL_MAX_BYTES) : undefined,
   }
 }
