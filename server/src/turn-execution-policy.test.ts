@@ -147,6 +147,10 @@ describe("executionPolicyDenial", () => {
     const denied = [
       "env | grep TOKEN",
       "printenv MCP_SPECTRUM_TOKEN",
+      "set",
+      "export -p",
+      "declare -xp",
+      "compgen -v",
       "cat /proc/self/environ",
       "python3 -c 'import os; print(os.environ)'",
       "python3 -c 'import os; print(os.getenv(\"MCP_SPECTRUM_TOKEN\"))'",
@@ -166,6 +170,9 @@ describe("executionPolicyDenial", () => {
     expect(executionPolicyDenial(guarded, "Bash", {
       command: "modelctl trace 46ca614c-35be-9e4d-ac00-af4c0f146896 --fast --merge-log",
     }, 2)).toBeNull()
+    expect(executionPolicyDenial(guarded, "Bash", {
+      command: "python3 /dev/stdin <<'EOF'\nrids = ['a', 'b']\nunique = set(rids)\nprint(len(unique))\nEOF",
+    }, 3)).toBeNull()
   })
 
   test("keeps CI artifacts out of shared tmp and credential vaults", () => {
