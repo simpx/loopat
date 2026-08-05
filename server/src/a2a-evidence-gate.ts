@@ -108,6 +108,8 @@ const CI_TRACE_RUNNER_RESULT_RE = /TRACE_REQUEST_RESULT:\s*request_id=([0-9a-f-]
 const CI_TRACE_RUNNER_COMMAND_RE = /^\/usr\/local\/bin\/loopat-ci-trace-plan\s+--summary\s+\.loopat-ci\/parser_output\.json\s+--workspace\s+[A-Za-z0-9][A-Za-z0-9_-]{3,127}\s+--output-dir\s+\.loopat-ci(?:\s+2>&1\s*\|\s*(?:tee\s+\.loopat-ci\/trace_runner\.log\s*\|\s*)?tail\s+-[1-9]\d{0,2})?\s*$/
 const CI_TRACE_COVERAGE_RE = /TRACE_PLAN_COVERAGE:\s*executed=(\d+);\s*planned=(\d+);\s*untraceable=(\d+);\s*failed=(\d+)/i
 const CI_ROOT_DENOMINATOR_RE = /ROOT_CAUSE_DENOMINATOR:\s*confirmed_root=(\d+);\s*boundary_only=(\d+);\s*unknown=(\d+);\s*untraced=(\d+);\s*total=(\d+)/i
+const CI_FAMILY_ROW_START_RE = /^\s*\|\s*DF-\d{3}\s*\|/
+const CI_FAMILY_ROW_RE = /^\s*\|\s*DF-(\d{3})\s*\|.*\|\s*(confirmed_root|boundary_only|unknown|untraced)\s*\|\s*$/
 const GENERIC_TECHNICAL_IDENTIFIERS = new Set([
   "fast_mode",
   "merge_log",
@@ -621,6 +623,23 @@ export class A2AEvidenceCollector {
     })
   }
 
+  trustedCiFamilyLedgerRows(): string[] {
+    const rows = new Map<number, string>()
+    for (const record of this.calls.values()) {
+      if (record.name !== "Read" || !record.ok || record.truncated) continue
+      const path = record.input && typeof record.input === "object" && !Array.isArray(record.input)
+        ? (record.input as Record<string, unknown>).file_path
+        : undefined
+      if (typeof path !== "string" || !/(?:^|\/)\.loopat-ci\/evidence_matrix\.md$/.test(path)) continue
+      for (const rawLine of safeString(record.output).split("\n")) {
+        const line = rawLine.replace(/^\s*\d+(?:→|\t)\s*/, "")
+        const match = line.match(CI_FAMILY_ROW_RE)
+        if (match) rows.set(Number.parseInt(match[1], 10), line.trim())
+      }
+    }
+    return [...rows.entries()].sort(([a], [b]) => a - b).map(([, row]) => row)
+  }
+
   summarize(expectedRequestIds: string[] = [], expectedPtuWorkspaceId?: string): A2AEvidenceSummary {
     const records = [...this.calls.values()]
     const successful = records.filter((record) => record.ok)
@@ -890,6 +909,26 @@ export function applyA2AAnswerEvidenceGate(
   const evidence = collector.summarize(route?.params.requestIds ?? [], route?.params.workspaceId)
   if (!route || !answer.trim()) return { text: answer, action: "pass", reasons: [], evidence }
 
+  if (route.intent === "ci_report_diagnosis" && evidence.ciDiagnosticFamilyCount !== null) {
+    const trustedRows = collector.trustedCiFamilyLedgerRows()
+    if (trustedRows.length === evidence.ciDiagnosticFamilyCount) {
+      const answerWithoutFamilyRows = answer
+        .split("\n")
+        .filter((line) => !CI_FAMILY_ROW_START_RE.test(line))
+        .join("\n")
+        .trimEnd()
+      answer = [
+        answerWithoutFamilyRows,
+        "",
+        "## 证据矩阵（服务端校验回填）",
+        "",
+        "| family | pattern | count | request_id | last normal | first abnormal | direct evidence | classification |",
+        "|---|---|---:|---|---|---|---|---|",
+        ...trustedRows,
+      ].join("\n")
+    }
+  }
+
   const normalizedClaims = normalizeAnswerClaims(answer)
   const definiteCause = DEFINITE_CAUSE_RE.test(normalizedClaims)
   const unsupportedLikelyCause = UNSUPPORTED_LIKELY_CAUSE_RE.test(normalizedClaims)
@@ -945,15 +984,13 @@ export function applyA2AAnswerEvidenceGate(
     ) {
       reasons.push("ci_trace_coverage_mismatch")
     }
-    const familyRows = answer.split("\n").filter((line) => /^\s*\|\s*DF-\d{3}\s*\|/.test(line))
+    const familyRows = answer.split("\n").filter((line) => CI_FAMILY_ROW_START_RE.test(line))
     const familyLabels = familyRows.flatMap((line) => {
-      const match = line.match(/^\s*\|\s*DF-(\d{3})\s*\|/)
+      const match = line.match(CI_FAMILY_ROW_RE)
       return match ? [Number.parseInt(match[1], 10)] : []
     })
     const uniqueFamilyLabels = [...new Set(familyLabels)].sort((a, b) => a - b)
-    const familyClassifications = familyRows.map((line) => (
-      line.match(/\|\s*(confirmed_root|boundary_only|unknown|untraced)\s*\|\s*$/)?.[1] ?? null
-    ))
+    const familyClassifications = familyRows.map((line) => line.match(CI_FAMILY_ROW_RE)?.[2] ?? null)
     if (
       expectedFamilies === null
       || familyRows.length !== expectedFamilies
