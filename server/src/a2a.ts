@@ -31,7 +31,6 @@ import {
 export { a2aRouterRolloutBucket, isolateCiReportTurn, prepareA2ATurn } from "./a2a-turn-routing"
 import { sanitizeResponseText, type ResponseRedactionPolicy } from "./a2a-redaction"
 import { A2AProgressTracker, buildA2AStartProgress } from "./a2a-progress"
-import { A2AEvidenceCollector, applyA2AAnswerEvidenceGate } from "./a2a-evidence-gate"
 import {
   callerIdFromA2AMetadata,
   registerA2ATurnCallerContext,
@@ -478,22 +477,6 @@ function maybeSanitizeA2AOutput(text: string, cfg: A2AUserConfig, policy?: Respo
   return shouldRedactSensitiveOutput(cfg) ? sanitizeResponseText(text, policy) : text
 }
 
-function applyEvidenceGate(
-  text: string,
-  prepared: PreparedA2ATurn,
-  collector: A2AEvidenceCollector,
-): string {
-  const result = applyA2AAnswerEvidenceGate(text, prepared.route, collector)
-  if (result.action === "downgrade") {
-    console.warn(
-      `[a2a:evidence-gate] intent=${prepared.route?.intent ?? "none"} action=downgrade`
-      + ` reasons=${result.reasons.join(",")}`
-      + ` evidence=${JSON.stringify(result.evidence)}`,
-    )
-  }
-  return result.text
-}
-
 // ── Import handling (runs before dev_turn) ────────────────────────────
 
 type ImportResult = {
@@ -845,37 +828,6 @@ async function* loopbackTurn(
   const ev = flush(); if (ev) yield ev
 }
 
-/**
- * The public loop SSE intentionally caps tool results at 2 KB. The A2A
- * evidence gate runs as the authenticated loop owner, so it can hydrate a
- * truncated event through the bounded tool-detail endpoint before deciding
- * whether a diagnosis is supported. If the detail endpoint still reports
- * truncation, the collector keeps that marker and rejects decisive evidence.
- */
-async function hydrateTruncatedToolResult(
-  loopId: string,
-  data: Record<string, unknown>,
-  callerAuth: string,
-): Promise<Record<string, unknown>> {
-  if (data.truncated !== true || typeof data.tool_use_id !== "string") return data
-  try {
-    const res = await fetch(
-      `${SELF_BASE}/api/v1/loops/${encodeURIComponent(loopId)}/tools/${encodeURIComponent(data.tool_use_id)}`,
-      { headers: { authorization: callerAuth } },
-    )
-    if (!res.ok) return data
-    const detail = await res.json() as Record<string, unknown>
-    return {
-      ...data,
-      output: detail.output,
-      ok: detail.ok,
-      truncated: detail.truncated === true,
-    }
-  } catch {
-    return data
-  }
-}
-
 function extractAssistantText(d: any): string | null {
   if (!d || d.type !== "assistant") return null
   const content = d.message?.content
@@ -997,7 +949,6 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
   const executionParsed = isolateCiReportTurn(parsed, prepared, traceTurnId)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   return streamSSE(c, async (stream) => {
-    const evidenceCollector = new A2AEvidenceCollector()
     const artifactId = `artifact_${randomBytes(8).toString("hex")}`
     const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
     const fromAoneAi = parsed.source === "aone-ai"
@@ -1086,8 +1037,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           return
         }
         if (bufferFinalAnswer) {
-          const sanitized = maybeSanitizeA2AOutput(bufferedText || fallbackText || "", cfg, outputPolicy)
-          const finalText = applyEvidenceGate(sanitized, prepared, evidenceCollector)
+          const finalText = maybeSanitizeA2AOutput(bufferedText || fallbackText || "", cfg, outputPolicy)
           await emitAnswerStart()
           await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, finalText, started, true, { fromAoneAi })) })
           await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "completed", true)) })
@@ -1121,11 +1071,8 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           }
         } else if (ev.event === "tool_call") {
           semanticProgress?.onToolCall(ev.data)
-          evidenceCollector.onToolCall(ev.data)
         } else if (ev.event === "tool_result") {
-          const evidenceData = await hydrateTruncatedToolResult(loopId, ev.data, callerAuth)
-          semanticProgress?.onToolResult(evidenceData)
-          evidenceCollector.onToolResult(evidenceData)
+          semanticProgress?.onToolResult(ev.data)
           await emitProgress(semanticProgress?.takeEvidenceProgress() ?? null)
         } else if (ev.event === "sdk_message") {
           const t = extractAssistantText(ev.data); if (t) fallbackText = t
@@ -1169,7 +1116,6 @@ async function runSendTurnIntoStore(
   if (!rec) return
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
   const outputPolicy = redactionPolicyFor(cfg, prepared)
-  const evidenceCollector = new A2AEvidenceCollector()
   let full = ""
   let fallbackText: string | null = null
   let errMsg: string | undefined
@@ -1183,10 +1129,6 @@ async function runSendTurnIntoStore(
       traceTurnId,
     )) {
       if (ev.event === "assistant_delta" && typeof ev.data?.text === "string") full += ev.data.text
-      else if (ev.event === "tool_call") evidenceCollector.onToolCall(ev.data)
-      else if (ev.event === "tool_result") {
-        evidenceCollector.onToolResult(await hydrateTruncatedToolResult(loopId, ev.data, callerAuth))
-      }
       else if (ev.event === "sdk_message") {
         const t = extractAssistantText(ev.data); if (t) fallbackText = t
         const e = resultError(ev.data); if (e) errMsg = e
@@ -1203,7 +1145,6 @@ async function runSendTurnIntoStore(
   if (errMsg) errMsg = normalizeA2AExecutionError(errMsg)
   if (errMsg && full.includes(A2A_POLICY_NO_PROGRESS_CODE)) full = errMsg
   full = maybeSanitizeA2AOutput(full, cfg, outputPolicy)
-  if (!errMsg) full = applyEvidenceGate(full, prepared, evidenceCollector)
   if (errMsg) errMsg = maybeSanitizeA2AOutput(errMsg, cfg, outputPolicy)
   const success = !errMsg
   const artifacts: any[] = []
