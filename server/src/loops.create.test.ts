@@ -127,7 +127,6 @@ describe("createLoop", () => {
     const seed = join(root, "seed")
     const personal = join(home, "personal", "alice")
     const envRel = join(".loopat", "vaults", "default", "envs", "ASDF_API_KEY")
-    const spectrumEnvRel = join(".loopat", "vaults", "default", "envs", "spectrum_online_key")
 
     await mkdir(join(seed, ".loopat", "vaults", "default", "envs"), { recursive: true })
     await writeFile(
@@ -135,7 +134,6 @@ describe("createLoop", () => {
       JSON.stringify({ providers: { default: "" }, knowledge: { git: "" }, repos: [] }, null, 2),
     )
     await writeFile(join(seed, envRel), "before\n")
-    await writeFile(join(seed, spectrumEnvRel), "legacy-spectrum-key\n")
     await run(["git", "init", "-b", "main"], seed)
     await run(["git", "add", "."], seed)
     await run(
@@ -178,9 +176,6 @@ describe("createLoop", () => {
       const env = await buildLoopEnv({ loopId: meta.id, driver: "alice", vault: "default" });
       if (env.ASDF_API_KEY !== "after-value") {
         throw new Error(\`expected refreshed env, got length \${env.ASDF_API_KEY?.length ?? -1}\`);
-      }
-      if (env.SPECTRUM_KEY !== "legacy-spectrum-key") {
-        throw new Error("expected legacy spectrum_online_key to be exposed as SPECTRUM_KEY");
       }
     `
     await run([process.execPath, "--eval", script], undefined, { LOOPAT_HOME: home })

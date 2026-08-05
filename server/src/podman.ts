@@ -69,14 +69,6 @@ import { setLoopPhase, getLoopPhase } from "./loop-status"
 
 const execFileP = promisify(execFile)
 
-const MODELCTL_CONFIG = `${JSON.stringify({
-  workspaces: {
-    test: "464482ce",
-    cicd: "670185ef",
-    prod: "33e6d810",
-  },
-}, null, 2)}\n`
-
 // ── Virtual paths (kept identical to bwrap era so AI doctrine still applies) ──
 export const V_LOOP = (id: string) => `/loopat/loop/${id}`
 export const V_LOOP_WORKDIR = (id: string) => `/loopat/loop/${id}/workdir`
@@ -453,17 +445,8 @@ export async function buildLoopEnv(opts: {
   const wCfg = await loadConfig()
   const resolved = pickProvider(pCfg, wCfg, [opts.providerOverride], true)
 
-  const vaultEnvs = { ...pCfg.vaultEnvs }
-  // modelctl's stable public contract uses SPECTRUM_KEY. Older internal
-  // personal repos store the same credential as `spectrum_online_key`; expose
-  // a compatibility alias at spawn without copying it into prompts or files.
-  // An explicitly configured SPECTRUM_KEY always wins.
-  if (!vaultEnvs.SPECTRUM_KEY && vaultEnvs.spectrum_online_key) {
-    vaultEnvs.SPECTRUM_KEY = vaultEnvs.spectrum_online_key
-  }
-
   const env: Record<string, string> = {
-    ...vaultEnvs,
+    ...pCfg.vaultEnvs,
     CLAUDE_CONFIG_DIR: V_LOOP_CLAUDE(opts.loopId),
   }
 
@@ -1386,24 +1369,6 @@ async function ensureHomeMountTargets(user: string, vault: string, loopId: strin
   }
 }
 
-/**
- * Seed modelctl's non-secret workspace aliases into the persistent loop HOME.
- * The whole HOME is bind-mounted over the image's /home/loopat, so a config
- * baked into the image would be hidden at runtime. Create it on the host upper
- * layer instead, while preserving any config the user already customized.
- */
-export async function ensureManagedModelctlConfig(loopId: string): Promise<void> {
-  const configDir = join(loopHomeUpper(loopId), ".modelctl")
-  const configPath = join(configDir, "config.json")
-  await mkdir(configDir, { recursive: true })
-  if (existsSync(configPath)) return
-  try {
-    await writeFile(configPath, MODELCTL_CONFIG, { flag: "wx", mode: 0o600 })
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error
-  }
-}
-
 // ── CNI orphan-lease GC (rootless podman 4 / host-local IPAM) ───────────────
 //
 // isStaleNetworkLeaseError + startContainerResilient (below) recover a SINGLE
@@ -1661,7 +1626,6 @@ export async function ensureContainer(opts: ContainerOptions, progress?: { onPro
   await mkdir(loopHomeUpper(opts.loopId), { recursive: true })
   await mkdir(join(loopHomeUpper(opts.loopId), ".claude", "plugins"), { recursive: true })
   await mkdir(join(loopHomeUpper(opts.loopId), ".local", "share"), { recursive: true })
-  await ensureManagedModelctlConfig(opts.loopId)
   await ensureHomeMountTargets(opts.createdBy, opts.vaultName?.trim() || DEFAULT_VAULT, opts.loopId)
   await mkdir(loopDir(opts.loopId), { recursive: true })
 

@@ -102,7 +102,7 @@ function bashSecretExposureDenial(input: unknown): string | null {
     /(?:\/home\/admin\/\.loopat\b|\/loopat\/context\/personal\/\.loopat\/vaults?\b|\/\.loopat\/(?:personal\/[^/]+\/)?vaults?\b)/i.test(command)
     || /\bspectrum_(?:online|dev)_key\b/i.test(command)
   ) {
-    return "Bash may not search or read credential vault paths. Use the injected SPECTRUM_KEY directly through modelctl."
+    return "Bash may not search or read credential vault paths. The selected vault must explicitly provide the documented credential to the configured diagnostic tool."
   }
   return null
 }
@@ -116,10 +116,17 @@ function ciArtifactAccessDenial(toolName: string, input: unknown): string | null
     return "CI report diagnosis may not read or write shared /tmp. Use the current loop's .loopat-ci/ directory for every report, parser and trace artifact."
   }
   if (/(?:\/home\/admin\/\.loopat\b|\/loopat\/context\/personal\/\.loopat\/vaults?\b|\/\.loopat\/(?:personal\/[^/]+\/)?vaults?\b)/i.test(value)) {
-    return "CI report diagnosis may not inspect credential vault paths. modelctl receives its credential from the injected environment."
+    return "CI report diagnosis may not inspect credential vault paths. The selected vault must explicitly provide modelctl's credential."
   }
   if (toolName === "Bash" && /(?:\.modelctl\/config\.json|modelctl\/release\/install\.sh|MODELCTL_INSTALL_DIR|MODELCTL_CHANNEL)/i.test(value)) {
-    return "CI report diagnosis may not install or reconfigure modelctl. The sandbox must provide the managed modelctl binary and configuration."
+    return "CI report diagnosis may not install or reconfigure modelctl. The active profile/toolchain must provide it explicitly; otherwise stop with a capability blocker."
+  }
+  if (
+    toolName === "Bash"
+    && /\bmodelctl\s+(?:trace|ci\s+view|runtime\s+view)\b/i.test(value)
+    && !/(?:^|\s)(?:--workspace|-w)(?:\s+|=)[^\s;&|]+/i.test(value)
+  ) {
+    return "CI report diagnosis must pass the report's exact workspace explicitly on every modelctl data query; global workspace aliases are not trusted."
   }
   return null
 }

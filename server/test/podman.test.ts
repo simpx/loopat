@@ -18,7 +18,6 @@ const {
   buildContainerEnv,
   buildPodmanCreateArgs,
   buildPodmanExecArgs,
-  ensureManagedModelctlConfig,
   containerName,
   V_LOOP_CLAUDE,
   V_LOOP_WORKDIR,
@@ -61,16 +60,6 @@ beforeAll(setupFixture)
 afterAll(() => rm(TEST_HOME, { recursive: true, force: true }))
 
 describe("buildVolumeMounts — core loop visibility", () => {
-  test("seeds modelctl aliases into the persistent HOME without overwriting user config", async () => {
-    const configPath = join(loopHomeUpper(LOOP_ID), ".modelctl", "config.json")
-    await ensureManagedModelctlConfig(LOOP_ID)
-    expect(JSON.parse(await Bun.file(configPath).text()).workspaces.cicd).toBe("670185ef")
-
-    await writeFile(configPath, '{"workspaces":{"custom":"kept"}}\n')
-    await ensureManagedModelctlConfig(LOOP_ID)
-    expect(JSON.parse(await Bun.file(configPath).text()).workspaces.custom).toBe("kept")
-  })
-
   test("loops/<id>/.claude is bound at V_LOOP_CLAUDE (rw)", async () => {
     const mounts = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER })
     const m = mounts.find((m) => m.src === loopClaudeDir(LOOP_ID) && m.dst === V_LOOP_CLAUDE(LOOP_ID))
