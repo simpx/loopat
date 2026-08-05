@@ -799,6 +799,15 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
     const ws = wsRef.current
     if (!ws || ws.readyState !== WebSocket.OPEN) return
     ws.send(JSON.stringify({ type: "provider_select", provider: name, source, ...(model ? { model } : {}) }))
+    // Drop the cached context usage from the OUTGOING model. Its maxTokens
+    // belongs to the old window (e.g. a [1m] model) and the server won't push
+    // a fresh context_usage on switch — only a `provider` message with the new
+    // contextWindow. Since the pie prefers contextUsage.maxTokens over
+    // provider.contextWindow (Composer), a stale 1M would stick until the next
+    // turn. Clearing here mirrors the reconnect path (setContextUsage(null))
+    // so the pie falls back to the freshly-broadcast provider window until the
+    // next settled measurement re-seeds it.
+    setContextUsage(null)
   }, [])
 
   const clearContext = useCallback(() => {
