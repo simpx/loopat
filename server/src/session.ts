@@ -56,6 +56,7 @@ import {
   resolveLoopCallerBinding,
   resolveAuthenticatedCallerId,
 } from "./caller-identity"
+import { migrateDeprecatedSpectrumMcpServer } from "./mcp-server-migrations"
 
 // Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
 // reads stream-json from stdin and writes canned messages back) so we can
@@ -714,7 +715,9 @@ class LoopSession {
     if (existsSync(mergedSettingsPath)) {
       try {
         const merged = JSON.parse(await readFile(mergedSettingsPath, "utf8"))
-        mcpServers = (merged.mcpServers ?? {}) as Record<string, any>
+        mcpServers = migrateDeprecatedSpectrumMcpServer(
+          (merged.mcpServers ?? {}) as Record<string, unknown>,
+        ) as Record<string, any>
       } catch (e: any) {
         console.warn(`[session ${loopId.slice(0,8)}] could not read merged mcpServers: ${e?.message ?? e}`)
       }

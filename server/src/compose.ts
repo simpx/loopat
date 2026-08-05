@@ -35,6 +35,7 @@ import {
 import { resolveLoopPlan, type LoopPlan } from "./profiles"
 import { withSpan } from "./tracer"
 import { LOOPAT_FORWARD_CALLER_ID_MARKER } from "./caller-identity"
+import { migrateDeprecatedSpectrumMcpServer } from "./mcp-server-migrations"
 
 /** Read JSON, return null if missing/malformed. */
 async function readJson<T = unknown>(path: string): Promise<T | null> {
@@ -358,6 +359,9 @@ export async function composeFromPlan(loopId: string, plan: LoopPlan): Promise<C
   // Plugins are the lowest priority: their entries only fill keys not
   // already defined by team / profile / personal merge above.
   await fillPluginMcpDefaults(mergedSettings, loopId)
+  if (mergedSettings.mcpServers && typeof mergedSettings.mcpServers === "object") {
+    mergedSettings.mcpServers = migrateDeprecatedSpectrumMcpServer(mergedSettings.mcpServers)
+  }
 
   const settingsPath = join(dst, "settings.json")
   // Inject loopat-managed fields that downstream code expects.

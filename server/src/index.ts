@@ -100,6 +100,7 @@ import {
   createOAuthUser,
 } from "./auth"
 import { getExternalAuth } from "./git-host"
+import { migrateDeprecatedSpectrumMcpServer } from "./mcp-server-migrations"
 import { getCookie } from "hono/cookie"
 
 const execFileP = promisify(execFile)
@@ -1060,6 +1061,8 @@ app.get("/api/mcp-servers", requireAuth, async (c) => {
       }
     }
   }
+
+  mcpServers = migrateDeprecatedSpectrumMcpServer(mcpServers) as Record<string, any>
 
   const envs = await loadVaultEnvs(userId, DEFAULT_VAULT)
 

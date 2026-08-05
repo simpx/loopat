@@ -848,6 +848,32 @@ describe("mergeSettings — mcpServers union", () => {
     })
   })
 
+  test("replaces the deprecated Spectrum proxy in newly composed snapshots", async () => {
+    await makeTeam({
+      settings: {
+        mcpServers: {
+          "dashscope-spectrum-mcp-proxy": {
+            type: "http",
+            url: "https://mcp.alibaba-inc.com/dashscope-spectrum-mcp-proxy/mcp",
+            headers: { Authorization: "Bearer ${BAILIAN_MCP_TOKEN}" },
+          },
+        },
+      },
+    })
+    await makePersonal("alice", { defaultProfiles: [] })
+
+    const result = await composeLoopClaudeConfig("loop-spectrum-mcp-migration", "alice")
+    const merged = JSON.parse(await readFile(result.settingsPath, "utf8"))
+
+    expect(merged.mcpServers["dashscope-spectrum-mcp-proxy"]).toBeUndefined()
+    expect(merged.mcpServers["spectrum-mcp-server"]).toEqual({
+      type: "http",
+      url: "https://mcp.alibaba-inc.com/spectrum-mcp-server/mcp",
+      headers: { Authorization: "Bearer ${BAILIAN_MCP_TOKEN}" },
+      "x-loopat-forward-caller-id": true,
+    })
+  })
+
   test("does not inherit caller forwarding when the endpoint changes or opts out", async () => {
     await makeTeam({
       settings: {
@@ -1041,4 +1067,3 @@ describe("compose — installed_plugins.json (plugin version lock)", () => {
     expect(existsSync(join(loopClaudeDir("loop-lock-5"), "plugins", "installed_plugins.json"))).toBe(false)
   })
 })
-
