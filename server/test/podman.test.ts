@@ -67,18 +67,29 @@ afterAll(() => rm(TEST_HOME, { recursive: true, force: true }))
 
 describe("buildVolumeMounts — core loop visibility", () => {
   test("managed modelctl config is credential-free and requires an explicit workspace", async () => {
-    const path = await ensureManagedModelctlConfig()
+    const path = await ensureManagedModelctlConfig("670185ef")
     const config = JSON.parse(await readFile(path, "utf8"))
     const mode = (await stat(path)).mode & 0o777
 
     expect(config.key).toBeUndefined()
-    expect(config.workspaces).toEqual({ "loopat-explicit-workspace-required": "" })
+    expect(config.workspaces).toEqual({ "670185ef": "670185ef" })
     expect(mode).toBe(0o600)
+  })
+
+  test("managed modelctl keeps concurrent report workspaces isolated", async () => {
+    const [firstPath, secondPath] = await Promise.all([
+      ensureManagedModelctlConfig("670185ef"),
+      ensureManagedModelctlConfig("33e6d810"),
+    ])
+
+    expect(firstPath).not.toBe(secondPath)
+    expect(JSON.parse(await readFile(firstPath, "utf8")).workspaces).toEqual({ "670185ef": "670185ef" })
+    expect(JSON.parse(await readFile(secondPath, "utf8")).workspaces).toEqual({ "33e6d810": "33e6d810" })
   })
 
   test("mounts modelctl only for routed CI-report containers", async () => {
     const ordinary = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER })
-    const ci = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER, managedModelctl: true })
+    const ci = await buildVolumeMounts({ loopId: LOOP_ID, createdBy: USER, managedModelctl: true, managedModelctlWorkspaceId: "670185ef" })
 
     expect(ordinary.find((m) => m.dst === MANAGED_MODELCTL_CONTAINER_PATH)).toBeUndefined()
     expect(ci.find((m) => m.dst === MANAGED_MODELCTL_CONTAINER_PATH)).toEqual({
@@ -88,7 +99,7 @@ describe("buildVolumeMounts — core loop visibility", () => {
     })
     expect(ordinary.find((m) => m.dst === join(V_HOME(USER), ".modelctl", "config.json"))).toBeUndefined()
     expect(ci.at(-1)).toEqual({
-      src: managedModelctlConfigPath(),
+      src: managedModelctlConfigPath("670185ef"),
       dst: join(V_HOME(USER), ".modelctl", "config.json"),
       ro: true,
     })

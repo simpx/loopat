@@ -57,7 +57,7 @@ import {
   resolveAuthenticatedCallerId,
 } from "./caller-identity"
 import { migrateDeprecatedSpectrumMcpServer } from "./mcp-server-migrations"
-import { A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE } from "./managed-modelctl"
+import { A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE, isManagedModelctlWorkspaceId } from "./managed-modelctl"
 
 // Tests override LOOPAT_CLAUDE_BIN to point at a mock binary (a script that
 // reads stream-json from stdin and writes canned messages back) so we can
@@ -694,6 +694,12 @@ class LoopSession {
     const loopId = this.id
     const a2aRestricted = meta.metadata?.a2a_restricted === true
     const ciReportToolchain = meta.metadata?.a2a_scenario_id === "ci_report"
+    const ciReportWorkspaceId = isManagedModelctlWorkspaceId(meta.metadata?.a2a_ci_workspace_id)
+      ? meta.metadata.a2a_ci_workspace_id
+      : undefined
+    if (ciReportToolchain && !ciReportWorkspaceId) {
+      throw new Error(`${A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE}:reason=workspace_missing`)
+    }
 
     // Compose runs ONCE at loop creation (loops.ts:createLoop). At spawn we
     // only re-compose if the snapshot is missing — this happens for loops
@@ -869,6 +875,7 @@ class LoopSession {
       repo: meta.repo,
       extraEnv: baseLoopEnv,
       managedModelctl: ciReportToolchain,
+      managedModelctlWorkspaceId: ciReportToolchain ? ciReportWorkspaceId : undefined,
       ephemeralPorts: loopEphemeralPorts(meta),
       ipWaitMs,
     }, {

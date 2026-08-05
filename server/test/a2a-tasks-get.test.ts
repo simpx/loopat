@@ -185,6 +185,7 @@ test("CI toolchain preflight failure is forwarded but remains a failed Aone task
     const final = events.at(-1).result
 
     expect(createBody.metadata.a2a_scenario_id).toBe("ci_report")
+    expect(createBody.metadata.a2a_ci_workspace_id).toBe("670185ef")
     expect(final.kind).toBe("status-update")
     expect(final.status.state).toBe("failed")
     expect(final.status.message.parts[0].text).toContain("未能准备 modelctl")
