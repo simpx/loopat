@@ -71,8 +71,10 @@ import {
   ensureManagedModelctlBinary,
   ensureManagedModelctlConfig,
   isManagedModelctlWorkspaceId,
+  managedCiTraceRunnerPath,
   managedModelctlBinaryPath,
   managedModelctlConfigPath,
+  MANAGED_CI_TRACE_RUNNER_CONTAINER_PATH,
   MANAGED_MODELCTL_CONTAINER_PATH,
 } from "./managed-modelctl"
 
@@ -431,6 +433,11 @@ export async function buildVolumeMounts(opts: ContainerOptions): Promise<VolumeM
     if (!isManagedModelctlWorkspaceId(opts.managedModelctlWorkspaceId)) {
       throw new Error("managed modelctl requires a valid report workspace id")
     }
+    mounts.push({
+      src: managedCiTraceRunnerPath(),
+      dst: MANAGED_CI_TRACE_RUNNER_CONTAINER_PATH,
+      ro: true,
+    })
     mounts.push({
       src: managedModelctlConfigPath(opts.managedModelctlWorkspaceId),
       dst: join(virtualHome, ".modelctl", "config.json"),

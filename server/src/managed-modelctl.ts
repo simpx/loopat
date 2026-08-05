@@ -2,10 +2,11 @@ import { createHash, randomUUID } from "node:crypto"
 import { existsSync } from "node:fs"
 import { chmod, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
-import { LOOPAT_HOME } from "./paths"
+import { LOOPAT_HOME, LOOPAT_INSTALL_DIR } from "./paths"
 
 export const MANAGED_MODELCTL_VERSION = "v1.0.0"
 export const MANAGED_MODELCTL_CONTAINER_PATH = "/usr/local/bin/modelctl"
+export const MANAGED_CI_TRACE_RUNNER_CONTAINER_PATH = "/usr/local/bin/loopat-ci-trace-plan"
 export const A2A_CI_TOOLCHAIN_UNAVAILABLE_CODE = "A2A_CI_TOOLCHAIN_UNAVAILABLE"
 
 // modelctl v1 resolves every --workspace argument through config.workspaces,
@@ -38,6 +39,10 @@ function modelctlArch(): "amd64" | "arm64" {
 
 export function managedModelctlBinaryPath(): string {
   return join(LOOPAT_HOME, "cache", "managed-tools", "modelctl", MANAGED_MODELCTL_VERSION, modelctlArch(), "modelctl")
+}
+
+export function managedCiTraceRunnerPath(): string {
+  return join(LOOPAT_INSTALL_DIR, "server", "tools", "ci_trace_plan_runner.py")
 }
 
 export function managedModelctlConfigPath(workspaceId: string): string {

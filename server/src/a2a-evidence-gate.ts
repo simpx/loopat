@@ -103,6 +103,8 @@ const CI_EXPLICIT_UNCERTAINTY_RE = /(?:无法|不能|不可|不足以|证据不�
 const CI_FAMILY_META_RE = /DIAGNOSTIC_FAMILY_META:\s*total=(\d+)/gi
 const CI_TRACE_META_RE = /TRACE_PLAN_META:\s*planned=(\d+);\s*batches=(\d+);\s*untraceable=(\d+)/gi
 const CI_TRACE_BATCH_RE = /TRACE_BATCH_RESULT:\s*batch=(\d+);\s*executed=(\d+);\s*failed=(\d+);\s*ids=([^\n\r]+)/gi
+const CI_TRACE_RUNNER_RESULT_RE = /TRACE_REQUEST_RESULT:\s*request_id=([0-9a-f-]{36});\s*status=(executed|failed);\s*artifact=([^\n\r;]+)/gi
+const CI_TRACE_RUNNER_COMMAND_RE = /^\/usr\/local\/bin\/loopat-ci-trace-plan\s+--summary\s+\.loopat-ci\/parser_output\.json\s+--workspace\s+[A-Za-z0-9][A-Za-z0-9_-]{3,127}\s+--output-dir\s+\.loopat-ci\s*$/
 const CI_TRACE_COVERAGE_RE = /TRACE_PLAN_COVERAGE:\s*executed=(\d+);\s*planned=(\d+);\s*untraceable=(\d+);\s*failed=(\d+)/i
 const CI_ROOT_DENOMINATOR_RE = /ROOT_CAUSE_DENOMINATOR:\s*confirmed_root=(\d+);\s*boundary_only=(\d+);\s*unknown=(\d+);\s*untraced=(\d+);\s*total=(\d+)/i
 const GENERIC_TECHNICAL_IDENTIFIERS = new Set([
@@ -509,8 +511,13 @@ function summarizeCiEvidence(records: ToolEvidence[]): CiEvidence {
   const inputs = records.map((record) => safeString(record.input)).join("\n")
   const invokedRequestIds = new Set<string>()
   for (const record of records) {
-    for (const match of commandInput(record).matchAll(/\bmodelctl\s+trace\s+([0-9a-f-]{36})\b/gi)) {
+    for (const match of commandInput(record).matchAll(/\bmodelctl(?:\s+(?:-w|--workspace)\s+\S+)?\s+trace\s+([0-9a-f-]{36})\b/gi)) {
       invokedRequestIds.add(match[1].toLowerCase())
+    }
+    if (CI_TRACE_RUNNER_COMMAND_RE.test(commandInput(record)) && record.ok) {
+      for (const match of safeString(record.output).matchAll(new RegExp(CI_TRACE_RUNNER_RESULT_RE.source, "gi"))) {
+        if (match[2].toLowerCase() === "executed") invokedRequestIds.add(match[1].toLowerCase())
+      }
     }
   }
   const familyCount = lastNumberMatch(outputs, new RegExp(CI_FAMILY_META_RE.source, "gi"))
