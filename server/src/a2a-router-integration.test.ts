@@ -222,6 +222,37 @@ describe("prepareA2ATurn", () => {
     expect(prepared.text).toContain("Execution template: request diagnosis")
   })
 
+  test("prepares a short 研小喵 new-gateway request with the APIG evidence contract", () => {
+    const id = "971e4a78-5618-9fe6-b24f-ad48c6fe4b3c"
+    const prepared = prepareA2ATurn({
+      text: `诊断北京 openmind request_id=${id}`,
+      source: "aone-ai",
+      skillId: "request_diagnose",
+      cardName: "Bailian-SRE",
+      importParts: [],
+    }, {
+      a2aRouterEnabled: true,
+      a2aRouterRolloutPercent: 100,
+      profiles: ["sre"],
+    })
+
+    expect(prepared.routing).toMatchObject({ routed: true, intent: "request_diagnosis" })
+    expect(prepared.route?.scenarioId).toBe("model_gateway_apig")
+    expect(prepared.route?.params).toMatchObject({
+      requestIds: [id],
+      models: [],
+      regions: ["cn-beijing"],
+      gatewayAccount: "openmind",
+    })
+    expect(prepared.route?.executionPolicy?.requiredInitialToolCapability).toBe("trace_request")
+    expect(prepared.route?.executionPolicy?.allowedToolCapabilities).toContain("sls_query")
+    expect(prepared.text).toContain("openmind maps to the Beijing account")
+    expect(prepared.text).toContain("model-gateway-apig.md")
+    expect(prepared.text).toContain("apig-access-log")
+    expect(prepared.text).toContain("apig-plugin-log")
+    expect(prepared.text).not.toContain("Execution template: request diagnosis\n")
+  })
+
   test("enforces the US UniTrace boundary outside rollout and router eligibility", () => {
     const id = "b4f287bb-9256-4bcc-af2b-37b4f55c79ab"
     const text = `检查美国站点请求 ${id} 的接入参数\nregion: us`

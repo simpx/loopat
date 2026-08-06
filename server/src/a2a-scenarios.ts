@@ -18,6 +18,7 @@ export type A2AScenarioId =
   | "ci_report"
   | "us_request"
   | "bailian_unified"
+  | "model_gateway_apig"
   | "ptu_overflow"
   | "model_availability"
   | "request_diagnosis"
@@ -40,6 +41,7 @@ export const A2A_SCENARIOS = {
   ci_report: { id: "ci_report", forcedBoundary: true, decisionMode: "evidence_priority" },
   us_request: { id: "us_request", forcedBoundary: true, decisionMode: "evidence_priority" },
   bailian_unified: { id: "bailian_unified", forcedBoundary: true, decisionMode: "agent" },
+  model_gateway_apig: { id: "model_gateway_apig", forcedBoundary: false, decisionMode: "evidence_priority" },
   ptu_overflow: { id: "ptu_overflow", forcedBoundary: false, decisionMode: "evidence_priority" },
   model_availability: { id: "model_availability", forcedBoundary: false, decisionMode: "agent" },
   request_diagnosis: { id: "request_diagnosis", forcedBoundary: false, decisionMode: "agent" },
@@ -58,12 +60,17 @@ export function isA2AScenarioId(value: unknown): value is A2AScenarioId {
 
 export function resolveA2AScenarioId(
   intent: A2AExecutionIntent,
-  boundaries: { usUnitraceOnly: boolean; bailianUnifiedDiagnosis: boolean },
+  boundaries: {
+    usUnitraceOnly: boolean
+    bailianUnifiedDiagnosis: boolean
+    modelGatewayApig?: boolean
+  },
 ): A2AScenarioId {
   // Boundary signals take precedence over intent. The two remaining aliases
   // keep public intent names separate from stable execution-policy identities.
   if (boundaries.usUnitraceOnly) return "us_request"
   if (boundaries.bailianUnifiedDiagnosis) return "bailian_unified"
+  if (boundaries.modelGatewayApig) return "model_gateway_apig"
   if (intent === "ci_report_diagnosis") return "ci_report"
   if (intent === "quota_request_diagnosis") return "ptu_overflow"
   return intent
