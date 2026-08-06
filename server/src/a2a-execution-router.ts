@@ -142,6 +142,7 @@ const CUSTOMER_SUPPORT_SKILLS = new Set([
 
 const BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID = "bailian_app_mcp_agent_diagnose"
 const MODEL_GATEWAY_APIG_KNOWLEDGE_PATH = "/loopat/context/knowledge/docs/troubleshoot/model-gateway-apig.md"
+const MODEL_GATEWAY_SLS_KNOWLEDGE_PATH = "/loopat/context/knowledge/docs/sls.md"
 const BAILIAN_UNIFIED_CATEGORY_RE = /^\s*-\s*category\s*:\s*(?:application|workflow|agent(?:1\.0|2\.0)?|mcp)\s*$/im
 const BAILIAN_UNIFIED_COMPONENT_RE = /(?:百炼\s*应用|百炼\s*(?:workflow|工作流|agent(?:\s*[12]\.0)?|mcp)|(?:workflow|工作流|agent\s*[12]\.0|mcp).{0,16}(?:排查|诊断|问题)|(?:排查|诊断).{0,16}(?:workflow|工作流|agent\s*[12]\.0|mcp))/i
 
@@ -822,12 +823,15 @@ const MODEL_GATEWAY_APIG_TEMPLATE = `
 Execution template: new model gateway APIG request diagnosis
 0. The extracted gatewayAccount is an Alibaba Cloud account alias, never an environment or model name. openmind maps to the Beijing account and daschscope-intl maps to the Singapore account. Do not compare either account alias with Trace model.name.
 1. Call spectrum-mcp trace_request first with fast_mode=false and merge_log=true. Use Trace only to establish the request time, region and any directly observed status. A legacy MSE row or response_code_details=via_upstream is not the new-gateway root cause and must not end the diagnosis.
-2. Immediately after Trace, Read ${MODEL_GATEWAY_APIG_KNOWLEDGE_PATH} exactly once. Its account-to-region/Project/Logstore routing table and evidence rules are authoritative. Do not Grep for alternatives and do not read another knowledge file.
-3. Derive a narrow time window from the verified Trace request time. Then query the matching account's apig-access-log by exact request_id. For a 4xx or 5xx, also query apig-plugin-log by the same request_id; query task or usage only when access/plugin evidence leaves one specifically named fact unresolved.
-4. Do not substitute dashscope-all-region-prod/ds-api-req, ds-ms-error or ds-ms-info for the documented APIG Project. A zero match in those traditional stores is not evidence that a new-gateway request is absent. Do not fall back to an MSE gateway unless its Project was explicitly supplied or registered by the curated knowledge.
-5. For HTTP 429, distinguish gateway policy rejection from upstream/model rejection only with access plus plugin/upstream evidence. via_upstream alone proves only passthrough. For 401/403, use the documented dsgw-auth evidence and redact credentials. For 5xx, preserve the documented upstream error semantics instead of collapsing it to InternalError.
-6. A regression oracle in knowledge is an expected result, not current-turn evidence. State the oracle only as pass/fail comparison after the live APIG queries independently support or contradict it.
-7. Return one concise conclusion, the two or three decisive evidence bullets, and one action. Never claim that openmind or daschscope-intl is an environment or model name.
+2. Immediately after Trace, Read ${MODEL_GATEWAY_APIG_KNOWLEDGE_PATH} exactly once for the evidence rules, then Read ${MODEL_GATEWAY_SLS_KNOWLEDGE_PATH} exactly once for the account-to-region/Project/Logstore table under "new model gateway (APIG) logs". These are the only two permitted knowledge reads. Do not Grep for alternatives and do not read another knowledge file.
+3. Exact-request mode needs only gatewayAccount plus request_id from the caller: derive a narrow time window from Trace, and use UID found in the matching access row only as a cross-check. Project type is required only if a usage query is actually needed. Do not stop merely because the caller omitted UID, a clock range or TokenPlan/general-gateway type.
+4. Query the matching account's apig-access-log by exact request_id. For every 4xx or 5xx, also query apig-plugin-log by the same request_id; query task or usage only when access/plugin evidence leaves one specifically named fact unresolved. A generic Trace error is not a substitute for these live APIG queries.
+5. Do not substitute dashscope-all-region-prod/ds-api-req, ds-ms-error or ds-ms-info for the documented APIG Project. A zero match in those traditional stores is not evidence that a new-gateway request is absent. Do not fall back to an MSE gateway unless its Project was explicitly supplied or registered by the curated knowledge.
+6. For HTTP 429, distinguish gateway policy rejection from upstream/model rejection only with access plus plugin/upstream evidence. via_upstream alone proves only passthrough. For 5xx, preserve the documented upstream error semantics instead of collapsing it to InternalError.
+7. For HTTP 401, the live dsgw-auth/plugin evidence must distinguish an unsupported legacy v1 key with no matching authentication configuration from an ordinary malformed, deleted or disabled key. Generic invalid_api_key or "key not found" evidence is not an exact root cause. Never return a key, key id or key fingerprint.
+8. For HTTP 403, the live dsgw-auth/plugin evidence must separately verify required TokenPlan project/team membership and authorization for the requested model. Generic AccessDenied.Unpurchased or "package does not cover the model" evidence identifies only the permission layer and is not an exact root cause. In the final answer, translate internal implementation names into customer-actionable permission language.
+9. A regression oracle in knowledge is an expected result, not current-turn evidence. State the oracle only as pass/fail comparison after the live APIG queries independently support or contradict it.
+10. Return one concise conclusion, the two or three decisive evidence bullets, and one action. Never claim that openmind or daschscope-intl is an environment or model name.
 ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `
 
@@ -876,8 +880,8 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     : templateFor(route.intent, route.audience)
   const toolGuidance = modelGatewayApig
     ? [
-        "Use Spectrum MCP trace_request and sls_query plus one exact read of the curated model-gateway APIG knowledge file. Do not invoke Skill plugins, alert parsing, CI, code search or web/documentation tools.",
-        "If Spectrum MCP, sls_query or the curated APIG knowledge file is unavailable, report that exact blocker and stop without substituting traditional gateway logs.",
+        "Use Spectrum MCP trace_request and sls_query plus exactly two knowledge reads: the curated model-gateway APIG diagnosis file and the SLS routing registry. Do not invoke Skill plugins, alert parsing, CI, code search or web/documentation tools.",
+        "If Spectrum MCP, sls_query or either required knowledge file is unavailable, report that exact blocker and stop without substituting traditional gateway logs.",
       ].join("\n")
     : bailianUnifiedDiagnosis
     ? [
@@ -890,7 +894,7 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     : bailianUnifiedDiagnosis
     ? "Consume Spectrum MCP results directly from the tool response. Filesystem result inspection is disabled for this skill; narrow oversized evidence with fast uni_trace plus one specifically justified sls_query."
     : modelGatewayApig
-    ? `Trace is only the clock/topology preflight for this scenario. If its result is saved, use at most one jq projection over the current-loop result to extract request time, region, node status and log count. Do not inspect individual MSE log rows before the APIG queries, and do not run shell commands to announce another tool call. The separate knowledge budget permits exactly one Read of ${MODEL_GATEWAY_APIG_KNOWLEDGE_PATH}.`
+    ? `Trace is only the clock/topology preflight for this scenario. If its result is saved, use at most one jq projection over the current-loop result to extract request time, region, node status and log count. Do not inspect individual MSE log rows before the APIG queries, and do not run shell commands to announce another tool call. The separate knowledge budget permits exactly two Read calls: one for ${MODEL_GATEWAY_APIG_KNOWLEDGE_PATH}, then one for ${MODEL_GATEWAY_SLS_KNOWLEDGE_PATH}.`
     : route.scenarioId === "ptu_overflow" && route.audience !== "customer"
     ? `Use trace_request, ds-api-req and ds-ms-access (both via sls_query) as the data sources for this route. Each may be called at most once; afterwards read only from SDK-saved tool-result files. If a result is too large, inspect with jq: first projection extracts node index, status, app.name, model, ptu-/tpm- identifiers, fallback_retry_count, fallback_service_id, retried_status_name and overflow_strategy across all three sources; second query drills into the fallback_retry_count>0 row for throttling/error details. Do not probe count or keys separately, and do not retry Read on oversized one-line JSON. Read budget: exactly 2 calls; stop after the second even if fields are null. If fallback_retry_count, overflow_strategy or retried_status_name remain unavailable, return cannot confirm and name the missing fields. Bash may not run Python, redirects, background commands or access other paths.`
     : `If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
@@ -1029,7 +1033,7 @@ function executionPolicyFor(
     maxToolResultReadCalls: bailianUnifiedDiagnosis ? 0 : modelGatewayApig ? 1 : 2,
     knowledgeReadOnly: modelGatewayApig || intent === "request_diagnosis" || intent === "quota_request_diagnosis" || mixed,
     maxKnowledgeReadCalls: modelGatewayApig
-      ? 1
+      ? 2
       : intent === "request_diagnosis" || intent === "quota_request_diagnosis" || mixed
       ? 2
       : 0,

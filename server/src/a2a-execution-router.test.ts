@@ -155,17 +155,42 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: false, merge_log: true })
     expect(route.executionPolicy?.allowedToolCapabilities).toContain("sls_query")
     expect(route.executionPolicy?.knowledgeReadOnly).toBe(true)
-    expect(route.executionPolicy?.maxKnowledgeReadCalls).toBe(1)
+    expect(route.executionPolicy?.maxKnowledgeReadCalls).toBe(2)
     expect(route.executionPolicy?.maxToolResultReadCalls).toBe(1)
     expect(route.prompt).toContain("Execution template: new model gateway APIG request diagnosis")
     expect(route.prompt).toContain("openmind maps to the Beijing account")
     expect(route.prompt).toContain("/loopat/context/knowledge/docs/troubleshoot/model-gateway-apig.md")
-    expect(route.prompt).toContain("query the matching account's apig-access-log")
+    expect(route.prompt).toContain("/loopat/context/knowledge/docs/sls.md")
+    expect(route.prompt).toContain("Exact-request mode needs only gatewayAccount plus request_id")
+    expect(route.prompt).toContain("Query the matching account's apig-access-log")
     expect(route.prompt).toContain("also query apig-plugin-log")
     expect(route.prompt).toContain("Do not substitute dashscope-all-region-prod/ds-api-req")
     expect(route.prompt).toContain("via_upstream alone proves only passthrough")
+    expect(route.prompt).toContain("unsupported legacy v1 key")
+    expect(route.prompt).toContain("TokenPlan project/team membership")
+    expect(route.prompt).toContain("Generic AccessDenied.Unpurchased")
     expect(route.prompt).toContain("never an environment or model name")
     expect(route.prompt).not.toContain("at most three successful exact-field SLS queries total")
+  })
+
+  test("requires live dsgw-auth evidence for APIG 401 and 403 instead of generic Trace labels", () => {
+    for (const id of [
+      "53a50d7d-95ec-449c-8ba9-d20b31ee3226",
+      "ce6ecbcc-d246-4b65-bdbc-d01b65f06673",
+    ]) {
+      const route = routeA2ATurn(`诊断北京 openmind request_id=${id}`, {
+        skillId: "request_diagnose",
+        cardName: "Bailian-SRE",
+        profiles: ["sre"],
+      })
+
+      expect(route.scenarioId).toBe("model_gateway_apig")
+      expect(route.executionPolicy?.maxKnowledgeReadCalls).toBe(2)
+      expect(route.prompt).toContain("live dsgw-auth/plugin evidence")
+      expect(route.prompt).toContain("Generic invalid_api_key")
+      expect(route.prompt).toContain("Generic AccessDenied.Unpurchased")
+      expect(route.prompt).toContain("not an exact root cause")
+    }
   })
 
   test("routes Singapore daschscope-intl requests through the APIG workflow", () => {
