@@ -50,6 +50,7 @@ const A2A_DIAGNOSTIC_TIME_ZONE = "Asia/Shanghai"
 const DEFAULT_SLS_PROJECT = "dashscope-all-region-prod"
 const DEFAULT_SLS_REGION = "cn-beijing"
 const API_REQUEST_LOGSTORE = "ds-api-req"
+const MODEL_SERVICE_ACCESS_LOGSTORE = "ds-ms-access"
 const MODEL_SERVICE_ERROR_LOGSTORE = "ds-ms-error"
 const MODEL_SERVICE_INFO_LOGSTORE = "ds-ms-info"
 const CI_REPORT_URL_RE = /https?:\/\/dashscope-spectrum\.alibaba-inc\.com\/console\/devops\/ci-summary\/detail\?[^\s<>"']+/gi
@@ -669,15 +670,16 @@ ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 Execution template: per-request PTU, quota and shared-pool diagnosis
 0. Trace-first: for every request_id / x-request-id, first call spectrum-mcp trace_request (fast_mode=true, merge_log=true). UUID format is valid input. Use Trace to establish topology and request time, and identify whether the request hit a PTU deployment (deployment name contains ptu-/tpm- or x-dashscope-inner-model-type=PTU_BASE_MODEL_FOR_USER).
 1. After Trace, make one spectrum-mcp sls_query: project=${DEFAULT_SLS_PROJECT}, region=${DEFAULT_SLS_REGION}, logstore=${API_REQUEST_LOGSTORE}, limit=20, reverse=true. Query must be exactly: request_id: "<current-id>" AND NOT replicated: "true" AND NOT replicated_v2: "true". Do not use full-text variants, SQL aggregation, another logstore or another region. Always include from_epoch/to_epoch: server derives a narrow window from verified Trace span time when available, otherwise enforces 14-day maximum window. Never omit or replace these bounds.
-2. Use ds-api-req PTU rows as the decision source: x-dashscope-inner-model-type=PTU_BASE_MODEL_FOR_USER confirms PTU; fallback_retry_count>0 confirms overflow; all matching PTU rows with fallback_retry_count=0 confirms no overflow. fallback_service_id identifies the public-pool target. A similarly named counter in Trace is not decisive. overflow_strategy is NOT a ds-api-req top-level field — read it from ds-ms-access ds_header_attributes or gateway-layer x-dashscope-inner-flow-control-meta nested JSON (path: x-dashscope-inner-model-meta.ptu_limit.overflow_strategy); if absent, report as "unknown".
-3. Classify by overflow_strategy + fallback state:
+2. Make one spectrum-mcp sls_query against ${MODEL_SERVICE_ACCESS_LOGSTORE}: project=${DEFAULT_SLS_PROJECT}, region=${DEFAULT_SLS_REGION}, logstore=${MODEL_SERVICE_ACCESS_LOGSTORE}, limit=20, reverse=true. Query must be exactly: request_id: "<current-id>" AND NOT replicated: "true" AND NOT replicated_v2: "true". Use the same from_epoch/to_epoch window as step 1. Extract overflow_strategy from ds_header_attributes (path: x-dashscope-inner-model-meta.ptu_limit.overflow_strategy); if absent, report as "unknown".
+3. Use ds-api-req PTU rows as the decision source: x-dashscope-inner-model-type=PTU_BASE_MODEL_FOR_USER confirms PTU; fallback_retry_count>0 confirms overflow; all matching PTU rows with fallback_retry_count=0 confirms no overflow. fallback_service_id identifies the public-pool target. A similarly named counter in Trace is not decisive. overflow_strategy comes from the ${MODEL_SERVICE_ACCESS_LOGSTORE} query in step 2; do not look for it in ds-api-req.
+4. Classify by overflow_strategy + fallback state:
    - disable + fallback=0 → normal
    - disable + fallback>0 → abnormal (config/routing violation)
    - enable + fallback=0 → normal (capacity sufficient)
    - enable + fallback>0 → sub-classify by retried_status_name: Throttling.* = normal capacity overflow; InternalError.* = abnormal (deployment issue); InvalidParameter.* = usage constraint
    retried_status_* describes the PTU-side rejection, not the public-pool result; if final status≠200, analyze public-pool failure separately.
-4. Return one of: confirmed overflow, confirmed no overflow, or cannot confirm. Cite fallback_retry_count, fallback_service_id, retried_status_code/name, and overflow_strategy from the decisive row. If ds-api-req PTU rows are missing or incomplete, keep conclusion as "cannot confirm" and state the specific missing field.
-5. When overflow is confirmed, provide recommendation by root-cause attribution:
+5. Return one of: confirmed overflow, confirmed no overflow, or cannot confirm. Cite fallback_retry_count, fallback_service_id, retried_status_code/name, and overflow_strategy from the decisive row. If ds-api-req PTU rows are missing or incomplete, keep conclusion as "cannot confirm" and state the specific missing field.
+6. When overflow is confirmed, provide recommendation by root-cause attribution:
    - User quota (Throttling.UserInputToken/UserOutputToken) → advise customer: increase purchased PTU capacity / optimize usage (shorten input, stagger requests, reduce concurrency)
    - Internal error (InternalError.*) → advise R&D: provide investigation direction
 ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
@@ -1025,7 +1027,7 @@ function executionPolicyFor(
     allowedMcpPrefixes: [],
     toolResultReadOnly: true,
     maxToolResultReadCalls: bailianUnifiedDiagnosis ? 0 : modelGatewayApig ? 1 : 2,
-    knowledgeReadOnly: modelGatewayApig || intent === "request_diagnosis" || mixed,
+    knowledgeReadOnly: modelGatewayApig || intent === "request_diagnosis" || intent === "quota_request_diagnosis" || mixed,
     maxKnowledgeReadCalls: modelGatewayApig
       ? 1
       : intent === "request_diagnosis" || intent === "quota_request_diagnosis" || mixed
