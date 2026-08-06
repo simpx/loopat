@@ -9,6 +9,7 @@ export type { A2AExecutionIntent, A2AScenarioId } from "./a2a-scenarios"
 
 export type A2AExecutionAudience = "internal" | "customer" | "default"
 export type A2AExecutionProfile = "sre-diagnostics" | "customer-support-diagnostics" | "general"
+export type ModelGatewayAccount = "openmind" | "daschscope-intl"
 
 export type A2AExecutionRoute = {
   scenarioId: A2AScenarioId
@@ -28,6 +29,7 @@ export type A2AExecutionRoute = {
     requestedFields?: string[]
     ciReportUrl?: string
     ciReportFile?: string
+    gatewayAccount?: ModelGatewayAccount
   }
   missingParams: string[]
   executionPolicy?: TurnExecutionPolicy
@@ -138,11 +140,18 @@ const CUSTOMER_SUPPORT_SKILLS = new Set([
 ])
 
 const BAILIAN_UNIFIED_DIAGNOSIS_SKILL_ID = "bailian_app_mcp_agent_diagnose"
+const MODEL_GATEWAY_APIG_KNOWLEDGE_PATH = "/loopat/context/knowledge/docs/troubleshoot/model-gateway-apig.md"
 const BAILIAN_UNIFIED_CATEGORY_RE = /^\s*-\s*category\s*:\s*(?:application|workflow|agent(?:1\.0|2\.0)?|mcp)\s*$/im
 const BAILIAN_UNIFIED_COMPONENT_RE = /(?:百炼\s*应用|百炼\s*(?:workflow|工作流|agent(?:\s*[12]\.0)?|mcp)|(?:workflow|工作流|agent\s*[12]\.0|mcp).{0,16}(?:排查|诊断|问题)|(?:排查|诊断).{0,16}(?:workflow|工作流|agent\s*[12]\.0|mcp))/i
 
 function isBailianSreCard(cardName: string | undefined): boolean {
   return cardName?.trim().toLowerCase().replace(/[^a-z0-9]+/g, "") === "bailiansre"
+}
+
+function extractModelGatewayAccount(text: string): ModelGatewayAccount | undefined {
+  if (/\bdaschscope-intl\b/i.test(text)) return "daschscope-intl"
+  if (/\bopenmind\b/i.test(text)) return "openmind"
+  return undefined
 }
 
 function isBailianUnifiedDiagnosis(
@@ -807,6 +816,19 @@ Execution template: US request diagnosis (UniTrace only)
 ${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
 `
 
+const MODEL_GATEWAY_APIG_TEMPLATE = `
+Execution template: new model gateway APIG request diagnosis
+0. The extracted gatewayAccount is an Alibaba Cloud account alias, never an environment or model name. openmind maps to the Beijing account and daschscope-intl maps to the Singapore account. Do not compare either account alias with Trace model.name.
+1. Call spectrum-mcp trace_request first with fast_mode=false and merge_log=true. Use Trace only to establish the request time, region and any directly observed status. A legacy MSE row or response_code_details=via_upstream is not the new-gateway root cause and must not end the diagnosis.
+2. Immediately after Trace, Read ${MODEL_GATEWAY_APIG_KNOWLEDGE_PATH} exactly once. Its account-to-region/Project/Logstore routing table and evidence rules are authoritative. Do not Grep for alternatives and do not read another knowledge file.
+3. Derive a narrow time window from the verified Trace request time. Then query the matching account's apig-access-log by exact request_id. For a 4xx or 5xx, also query apig-plugin-log by the same request_id; query task or usage only when access/plugin evidence leaves one specifically named fact unresolved.
+4. Do not substitute dashscope-all-region-prod/ds-api-req, ds-ms-error or ds-ms-info for the documented APIG Project. A zero match in those traditional stores is not evidence that a new-gateway request is absent. Do not fall back to an MSE gateway unless its Project was explicitly supplied or registered by the curated knowledge.
+5. For HTTP 429, distinguish gateway policy rejection from upstream/model rejection only with access plus plugin/upstream evidence. via_upstream alone proves only passthrough. For 401/403, use the documented dsgw-auth evidence and redact credentials. For 5xx, preserve the documented upstream error semantics instead of collapsing it to InternalError.
+6. A regression oracle in knowledge is an expected result, not current-turn evidence. State the oracle only as pass/fail comparison after the live APIG queries independently support or contradict it.
+7. Return one concise conclusion, the two or three decisive evidence bullets, and one action. Never claim that openmind or daschscope-intl is an environment or model name.
+${REQUEST_DIAGNOSIS_EVIDENCE_GUARD}
+`
+
 const BAILIAN_UNIFIED_DIAGNOSIS_TEMPLATE = `
 Execution template: Bailian application, MCP and Agent diagnosis (Spectrum MCP only)
 0. For every extracted request_id, call spectrum-mcp uni_trace first with region_id=cn, fast_mode=true and merge_log=true. Do not call trace_request or trace_query before or after it.
@@ -842,12 +864,20 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
   const resolvedAbsoluteRange = resolveAbsoluteTimestamp(route.params.timeRange)
   const usUnitraceOnly = route.scenarioId === "us_request"
   const bailianUnifiedDiagnosis = route.scenarioId === "bailian_unified"
+  const modelGatewayApig = route.scenarioId === "model_gateway_apig"
   const execution = usUnitraceOnly
     ? US_UNITRACE_ONLY_TEMPLATE
     : bailianUnifiedDiagnosis
     ? BAILIAN_UNIFIED_DIAGNOSIS_TEMPLATE
+    : modelGatewayApig
+    ? MODEL_GATEWAY_APIG_TEMPLATE
     : templateFor(route.intent, route.audience)
-  const toolGuidance = bailianUnifiedDiagnosis
+  const toolGuidance = modelGatewayApig
+    ? [
+        "Use Spectrum MCP trace_request and sls_query plus one exact read of the curated model-gateway APIG knowledge file. Do not invoke Skill plugins, alert parsing, CI, code search or web/documentation tools.",
+        "If Spectrum MCP, sls_query or the curated APIG knowledge file is unavailable, report that exact blocker and stop without substituting traditional gateway logs.",
+      ].join("\n")
+    : bailianUnifiedDiagnosis
     ? [
         "Use only the configured Spectrum MCP capabilities whose suffix is uni_trace or sls_query.",
         "Do not call trace_request, trace_query, local scripts or filesystem tools. If uni_trace is unavailable or denied, report the exact blocker and stop.",
@@ -857,6 +887,8 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     ? `Keep the full report and compact Trace tables under the current loop's .loopat-ci directory. Use the server-managed loopat-ci-trace-plan runner exactly once so all parser batches finish in one tool call, then consume only its ledger and evidence matrix. Do not manually schedule traces or dump raw case payloads into the final answer.`
     : bailianUnifiedDiagnosis
     ? "Consume Spectrum MCP results directly from the tool response. Filesystem result inspection is disabled for this skill; narrow oversized evidence with fast uni_trace plus one specifically justified sls_query."
+    : modelGatewayApig
+    ? `Trace is only the clock/topology preflight for this scenario. If its result is saved, use at most one jq projection over the current-loop result to extract request time, region, node status and log count. Do not inspect individual MSE log rows before the APIG queries, and do not run shell commands to announce another tool call. The separate knowledge budget permits exactly one Read of ${MODEL_GATEWAY_APIG_KNOWLEDGE_PATH}.`
     : route.scenarioId === "ptu_overflow" && route.audience !== "customer"
     ? `Use trace_request, ds-api-req and ds-ms-access (both via sls_query) as the data sources for this route. Each may be called at most once; afterwards read only from SDK-saved tool-result files. If a result is too large, inspect with jq: first projection extracts node index, status, app.name, model, ptu-/tpm- identifiers, fallback_retry_count, fallback_service_id, retried_status_name and overflow_strategy across all three sources; second query drills into the fallback_retry_count>0 row for throttling/error details. Do not probe count or keys separately, and do not retry Read on oversized one-line JSON. Read budget: exactly 2 calls; stop after the second even if fields are null. If fallback_retry_count, overflow_strategy or retried_status_name remain unavailable, return cannot confirm and name the missing fields. Bash may not run Python, redirects, background commands or access other paths.`
     : `If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
@@ -950,6 +982,7 @@ function executionPolicyFor(
   const productOnly = intent === "product_behavior" || intent === "integration_config"
   const mixed = intent === "mixed"
   const deterministicPtu = scenarioId === "ptu_overflow"
+  const modelGatewayApig = scenarioId === "model_gateway_apig"
   const allowedTools = bailianUnifiedDiagnosis
     ? []
     : deterministicPtu
@@ -991,9 +1024,13 @@ function executionPolicyFor(
     ],
     allowedMcpPrefixes: [],
     toolResultReadOnly: true,
-    maxToolResultReadCalls: bailianUnifiedDiagnosis ? 0 : 2,
-    knowledgeReadOnly: intent === "request_diagnosis" || mixed,
-    maxKnowledgeReadCalls: intent === "request_diagnosis" || intent === "quota_request_diagnosis" || mixed ? 2 : 0,
+    maxToolResultReadCalls: bailianUnifiedDiagnosis ? 0 : modelGatewayApig ? 1 : 2,
+    knowledgeReadOnly: modelGatewayApig || intent === "request_diagnosis" || mixed,
+    maxKnowledgeReadCalls: modelGatewayApig
+      ? 1
+      : intent === "request_diagnosis" || intent === "quota_request_diagnosis" || mixed
+      ? 2
+      : 0,
     ...(bailianUnifiedDiagnosis
       ? {
           requiredInitialToolCapability: "uni_trace",
@@ -1024,7 +1061,7 @@ function executionPolicyFor(
     maxConsecutivePolicyDenials: 3,
     effort: "low",
     scenarioId,
-    label: `a2a-route:${profile}:${intent}${bailianUnifiedDiagnosis ? ":bailian-unitrace" : usUnitraceOnly ? ":us-unitrace-only" : ""}`,
+    label: `a2a-route:${profile}:${intent}${bailianUnifiedDiagnosis ? ":bailian-unitrace" : usUnitraceOnly ? ":us-unitrace-only" : modelGatewayApig ? ":model-gateway-apig" : ""}`,
   }
 }
 
@@ -1033,7 +1070,15 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
   const ciReport = extractCiReportReference(text)
   const models = extractModels(text)
   const requestIds = extractRequestIds(text)
-  const regions = extractRegions(text)
+  const gatewayAccount = extractModelGatewayAccount(text)
+  const extractedRegions = extractRegions(text)
+  const regions = extractedRegions.length > 0
+    ? extractedRegions
+    : gatewayAccount === "openmind"
+    ? ["cn-beijing"]
+    : gatewayAccount === "daschscope-intl"
+    ? ["ap-southeast-1"]
+    : []
   const workspaceId = ciReport?.workspaceId ?? extractWorkspaceId(text)
   const requestedFields = extractRequestedFields(text)
   const timeRange = extractTimeRange(text)
@@ -1059,7 +1104,19 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     confidence = 0.99
   }
   const bailianUnifiedDiagnosis = bailianUnifiedDiagnosisRequested && !usUnitraceOnly
-  const scenarioId = resolveA2AScenarioId(intent, { usUnitraceOnly, bailianUnifiedDiagnosis })
+  const modelGatewayApig = Boolean(
+    gatewayAccount
+    && requestIds.length > 0
+    && audience !== "customer"
+    && intent === "request_diagnosis"
+    && !usUnitraceOnly
+    && !bailianUnifiedDiagnosis,
+  )
+  const scenarioId = resolveA2AScenarioId(intent, {
+    usUnitraceOnly,
+    bailianUnifiedDiagnosis,
+    modelGatewayApig,
+  })
   const missingParams = missingFor(intent, models, requestIds, timeRange, ciReport)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
@@ -1080,6 +1137,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
       ...(requestedFields.length ? { requestedFields } : {}),
       ...(ciReport?.url ? { ciReportUrl: ciReport.url } : {}),
       ...(ciReport?.reportFile ? { ciReportFile: ciReport.reportFile } : {}),
+      ...(gatewayAccount ? { gatewayAccount } : {}),
       ...(skillId ? { skillId } : {}),
       ...(context.cardName ? { cardName: context.cardName } : {}),
       timeRange,

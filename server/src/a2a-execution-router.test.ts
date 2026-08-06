@@ -137,6 +137,66 @@ describe("routeA2ATurn", () => {
     expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
   })
 
+  test("routes Beijing openmind requests through the curated APIG workflow", () => {
+    const id = "971e4a78-5618-9fe6-b24f-ad48c6fe4b3c"
+    const route = routeA2ATurn(`诊断北京 openmind request_id=${id}`, {
+      skillId: "request_diagnose",
+      cardName: "Bailian-SRE",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("request_diagnosis")
+    expect(route.scenarioId).toBe("model_gateway_apig")
+    expect(route.params.gatewayAccount).toBe("openmind")
+    expect(route.params.regions).toContain("cn-beijing")
+    expect(route.executionPolicy?.scenarioId).toBe("model_gateway_apig")
+    expect(route.executionPolicy?.label).toBe("a2a-route:sre-diagnostics:request_diagnosis:model-gateway-apig")
+    expect(route.executionPolicy?.requiredInitialToolCapability).toBe("trace_request")
+    expect(route.executionPolicy?.requiredInitialToolInput).toEqual({ fast_mode: false, merge_log: true })
+    expect(route.executionPolicy?.allowedToolCapabilities).toContain("sls_query")
+    expect(route.executionPolicy?.knowledgeReadOnly).toBe(true)
+    expect(route.executionPolicy?.maxKnowledgeReadCalls).toBe(1)
+    expect(route.executionPolicy?.maxToolResultReadCalls).toBe(1)
+    expect(route.prompt).toContain("Execution template: new model gateway APIG request diagnosis")
+    expect(route.prompt).toContain("openmind maps to the Beijing account")
+    expect(route.prompt).toContain("/loopat/context/knowledge/docs/troubleshoot/model-gateway-apig.md")
+    expect(route.prompt).toContain("query the matching account's apig-access-log")
+    expect(route.prompt).toContain("also query apig-plugin-log")
+    expect(route.prompt).toContain("Do not substitute dashscope-all-region-prod/ds-api-req")
+    expect(route.prompt).toContain("via_upstream alone proves only passthrough")
+    expect(route.prompt).toContain("never an environment or model name")
+    expect(route.prompt).not.toContain("at most three successful exact-field SLS queries total")
+  })
+
+  test("routes Singapore daschscope-intl requests through the APIG workflow", () => {
+    const id = "9542fd19-3d66-4733-8949-24c7e5a56f17"
+    const route = routeA2ATurn(`诊断新加坡 daschscope-intl request_id=${id}`, {
+      skillId: "request_diagnose",
+      cardName: "Bailian-SRE",
+      profiles: ["sre"],
+    })
+
+    expect(route.scenarioId).toBe("model_gateway_apig")
+    expect(route.params.gatewayAccount).toBe("daschscope-intl")
+    expect(route.params.regions).toContain("ap-southeast-1")
+    expect(route.prompt).toContain("daschscope-intl maps to the Singapore account")
+  })
+
+  test("keeps customer-facing new-gateway requests on customer-safe wrappers", () => {
+    const id = "53a50d7d-95ec-449c-8ba9-d20b31ee3226"
+    const route = routeA2ATurn(`诊断北京 openmind request_id=${id}`, {
+      skillId: "request_error_triage",
+      cardName: "Bailian SRE Customer Support",
+      profiles: ["sre"],
+    })
+
+    expect(route.audience).toBe("customer")
+    expect(route.scenarioId).toBe("request_diagnosis")
+    expect(route.params.gatewayAccount).toBe("openmind")
+    expect(route.executionPolicy?.deniedToolCapabilities).toContain("sls_query")
+    expect(route.prompt).not.toContain("Execution template: new model gateway APIG request diagnosis")
+  })
+
   test("routes the unified Bailian diagnosis skill through UniTrace and targeted SLS only", () => {
     const id = "4e2302b4-4337-9bea-9d45-bfbe4b6a9793"
     const route = routeA2ATurn(`排查百炼应用请求失败原因，request_id=${id}`, {
