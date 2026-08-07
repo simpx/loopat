@@ -30,6 +30,22 @@ const GENERIC_SECRET_POLICY: ResponseRedactionPolicy = {
   ],
 }
 
+const CUSTOMER_INTERNAL_IMPLEMENTATION_NOTICE =
+  "内部模型版本、量化权重和路由拓扑属于平台实现信息，已省略；对外模型以请求使用的公开模型 ID 为准。"
+
+// Customer-facing diagnosis may use these fields as evidence, but exposing
+// them would turn an implementation detail into a public product contract.
+// Keep the patterns scoped to topology/weight context so normal model names
+// and user-requested Prefill/Decode latency metrics remain visible.
+const CUSTOMER_INTERNAL_IMPLEMENTATION_LINE_RES = [
+  /(?:prefill|decode).*(?:实际(?:加载|使用)|承载|模型(?:名|版本)?|量化|权重|实例|节点|并行重叠|同时启动|\bKV\b|调度路径)/i,
+  /(?:PD\s*分离|量化(?:变体|权重|版本)|\bNVFP\d*\b|\bMTP\b|新MTP头|内部(?:模型|版本|权重|实例|节点|路由|拓扑)|路由与模型详情|顶层聚合节点|独立实例承载)/i,
+  /\bv\d[\w.-]*(?:nvfp|inputscale|mtp|quant|fp8)[\w.-]*\b/i,
+  /\b(?:service[_ -]?id|instance[_ -]?id|pod[_ -]?name|worker[_ -]?id)\b/i,
+]
+const PUBLIC_MODEL_FROM_INTERNAL_LINE_RE =
+  /对外(?:业务)?模型(?:名)?(?:为|是|[:：])\s*([a-z][a-z0-9._-]{2,})/i
+
 function safeRegExp(pattern: string, flags?: string): RegExp | null {
   try {
     const base = flags ?? ""
@@ -90,4 +106,33 @@ function applyPolicy(text: string, policy: ResponseRedactionPolicy | undefined):
 export function sanitizeResponseText(text: string, policy?: ResponseRedactionPolicy): string {
   if (!text) return text
   return applyPolicy(applyPolicy(text, GENERIC_SECRET_POLICY), policy)
+}
+
+/** Remove customer-unsafe implementation details after the model has produced
+ * its answer. The generation prompt carries the same boundary, but this guard
+ * is deterministic because tool evidence can contain convincing internal
+ * aliases that the model may otherwise repeat verbatim. */
+export function sanitizeCustomerImplementationDetails(text: string): string {
+  if (!text) return text
+  let noticeAdded = false
+  let publicModel: string | undefined
+  const safeLines: string[] = []
+  for (const line of text.split("\n")) {
+    const containsInternalDetail = CUSTOMER_INTERNAL_IMPLEMENTATION_LINE_RES.some((re) => re.test(line))
+    if (!containsInternalDetail) {
+      safeLines.push(line)
+      continue
+    }
+    publicModel ??= line.match(PUBLIC_MODEL_FROM_INTERNAL_LINE_RE)?.[1]
+    if (!noticeAdded) {
+      safeLines.push(CUSTOMER_INTERNAL_IMPLEMENTATION_NOTICE)
+      noticeAdded = true
+    }
+  }
+  let sanitized = safeLines.join("\n").replace(/\n{3,}/g, "\n\n").trim()
+  sanitized = sanitized.replace(/(?:^|\n)(?:证据|路由与模型详情)\s*[:：]\s*$/i, "").trim()
+  if (publicModel && !/对外模型\s*[:：]/.test(sanitized)) {
+    sanitized = `对外模型：${publicModel}。\n${sanitized}`
+  }
+  return sanitized
 }
