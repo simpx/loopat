@@ -72,6 +72,11 @@ const CUSTOMER_SAFE_DIAGNOSTIC_CAPABILITIES = [
   "metrics",
   "user_request_history",
 ]
+const CUSTOMER_IMPLEMENTATION_OUTPUT_BOUNDARY = [
+  "Customer-facing output boundary: internal evidence may support the diagnosis but is not public output.",
+  "Do not reveal internal model aliases, weight or quantization versions, deployment/service/instance identifiers, Prefill/Decode worker mapping, PD-split topology, routing paths or scheduler decisions.",
+  "State only the public model ID supplied by the caller or returned by a public contract. If asked which internal model serves a stage, explain that the internal implementation is not externally disclosed.",
+].join("\n")
 
 const REQUEST_DIAGNOSIS_EVIDENCE_GUARD = `
 Evidence guard for the final diagnosis:
@@ -899,7 +904,10 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     ? `Use trace_request, ds-api-req and ds-ms-access (both via sls_query) as the data sources for this route. Each may be called at most once; afterwards read only from SDK-saved tool-result files. If a result is too large, inspect with jq: first projection extracts node index, status, app.name, model, ptu-/tpm- identifiers, fallback_retry_count, fallback_service_id, retried_status_name and overflow_strategy across all three sources; second query drills into the fallback_retry_count>0 row for throttling/error details. Do not probe count or keys separately, and do not retry Read on oversized one-line JSON. Read budget: exactly 2 calls; stop after the second even if fields are null. If fallback_retry_count, overflow_strategy or retried_status_name remain unavailable, return cannot confirm and name the missing fields. Bash may not run Python, redirects, background commands or access other paths.`
     : `If an MCP result is saved because it is too large, inspect only that current-loop tool-result file. For JSON, run the exact cat /current-loop/LOOP_ID/tool-results/FILE | jq 'FILTER' shape printed by the SDK, or equivalently jq 'FILTER' /current-loop/LOOP_ID/tool-results/FILE. Start with one jq projection over .log_items | to_entries that returns every node's index, status, app.name, model, span, ops and log count; then run at most one more jq query for the relevant abnormal node's log details. Do not probe count, keys or individual nodes in separate calls, and do not retry Read when a one-line JSON file exceeds its token limit. No other pipeline is allowed. Bash may not run Python, redirects, background commands or access any other path.
 The current-loop tool-result read budget is exactly two calls: the full-node projection plus one detail query. If multiple abnormal nodes exist, use the one detail query only on the abnormal node with the greatest duration; a millisecond-scale failed sibling route is secondary when another route carried the request. Make that second and final query return the selected node's status, app, model, span, ops and first 10 raw log entries in one projection; do not guess log field names and never query keys afterward. After the second current-loop tool-result Bash/Read/Grep/Glob call, stop inspecting Trace files even if some projected fields are null or the result is denied. The separate two-call /loopat/context/knowledge budget remains available only when the routed execution template requires remediation evidence; otherwise answer immediately. Attempting another Trace-result read only adds latency.`
-  const audience = audienceBoundary(route.audience)
+  const audience = [
+    audienceBoundary(route.audience),
+    route.audience === "customer" ? CUSTOMER_IMPLEMENTATION_OUTPUT_BOUNDARY : "",
+  ].filter(Boolean).join("\n")
   const answerGuidance = route.intent === "ci_report_diagnosis"
     ? `A CI diagnosis may require multiple root-cause groups. Return the true stage verdicts first, followed by complete coverage numbers and one evidence-matrix row per diagnostic family. Separate report facts, Trace evidence and runtime/code inference. If any planned family is unknown or untraced, say the overall root-cause coverage is incomplete.`
     : `Keep the final answer focused: include one conclusion, the evidence bullets needed to support it, and one next action. Do not repeat a full topology table or dump infrastructure identifiers. If the caller/root span is absent and the observed terminal status is ClientDisconnect or LastPacketFailure, the conclusion must say: "下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的根因无法验证。" In that case, do not later claim "平台无故障", "非平台问题", "客户端侧根因" or equivalent responsibility language. The next action must request the upstream caller/root span's timeout, cancellation or connection-close evidence rather than assuming a client-side cause.`

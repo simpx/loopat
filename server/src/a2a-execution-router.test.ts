@@ -674,6 +674,9 @@ describe("routeA2ATurn", () => {
     expect(route.prompt).toContain("separate two-call /loopat/context/knowledge budget remains available")
     expect(route.prompt).toContain("Successful inference nodes alone do not prove")
     expect(route.prompt).toContain("Keep the final answer focused")
+    expect(route.prompt).toContain("Do not reveal internal model aliases")
+    expect(route.prompt).toContain("Prefill/Decode worker mapping")
+    expect(route.prompt).toContain("internal implementation is not externally disclosed")
     expect(route.prompt).not.toContain("300 Chinese characters")
     expect(route.prompt).toContain("发起断连的根因无法验证")
     expect(route.prompt).toContain("rather than assuming a client-side cause")
@@ -697,6 +700,7 @@ describe("routeA2ATurn", () => {
     expect(route.profile).toBe("sre-diagnostics")
     expect(route.executionPolicy).not.toHaveProperty("maxToolCalls")
     expect(route.prompt).toContain("internal SRE answer")
+    expect(route.prompt).not.toContain("internal implementation is not externally disclosed")
   })
 
   test("uses the internal quota skill as the throttling routing contract", () => {

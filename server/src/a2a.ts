@@ -29,7 +29,11 @@ import {
   type PreparedA2ATurn,
 } from "./a2a-turn-routing"
 export { a2aRouterRolloutBucket, isolateCiReportTurn, prepareA2ATurn } from "./a2a-turn-routing"
-import { sanitizeResponseText, type ResponseRedactionPolicy } from "./a2a-redaction"
+import {
+  sanitizeCustomerImplementationDetails,
+  sanitizeResponseText,
+  type ResponseRedactionPolicy,
+} from "./a2a-redaction"
 import { A2AProgressTracker, buildA2AStartProgress } from "./a2a-progress"
 import {
   callerIdFromA2AMetadata,
@@ -473,8 +477,14 @@ function redactionPolicyFor(cfg: A2AUserConfig, prepared?: PreparedA2ATurn): Res
   return cfg.answerRedactionPolicy
 }
 
-function maybeSanitizeA2AOutput(text: string, cfg: A2AUserConfig, policy?: ResponseRedactionPolicy): string {
-  return shouldRedactSensitiveOutput(cfg) ? sanitizeResponseText(text, policy) : text
+function maybeSanitizeA2AOutput(
+  text: string,
+  cfg: A2AUserConfig,
+  policy?: ResponseRedactionPolicy,
+  customerFacing = false,
+): string {
+  const sanitized = shouldRedactSensitiveOutput(cfg) ? sanitizeResponseText(text, policy) : text
+  return customerFacing ? sanitizeCustomerImplementationDetails(sanitized) : sanitized
 }
 
 // ── Import handling (runs before dev_turn) ────────────────────────────
@@ -1015,6 +1025,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
             normalizeA2AExecutionError(errMsg),
             cfg,
             outputPolicy,
+            prepared.audience === "customer",
           )
           if (fromAoneAi) {
             await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, safeErr, started, true, { fromAoneAi, errorMsg: safeErr })) })
@@ -1037,7 +1048,12 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
           return
         }
         if (bufferFinalAnswer) {
-          const finalText = maybeSanitizeA2AOutput(bufferedText || fallbackText || "", cfg, outputPolicy)
+          const finalText = maybeSanitizeA2AOutput(
+            bufferedText || fallbackText || "",
+            cfg,
+            outputPolicy,
+            prepared.audience === "customer",
+          )
           await emitAnswerStart()
           await stream.writeSSE({ data: JSON.stringify(artifactUpdate(reqId, loopId, taskId, contextId, artifactId, finalText, started, true, { fromAoneAi })) })
           await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, loopId, taskId, contextId, "completed", true)) })
@@ -1090,7 +1106,7 @@ async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, calle
     } catch (e: any) {
       const taskIdSafe = taskId
       const message = normalizeA2AExecutionError(e?.message ?? String(e))
-      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, createdLoopId, taskIdSafe, resolvedContextId, "failed", true, maybeSanitizeA2AOutput(message, cfg, outputPolicy))) })
+      await stream.writeSSE({ data: JSON.stringify(statusUpdate(reqId, createdLoopId, taskIdSafe, resolvedContextId, "failed", true, maybeSanitizeA2AOutput(message, cfg, outputPolicy, prepared.audience === "customer"))) })
     } finally {
       if (keepAlive) clearInterval(keepAlive)
     }
@@ -1144,8 +1160,8 @@ async function runSendTurnIntoStore(
   if (errMsg && !full) full = errMsg
   if (errMsg) errMsg = normalizeA2AExecutionError(errMsg)
   if (errMsg && full.includes(A2A_POLICY_NO_PROGRESS_CODE)) full = errMsg
-  full = maybeSanitizeA2AOutput(full, cfg, outputPolicy)
-  if (errMsg) errMsg = maybeSanitizeA2AOutput(errMsg, cfg, outputPolicy)
+  full = maybeSanitizeA2AOutput(full, cfg, outputPolicy, prepared.audience === "customer")
+  if (errMsg) errMsg = maybeSanitizeA2AOutput(errMsg, cfg, outputPolicy, prepared.audience === "customer")
   const success = !errMsg
   const artifacts: any[] = []
   if (importResults.length > 0) {
@@ -1263,7 +1279,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
       },
     })
   } catch (e: any) {
-    return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32603, message: maybeSanitizeA2AOutput(e?.message ?? String(e), cfg, outputPolicy) } })
+    return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32603, message: maybeSanitizeA2AOutput(e?.message ?? String(e), cfg, outputPolicy, prepared.audience === "customer") } })
   }
 }
 
