@@ -39,7 +39,7 @@ const CUSTOMER_INTERNAL_IMPLEMENTATION_NOTICE =
 // and user-requested Prefill/Decode latency metrics remain visible.
 const CUSTOMER_INTERNAL_IMPLEMENTATION_LINE_RES = [
   /(?:prefill|decode).*(?:实际(?:加载|使用)|承载|模型(?:名|版本)?|量化|权重|实例|节点|并行重叠|同时启动|\bKV\b|调度路径)/i,
-  /(?:PD\s*分离|量化(?:变体|权重|版本)|\bNVFP\d*\b|\bMTP\b|新MTP头|内部(?:模型|版本|权重|实例|节点|路由|拓扑)|路由与模型详情|顶层聚合节点|独立实例承载)/i,
+  /(?:PD\s*(?:分离|拆分)|量化(?:变体|权重|版本)|\bNVFP\d*\b|\bMTP\b|新MTP头|内部(?:模型|版本|权重|实例|节点|路由|拓扑)|路由与模型详情|顶层聚合节点|独立实例承载)/i,
   /\bv\d[\w.-]*(?:nvfp|inputscale|mtp|quant|fp8)[\w.-]*\b/i,
   /\b(?:service[_ -]?id|instance[_ -]?id|pod[_ -]?name|worker[_ -]?id)\b/i,
 ]
