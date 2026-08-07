@@ -74,6 +74,7 @@ const CUSTOMER_SAFE_DIAGNOSTIC_CAPABILITIES = [
 ]
 const CUSTOMER_IMPLEMENTATION_OUTPUT_BOUNDARY = [
   "Customer-facing output boundary: internal evidence may support the diagnosis but is not public output.",
+  "Do not reveal actual serving model names or serving application names/aliases.",
   "Do not reveal internal model aliases, weight or quantization versions, deployment/service/instance identifiers, Prefill/Decode worker mapping, PD-split topology, routing paths or scheduler decisions.",
   "State only the public model ID supplied by the caller or returned by a public contract. If asked which internal model serves a stage, explain that the internal implementation is not externally disclosed.",
 ].join("\n")

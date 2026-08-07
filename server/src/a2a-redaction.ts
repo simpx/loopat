@@ -31,7 +31,7 @@ const GENERIC_SECRET_POLICY: ResponseRedactionPolicy = {
 }
 
 const CUSTOMER_INTERNAL_IMPLEMENTATION_NOTICE =
-  "内部模型版本、量化权重和路由拓扑属于平台实现信息，已省略；对外模型以请求使用的公开模型 ID 为准。"
+  "平台内部实现信息已省略；对外模型以请求使用的公开模型 ID 为准。"
 
 // Customer-facing diagnosis may use these fields as evidence, but exposing
 // them would turn an implementation detail into a public product contract.
@@ -40,11 +40,14 @@ const CUSTOMER_INTERNAL_IMPLEMENTATION_NOTICE =
 const CUSTOMER_INTERNAL_IMPLEMENTATION_LINE_RES = [
   /(?:prefill|decode).*(?:实际(?:加载|使用)|承载|模型(?:名|版本)?|量化|权重|实例|节点|并行重叠|同时启动|\bKV\b|调度路径)/i,
   /(?:PD\s*(?:分离|拆分)|量化(?:变体|权重|版本)|\bNVFP\d*\b|\bMTP\b|新MTP头|内部(?:模型|版本|权重|实例|节点|路由|拓扑)|路由与模型详情|顶层聚合节点|独立实例承载)/i,
+  /(?:(?:实际|底层|内部|后端)[的\s]*)?(?:承载|运行|部署)[的\s]*(?:模型|应用|服务)(?:名|名称|ID|标识|实例|别名)?/i,
+  /(?:模型|请求).*(?:由|落到|路由到|运行在).*(?:内部|后端|底层)?(?:应用|服务|实例).*(?:承载|处理|执行)/i,
+  /\b(?:actual|serving|backend|runtime|deployment)[._ -]?(?:model|app(?:lication)?|service|instance)(?:[._ -]?(?:id|name|alias))?\b/i,
   /\bv\d[\w.-]*(?:nvfp|inputscale|mtp|quant|fp8)[\w.-]*\b/i,
-  /\b(?:service[_ -]?id|instance[_ -]?id|pod[_ -]?name|worker[_ -]?id)\b/i,
+  /\b(?:service[._ -]?id|instance[._ -]?id|pod[._ -]?name|worker[._ -]?id)\b/i,
 ]
 const PUBLIC_MODEL_FROM_INTERNAL_LINE_RE =
-  /对外(?:业务)?模型(?:名)?(?:为|是|[:：])\s*([a-z][a-z0-9._-]{2,})/i
+  /对外(?:业务)?模型(?:名|\s*ID)?\s*(?:为|是|[:：|])\s*\**([a-z][a-z0-9._-]{2,})/i
 
 function safeRegExp(pattern: string, flags?: string): RegExp | null {
   try {
