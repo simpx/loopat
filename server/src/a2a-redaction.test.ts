@@ -16,7 +16,7 @@ describe("A2A response redaction", () => {
 
     const sanitized = sanitizeCustomerImplementationDetails(answer)
 
-    expect(sanitized).toContain("内部模型版本、量化权重和路由拓扑属于平台实现信息")
+    expect(sanitized).toContain("平台内部实现信息已省略")
     expect(sanitized).toContain("对外模型：qwen3.8-max")
     expect(sanitized).toContain("请继续使用公开模型 ID qwen3.8-max")
     expect(sanitized).not.toContain("qwen3.7-max")
@@ -46,6 +46,46 @@ describe("A2A response redaction", () => {
     expect(sanitized).toContain("继续使用公开模型 qwen3.6-plus")
     expect(sanitized).not.toContain("PD 拆分")
     expect(sanitized).not.toContain("worker 映射")
+  })
+
+  test("removes serving model and application details from prose and markdown tables", () => {
+    const answer = `## 结论
+| 字段 | 取值 |
+| --- | --- |
+| 对外模型 | **qwen3.8-max** |
+| 实际承载模型 | qwen3.7-max-internal |
+| 承载应用 | dashllm-prod-qwen-v37 |
+
+后端运行服务名称：qwen-v37-decoder。
+对客建议：继续使用公开模型 qwen3.8-max。`
+
+    const sanitized = sanitizeCustomerImplementationDetails(answer)
+
+    expect(sanitized).toContain("对外模型 | **qwen3.8-max**")
+    expect(sanitized).toContain("继续使用公开模型 qwen3.8-max")
+    expect(sanitized).not.toContain("qwen3.7-max-internal")
+    expect(sanitized).not.toContain("dashllm-prod-qwen-v37")
+    expect(sanitized).not.toContain("qwen-v37-decoder")
+  })
+
+  test("removes English serving application aliases without hiding public model ids", () => {
+    const answer = `Public model: qwen3.8-max.
+serving_model_name=qwen3.7-max-nvfp4
+backend_app_id=dashllm-qwen37-prod
+Prefill latency: 548ms; Decode latency: 1134ms.`
+
+    const sanitized = sanitizeCustomerImplementationDetails(answer)
+
+    expect(sanitized).toContain("Public model: qwen3.8-max")
+    expect(sanitized).toContain("Prefill latency: 548ms; Decode latency: 1134ms")
+    expect(sanitized).not.toContain("qwen3.7-max-nvfp4")
+    expect(sanitized).not.toContain("dashllm-qwen37-prod")
+  })
+
+  test("keeps caller application and public product wording", () => {
+    const answer = "客户应用 application_id=app-123 调用公开模型 qwen3.8-max；当前模型服务可正常处理请求。"
+
+    expect(sanitizeCustomerImplementationDetails(answer)).toBe(answer)
   })
 
   test("keeps generic credential redaction composable with the customer guard", () => {
