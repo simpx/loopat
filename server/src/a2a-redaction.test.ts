@@ -82,6 +82,50 @@ Prefill latency: 548ms; Decode latency: 1134ms.`
     expect(sanitized).not.toContain("dashllm-qwen37-prod")
   })
 
+  test("removes real trace deployment ids, regions and routing topology", () => {
+    const answer = `根据 trace 链路信息，为您梳理该请求 prefill 阶段的路由与模型详情如下：
+
+## 总体信息
+- **请求模型**：\`qwen3.8-max\`
+- **整体状态**：Success（全链路成功）
+
+## Prefill 阶段详情
+该请求采用了 **PD 分离架构**（Prefill-Decode 拆分）。
+
+| 项目 | 值 |
+|---|---|
+| **Prefill 部署** | \`qwen3.8-max-instruct-prefill-e1b8\` |
+| **Prefill 应用** | \`qwen3.8-max-instruct-prefill\` |
+| **Virtual Service ID** | \`v-0e36e754\` |
+| **Physical Service ID** | \`6f0da4d0\` |
+| **Prefill 总耗时** | 548 ms |
+| **Prefill 首 token 延迟** | 263 ms |
+
+## 路由路径
+请求的 prefill 阶段经过了跨区域转发：
+1. **入口层（北京）**：请求进入北京接入层（\`dashscope-api-grpc-prod-primary-4\`）
+2. **Chat/Mint 层（北京）**：由 \`qwen3.8-max-mint-40a5\` 部署承接
+3. **跨区域转发**：经 NLB 转发
+4. **Prefill 后端（中卫）**：后端走 batching 通道（\`batch_schedule_duration\` 5.3ms）
+
+## 并行情况
+decode 部署 \`qwen3.8-max-instruct-decode-7a70\` 同样位于中卫地域，总耗时 1134 ms。`
+
+    const sanitized = sanitizeCustomerImplementationDetails(answer)
+
+    expect(sanitized).toContain("请求模型**：`qwen3.8-max`")
+    expect(sanitized).toContain("Prefill 总耗时** | 548 ms")
+    expect(sanitized).toContain("Prefill 首 token 延迟** | 263 ms")
+    expect(sanitized).not.toContain("qwen3.8-max-instruct-prefill")
+    expect(sanitized).not.toContain("qwen3.8-max-instruct-decode")
+    expect(sanitized).not.toContain("qwen3.8-max-mint")
+    expect(sanitized).not.toContain("Virtual Service ID")
+    expect(sanitized).not.toContain("Physical Service ID")
+    expect(sanitized).not.toContain("跨区域转发")
+    expect(sanitized).not.toContain("中卫")
+    expect(sanitized).not.toContain("batch_schedule_duration")
+  })
+
   test("keeps caller application and public product wording", () => {
     const answer = "客户应用 application_id=app-123 调用公开模型 qwen3.8-max；当前模型服务可正常处理请求。"
 

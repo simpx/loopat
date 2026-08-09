@@ -39,12 +39,15 @@ const CUSTOMER_INTERNAL_IMPLEMENTATION_NOTICE =
 // and user-requested Prefill/Decode latency metrics remain visible.
 const CUSTOMER_INTERNAL_IMPLEMENTATION_LINE_RES = [
   /(?:prefill|decode).*(?:实际(?:加载|使用)|承载|模型(?:名|版本)?|量化|权重|实例|节点|并行重叠|同时启动|\bKV\b|调度路径)/i,
+  /(?:prefill|decode).*(?:部署|应用|后端|服务|实例|worker|pod|资源池|地域|区域|机房|集群|路由)/i,
   /(?:PD\s*(?:分离|拆分)|量化(?:变体|权重|版本)|\bNVFP\d*\b|\bMTP\b|新MTP头|内部(?:模型|版本|权重|实例|节点|路由|拓扑)|路由与模型详情|顶层聚合节点|独立实例承载)/i,
+  /(?:路由路径|跨(?:区域|地域|域)转发|入口层|Chat\/Mint\s*层|Mint\/Chat\s*层|经\s*NLB\s*转发|中卫|张北|乌兰察布|河源|batch(?:ing|_schedule|_queue)|调度通道)/i,
   /(?:(?:实际|底层|内部|后端)[的\s]*)?(?:承载|运行|部署)[的\s]*(?:模型|应用|服务)(?:名|名称|ID|标识|实例|别名)?/i,
   /(?:模型|请求).*(?:由|落到|路由到|运行在).*(?:内部|后端|底层)?(?:应用|服务|实例).*(?:承载|处理|执行)/i,
   /\b(?:actual|serving|backend|runtime|deployment)[._ -]?(?:model|app(?:lication)?|service|instance)(?:[._ -]?(?:id|name|alias))?\b/i,
   /\bv\d[\w.-]*(?:nvfp|inputscale|mtp|quant|fp8)[\w.-]*\b/i,
-  /\b(?:service[._ -]?id|instance[._ -]?id|pod[._ -]?name|worker[._ -]?id)\b/i,
+  /\b(?:(?:virtual|physical)[._ -]?service[._ -]?id|service[._ -]?id|instance[._ -]?id|pod[._ -]?name|worker[._ -]?id|resource[._ -]?pool|backend[._ -]?host)\b/i,
+  /\b[a-z][a-z0-9.-]*-(?:prefill|decode)-[a-z0-9.-]*\b/i,
 ]
 const PUBLIC_MODEL_FROM_INTERNAL_LINE_RE =
   /对外(?:业务)?模型(?:名|\s*ID)?\s*(?:为|是|[:：|])\s*\**([a-z][a-z0-9._-]{2,})/i
