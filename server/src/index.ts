@@ -103,6 +103,7 @@ import {
 import { getExternalAuth } from "./git-host"
 import { migrateDeprecatedSpectrumMcpServer } from "./mcp-server-migrations"
 import { getCookie } from "hono/cookie"
+import { createApiStatsMiddleware } from "./api-stats"
 
 const execFileP = promisify(execFile)
 
@@ -138,6 +139,8 @@ app.use("/api/*", async (c, next) => {
     c.res.headers.set("cache-control", "no-store")
   }
 })
+const apiStats = createApiStatsMiddleware()
+app.use("/api/*", apiStats.middleware)
 app.use("/api/*", traceMiddleware())
 
 // public routes
