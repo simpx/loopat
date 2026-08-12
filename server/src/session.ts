@@ -975,10 +975,12 @@ class LoopSession {
         mcpServers,
         // External marketplace plugins (enabledPlugins in settings.json) are
         // resolved natively by the inner SDK now — ~/.claude/plugins/ is
-        // ro-bound wholesale, so installed_plugins.json + each installPath is
-        // reachable inside the sandbox. The only thing we still pass via
-        // `plugins:` is the loopat-shipped builtin, which lives under
-        // LOOPAT_INSTALL_DIR (not in CC's plugin cache).
+        // ro-bound wholesale (bodies present under the sandbox $HOME), and the
+        // loop's installed_plugins.json has each installPath prefix re-anchored
+        // host→sandbox at compose time (see compose.ts rewriteInstallPathToSandbox),
+        // so every pinned installPath is reachable inside the sandbox. The only
+        // thing we still pass via `plugins:` is the loopat-shipped builtin, which
+        // lives under LOOPAT_INSTALL_DIR (not in CC's plugin cache).
         plugins: [{ type: "local" as const, path: BUILTIN_LOOPAT_PLUGIN_PATH }],
         stderr: (s) => console.error(`[sdk:${loopId.slice(0, 8)}] ${s.trimEnd()}`),
         pathToClaudeCodeExecutable: claudeBinary,

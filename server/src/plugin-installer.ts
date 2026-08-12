@@ -18,12 +18,13 @@
  * pre-seed (session.ts) and the loop-stats preview (loop-stats.ts).
  */
 import { existsSync, statSync } from "node:fs"
-import { readFile } from "node:fs/promises"
+import { readFile, writeFile, mkdir } from "node:fs/promises"
 import { execFile } from "node:child_process"
 import { homedir } from "node:os"
 import { join, resolve as resolvePath } from "node:path"
 import { promisify } from "node:util"
 import { TEMPLATES_DIR, loopClaudeDir } from "./paths"
+import { rewriteInstallPathToSandbox } from "./compose"
 import { withSpan } from "./tracer"
 
 const execFileP = promisify(execFile)
@@ -206,6 +207,60 @@ type EnsureCacheEntry = { mtime: number }
 const ensureCache = new Map<string, EnsureCacheEntry>()
 
 /**
+ * Fill the per-loop installed_plugins.json with entries for enabled specs that
+ * NO tier pinned. compose only emits a per-loop ledger for tiers that ship one
+ * (see compose.ts §6): a profile declaring just `enabledPlugins` +
+ * `extraKnownMarketplaces` ships no ledger → compose writes nothing → the
+ * in-container CC has no entry pointing at the body. Without such an entry,
+ * url/aone-source plugins are silently dropped: their marketplace is a single
+ * catalog FILE with no clone-fallback, so the body lives ONLY in CC's cache and
+ * is reachable only via a re-anchored installPath.
+ *
+ * Runs AFTER ensurePluginsInstalled, which guarantees every enabled spec is now
+ * installed in the HOST cache (~/.claude/plugins/cache/<market>/<name>/<ver>/).
+ * We copy that host ledger entry into the per-loop ledger, re-anchoring its
+ * installPath from the host prefix (…/.claude/plugins) to the container's
+ * RO-bind plugins root (/home/loopat/.claude/plugins — the SAME cache the
+ * container sees). Both git and url bodies then resolve uniformly from cache.
+ *
+ * ADDITIVE ONLY: specs already present in the per-loop ledger (tier-pinned via
+ * compose) are left untouched, preserving the creation-time version freeze.
+ * Unpinned specs already float on the host version by design (ensurePluginsInstalled
+ * has no lock for them), so mirroring the current host version here is consistent.
+ */
+async function fillPerLoopLedgerFromHostCache(
+  loopId: string,
+  enabled: string[],
+  hostIp: InstalledPluginsFile | null,
+): Promise<void> {
+  if (enabled.length === 0 || !hostIp?.plugins) return
+
+  const lockPath = join(loopClaudeDir(loopId), "plugins", "installed_plugins.json")
+  const existing = await readJsonOpt<InstalledPluginsFile>(lockPath)
+  const loopLedger: { version: number; plugins: Record<string, any[]> } = {
+    version: existing?.version ?? hostIp.version ?? 1,
+    plugins: { ...(existing?.plugins ?? {}) },
+  }
+
+  let changed = false
+  for (const spec of enabled) {
+    if (loopLedger.plugins[spec]) continue // tier already pinned it — don't touch
+    const hostEntries = hostIp.plugins[spec]
+    if (!hostEntries || hostEntries.length === 0) continue // host cache lacks it (install failed) — skip
+    loopLedger.plugins[spec] = hostEntries.map((e) =>
+      e && typeof e === "object" && "installPath" in e
+        ? { ...e, installPath: rewriteInstallPathToSandbox((e as { installPath: unknown }).installPath) }
+        : e,
+    )
+    changed = true
+  }
+
+  if (!changed) return
+  await mkdir(join(loopClaudeDir(loopId), "plugins"), { recursive: true })
+  await writeFile(lockPath, JSON.stringify(loopLedger, null, 2))
+}
+
+/**
  * Idempotently ensure the host CC has every marketplace + enabled plugin
  * installed that the loop's merged settings.json declares. No return value —
  * the inner SDK resolves enabledPlugins natively at spawn time (via the
@@ -250,6 +305,15 @@ export async function ensureLoopPluginsInstalled(loopId: string): Promise<void> 
   await ensureExtraMarketplaces(settings?.extraKnownMarketplaces, loopId, km)
   await ensurePluginsInstalled(enabled, ip, lockedVersions)
 
+  // ensurePluginsInstalled just guaranteed every enabled spec is installed in
+  // the HOST cache — re-read the ledger so freshly-installed specs carry their
+  // installPath, then fill the per-loop ledger for any spec no tier pinned so
+  // the in-container CC can resolve url/aone bodies from cache (git already
+  // self-installs via clone, but pointing it at cache too keeps resolution
+  // uniform — see fillPerLoopLedgerFromHostCache).
+  const ipAfterInstall = await readJsonOpt<InstalledPluginsFile>(USER_INSTALLED_PLUGINS)
+  await fillPerLoopLedgerFromHostCache(loopId, enabled, ipAfterInstall)
+
   ensureCache.set(loopId, { mtime })
   }) // end withSpan
 }
@@ -290,12 +354,22 @@ export async function lookupPluginInstallPath(spec: string, loopId?: string): Pr
     const marketName = spec.slice(atIdx + 1)
     const market = km?.[marketName]
     if (market?.installLocation) {
-      const catalog = await readJsonOpt<MarketplaceCatalog>(
-        join(market.installLocation, ".claude-plugin", "marketplace.json"),
-      )
+      // git 源：installLocation 是目录，catalog 在 <dir>/.claude-plugin/marketplace.json，
+      //         plugins[].source="./subdir" 指向目录内自带的 plugin 本体（自洽，不依赖 installPath）。
+      // url/npm 源：installLocation 是单个 catalog 文件，plugin 本体在 cache/ 下，
+      //         catalog 里 source 是 {npm}/{git} 对象而非 "./" 字符串 → 无目录内本体 → 回落 installPath。
+      // 注意：本函数返回的都是「宿主原生」路径，仅供宿主侧 slash 命令预置使用（session.ts），
+      //       不在容器内运行。容器内插件解析读的是 per-loop installed_plugins.json，其 installPath
+      //       已在 compose 阶段重锚到沙箱根（compose.ts rewriteInstallPathToSandbox），两者互不影响。
+      const locIsFile = existsSync(market.installLocation) && statSync(market.installLocation).isFile()
+      const catalogPath = locIsFile
+        ? market.installLocation
+        : join(market.installLocation, ".claude-plugin", "marketplace.json")
+      const catalog = await readJsonOpt<MarketplaceCatalog>(catalogPath)
       const cat = catalog?.plugins?.find((p) => p.name === pluginName)
       const src = typeof cat?.source === "string" ? cat.source : null
       if (src?.startsWith("./")) {
+        // 仅 git 源（相对路径）在市场目录内有本体
         const p = join(market.installLocation, src)
         if (existsSync(p)) return p
       }
