@@ -353,10 +353,16 @@ app.get("/api/serve/check-port", requireAuth, async (c) => {
 app.get("/api/providers", requireAuth, async (c) => {
   const wCfg = await loadConfig()
   const providers: Record<string, { models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean; missingVar?: string }> = {}
+  // `providers` is keyed by bare name, so a personal provider hides a
+  // same-named workspace one. Kept as-is for existing consumers; `entries`
+  // below is the lossless view (both owners survive) that the model picker
+  // uses so the two can be told apart and selected individually.
+  const entries: { name: string; models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean; missingVar?: string }[] = []
   if (wCfg.providers) {
     for (const [name, p] of Object.entries(wCfg.providers)) {
       const hasKey = typeof p.apiKey === "string" && p.apiKey.length > 0
       providers[name] = { models: p.models, baseUrl: p.baseUrl, source: "workspace", enabled: hasKey ? p.enabled : false, hasKey }
+      entries.push({ name, ...providers[name] })
     }
   }
   // Overlay personal providers (they take precedence)
@@ -370,6 +376,9 @@ app.get("/api/providers", requireAuth, async (c) => {
     const rawDisk = await readPersonalDiskRaw(userId).catch(() => null)
     for (const [name, p] of Object.entries(pCfg.providers)) {
       const hasKey = typeof p.apiKey === "string" && p.apiKey.length > 0
+      if (hasKey) {
+        entries.push({ name, models: p.models, baseUrl: p.baseUrl, source: "personal", enabled: p.enabled !== false, hasKey })
+      }
       // Only overlay if the user actually configured this provider (has a key).
       // Template/preset providers without a key should not shadow workspace config.
       if (hasKey) {
@@ -387,6 +396,12 @@ app.get("/api/providers", requireAuth, async (c) => {
           models: p.models, baseUrl: p.baseUrl, source: "personal", enabled: false, hasKey: false,
           ...(ref.kind === "var" && ref.varName && !ref.exists ? { missingVar: ref.varName } : {}),
         }
+        // Mirror the row into `entries`. Note this branch only runs when no
+        // workspace provider claimed the name, so a keyless personal provider
+        // shadowed by a working same-named team one stays hidden here too —
+        // the team endpoint is the usable one and the env-var hint would be
+        // noise.
+        entries.push({ name, ...providers[name] })
       }
     }
     const personalDefault = parseDefault(pCfg.default)
@@ -394,7 +409,7 @@ app.get("/api/providers", requireAuth, async (c) => {
       active = pCfg.default
     }
   } catch {}
-  return c.json({ providers, default: active })
+  return c.json({ providers, entries, default: active })
 })
 
 // Test a provider + model connection by making a minimal Messages API call.
@@ -4019,11 +4034,18 @@ app.get(
             session.completeGoal()
             patchLoopMeta(id, { config: { ...(meta?.config ?? {}), goalStatus: "completed" } }).catch(() => {})
           } else if (msg?.type === "provider_select" && typeof msg.provider === "string") {
-            const ok = session.setProvider(msg.provider)
+            const source = msg.source === "personal" || msg.source === "workspace" ? msg.source : undefined
+            // Hand the owner to the session too: without it the next spawn
+            // re-resolves by name and a same-named personal provider steals a
+            // workspace pick (and vice versa).
+            const ok = session.setProvider(msg.provider, source)
             if (ok) {
-              const source = msg.source === "personal" || msg.source === "workspace" ? msg.source : undefined
               const selectedModel = typeof msg.model === "string" ? msg.model : undefined
-              // Persist to loop meta so it survives reloads
+              // Persist to loop meta so it survives reloads. This is
+              // loop-scoped ONLY: switching the model inside a loop changes just
+              // that loop and never touches the personal default. The ⭐ in the
+              // Settings page is the single source of truth for what new loops
+              // start with (see resolveDefaultModelSnapshot in loops.ts).
               patchLoopMeta(id, {
                 config: {
                   default_model: msg.provider,
@@ -4031,19 +4053,21 @@ app.get(
                   default_model_id: selectedModel,
                 },
               }).catch(() => {})
-              const newDefault = selectedModel ? `${msg.provider}/${selectedModel}` : msg.provider
-              savePersonalConfig(userId, { default: newDefault }).catch(() => {})
               try {
-                // Resolve provider info: personal first, then workspace fallback.
+                // Resolve provider info on the picked side. Each lookup is
+                // skipped when the user explicitly picked the other one, so a
+                // same-named pair reports the baseUrl/models actually in use;
+                // with no source (older client) this degrades to the previous
+                // personal-first-then-workspace behavior.
                 let p: ProviderConfig | undefined
-                if (userId) {
+                if (userId && source !== "workspace") {
                   try {
                     const loopMeta = await getLoop(id)
                     const pCfg = await loadPersonalConfig(userId, loopMeta?.config?.vault)
                     p = pCfg.providers[msg.provider]
                   } catch {}
                 }
-                if (!p) {
+                if (!p && source !== "personal") {
                   const wCfg = await loadConfig()
                   p = wCfg.providers?.[msg.provider]
                 }
@@ -4058,6 +4082,7 @@ app.get(
                   ws.send(JSON.stringify({
                     type: "provider",
                     name: msg.provider,
+                    source,
                     model: activeModel,
                     models: p.models,
                     contextWindow: ctxWindow,

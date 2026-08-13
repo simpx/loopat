@@ -357,6 +357,9 @@ export interface ProviderInfo {
   model: string
   models: ModelEntry[]
   contextWindow: number
+  /** Which config file the active provider came from. Absent on older
+   *  servers; consumers must then fall back to matching by name alone. */
+  source?: "personal" | "workspace"
 }
 
 export interface ContextUsage {
@@ -1258,6 +1261,7 @@ export function useLoopRuntime(loopId: string | null, currentUserId: string, ope
             model: String(m.model ?? models[0]?.id ?? ""),
             models,
             contextWindow: typeof m.contextWindow === "number" ? m.contextWindow : 200_000,
+            ...(m.source === "personal" || m.source === "workspace" ? { source: m.source } : {}),
           })
           return
         }

@@ -1789,6 +1789,7 @@
       "unavailable": "不可用",
       "workspaceDefault": "Workspace 默认",
       "saveDefault": "保存默认模型",
+      "defaultSaveHint": "已选择默认模型，记得点击保存后生效",
       "shareToTeam": "共享给团队",
       "sharedToTeam": "已共享给团队",
       "shareToTeamTitle": "打开后，此服务商将以团队级配置提供给所有成员（仅管理员可切换）。你的 apiKey 明文会被写入团队配置。",
