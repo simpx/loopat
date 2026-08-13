@@ -214,36 +214,40 @@ describe("Answer-quality feedback integration", () => {
   //   expect(JSON.stringify(body.messages)).toContain("gateway timed out")
   // })
 
-  test("pages reused loops by turn and returns only the requested question", async () => {
-    const first = await app.request(
-      "/api/integrations/answer-quality/turns?created_after=2026-07-14T03:00:00.000Z&created_before=2026-07-14T03:30:00.000Z&limit=1",
-    )
-    expect(first.status).toBe(200)
-    const firstPage = (await first.json()) as any
-    expect(firstPage).toMatchObject({ has_more: true })
-    expect(firstPage.data).toHaveLength(1)
-    expect(firstPage.data[0]).toMatchObject({
-      id: "reused-loop",
-      turn_id: "turn-first",
-      turn_started_at: "2026-07-14T03:10:00.000Z",
-      ttft_ms: 100,
-      ttlt_ms: 1_000,
-    })
-
-    const second = await app.request(
-      `/api/integrations/answer-quality/turns?created_after=2026-07-14T03:00:00.000Z&created_before=2026-07-14T03:30:00.000Z&limit=1&after=${encodeURIComponent(firstPage.next_cursor)}`,
-    )
-    const secondPage = (await second.json()) as any
-    expect(secondPage.data[0].turn_id).toBe("turn-second")
-
-    const detail = await app.request(
-      "/api/integrations/answer-quality/loops/reused-loop/turns/turn-second",
-    )
-    const detailBody = (await detail.json()) as any
-    expect(detailBody.loop).toMatchObject({ id: "reused-loop", turn_id: "turn-second" })
-    expect(JSON.stringify(detailBody.messages)).toContain("second question")
-    expect(JSON.stringify(detailBody.messages)).not.toContain("first question")
-  })
+  // DISABLED with the routes: GET /turns and GET /loops/:id/turns/:turnId are
+  // both commented out in answer-quality-integration.ts. The turn-slicing logic
+  // itself stays covered by the historyForTurn unit tests below.
+  //
+  // test("pages reused loops by turn and returns only the requested question", async () => {
+  //   const first = await app.request(
+  //     "/api/integrations/answer-quality/turns?created_after=2026-07-14T03:00:00.000Z&created_before=2026-07-14T03:30:00.000Z&limit=1",
+  //   )
+  //   expect(first.status).toBe(200)
+  //   const firstPage = (await first.json()) as any
+  //   expect(firstPage).toMatchObject({ has_more: true })
+  //   expect(firstPage.data).toHaveLength(1)
+  //   expect(firstPage.data[0]).toMatchObject({
+  //     id: "reused-loop",
+  //     turn_id: "turn-first",
+  //     turn_started_at: "2026-07-14T03:10:00.000Z",
+  //     ttft_ms: 100,
+  //     ttlt_ms: 1_000,
+  //   })
+  //
+  //   const second = await app.request(
+  //     `/api/integrations/answer-quality/turns?created_after=2026-07-14T03:00:00.000Z&created_before=2026-07-14T03:30:00.000Z&limit=1&after=${encodeURIComponent(firstPage.next_cursor)}`,
+  //   )
+  //   const secondPage = (await second.json()) as any
+  //   expect(secondPage.data[0].turn_id).toBe("turn-second")
+  //
+  //   const detail = await app.request(
+  //     "/api/integrations/answer-quality/loops/reused-loop/turns/turn-second",
+  //   )
+  //   const detailBody = (await detail.json()) as any
+  //   expect(detailBody.loop).toMatchObject({ id: "reused-loop", turn_id: "turn-second" })
+  //   expect(JSON.stringify(detailBody.messages)).toContain("second question")
+  //   expect(JSON.stringify(detailBody.messages)).not.toContain("first question")
+  // })
 
   test("prefers explicit turn ids over legacy positional mapping", () => {
     const messages = [

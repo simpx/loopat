@@ -419,40 +419,55 @@ export function buildAnswerQualityIntegration(
   const start = options.startDistill ?? startDistill
   const getDistill = options.getDistill ?? findDistill
 
-  api.get("/turns", async (c) => {
-    const createdAfterRaw = c.req.query("created_after") ?? ""
-    const createdBeforeRaw = c.req.query("created_before") ?? ""
-    const createdAfter = new Date(createdAfterRaw)
-    const createdBefore = new Date(createdBeforeRaw)
-    if (!createdAfterRaw || Number.isNaN(createdAfter.getTime())) {
-      return c.json({ error: "created_after must be an ISO timestamp" }, 400)
-    }
-    if (!createdBeforeRaw || Number.isNaN(createdBefore.getTime())) {
-      return c.json({ error: "created_before must be an ISO timestamp" }, 400)
-    }
-    try {
-      const page = listAnswerQualityTurns(
-        createdAfter,
-        createdBefore,
-        c.req.query("after") ?? "",
-        Number.parseInt(c.req.query("limit") ?? "100", 10) || 100,
-      )
-      const data = (await Promise.all(page.data.map(async (turn) => {
-        const meta = await getLoop(turn.loopId)
-        if (!meta || meta.metadata?.loop_kind === "distill") return null
-        const history = await evaluationTurnHistory(turn.loopId, turn.turnId)
-        return turnView(meta, turn, history)
-      }))).filter(Boolean)
-      return c.json({
-        data,
-        next_cursor: page.nextCursor,
-        has_more: page.hasMore,
-      })
-    } catch (error) {
-      if (error instanceof RangeError) return c.json({ error: error.message }, 400)
-      throw error
-    }
-  })
+  // DISABLED — slowest endpoint on the server, do not re-enable as-is.
+  //
+  // One week of SLS api-stats: 114 calls, 94 of them over the 1s slow
+  // threshold (82%), which was 94 of the 100 slow requests logged server-wide
+  // in that window. Cause: for EVERY turn in the page this read that loop's
+  // whole messages.jsonl and JSON.parsed it, plus getLoopTrace() pulling all
+  // of the loop's event rows (synchronous sqlite, so it blocks the event loop
+  // for everyone), with no per-loop dedup and an unbounded Promise.all over up
+  // to 100 turns.
+  //
+  // Worth knowing before re-enabling: that history was only ever used for
+  // execution_status, and turnView() only falls back to it when turn.ok is
+  // null — so on normal turns the whole read was thrown away. Make the history
+  // lazy first, then this route can come back cheaply.
+  //
+  // api.get("/turns", async (c) => {
+  //   const createdAfterRaw = c.req.query("created_after") ?? ""
+  //   const createdBeforeRaw = c.req.query("created_before") ?? ""
+  //   const createdAfter = new Date(createdAfterRaw)
+  //   const createdBefore = new Date(createdBeforeRaw)
+  //   if (!createdAfterRaw || Number.isNaN(createdAfter.getTime())) {
+  //     return c.json({ error: "created_after must be an ISO timestamp" }, 400)
+  //   }
+  //   if (!createdBeforeRaw || Number.isNaN(createdBefore.getTime())) {
+  //     return c.json({ error: "created_before must be an ISO timestamp" }, 400)
+  //   }
+  //   try {
+  //     const page = listAnswerQualityTurns(
+  //       createdAfter,
+  //       createdBefore,
+  //       c.req.query("after") ?? "",
+  //       Number.parseInt(c.req.query("limit") ?? "100", 10) || 100,
+  //     )
+  //     const data = (await Promise.all(page.data.map(async (turn) => {
+  //       const meta = await getLoop(turn.loopId)
+  //       if (!meta || meta.metadata?.loop_kind === "distill") return null
+  //       const history = await evaluationTurnHistory(turn.loopId, turn.turnId)
+  //       return turnView(meta, turn, history)
+  //     }))).filter(Boolean)
+  //     return c.json({
+  //       data,
+  //       next_cursor: page.nextCursor,
+  //       has_more: page.hasMore,
+  //     })
+  //   } catch (error) {
+  //     if (error instanceof RangeError) return c.json({ error: error.message }, 400)
+  //     throw error
+  //   }
+  // })
 
   api.get("/loops", async (c) => {
     const limit = Math.min(Math.max(Number.parseInt(c.req.query("limit") ?? "100", 10) || 100, 1), 100)
@@ -553,26 +568,34 @@ export function buildAnswerQualityIntegration(
   //   })
   // })
 
-  api.get("/loops/:id/turns/:turnId", async (c) => {
-    const id = rawLoopId(c.req.param("id") ?? "")
-    const turnId = boundedText(c.req.param("turnId"), 160)
-    const meta = await getLoop(id)
-    const turn = turnId ? getAnswerQualityTurn(id, turnId) : null
-    if (!meta || !turn) return c.json({ error: "not found" }, 404)
-    const history = await evaluationTurnHistory(id, turnId)
-    return c.json({
-      loop: turnView(meta, turn, history),
-      turn: {
-        id: turn.turnId,
-        started_at: turn.startedAt,
-        ttft_ms: turn.ttftMs,
-        ttlt_ms: turn.ttltMs,
-        tool_calls: turn.toolCalls,
-        tool_duration_ms: turn.toolDurationMs,
-      },
-      messages: sanitizeHistoryForEvaluation(history),
-    })
-  })
+  // DISABLED — turned off together with /turns and /loops/:id so the whole
+  // read side of this integration is closed to callers.
+  //
+  // This one was the cheapest of the three (one week: 51 calls, none of them
+  // over the slow threshold): a single history read plus one turn's worth of
+  // sanitization. It is off by decision, not because of its own cost, so
+  // restoring it is the natural first step if evidence collection comes back.
+  //
+  // api.get("/loops/:id/turns/:turnId", async (c) => {
+  //   const id = rawLoopId(c.req.param("id") ?? "")
+  //   const turnId = boundedText(c.req.param("turnId"), 160)
+  //   const meta = await getLoop(id)
+  //   const turn = turnId ? getAnswerQualityTurn(id, turnId) : null
+  //   if (!meta || !turn) return c.json({ error: "not found" }, 404)
+  //   const history = await evaluationTurnHistory(id, turnId)
+  //   return c.json({
+  //     loop: turnView(meta, turn, history),
+  //     turn: {
+  //       id: turn.turnId,
+  //       started_at: turn.startedAt,
+  //       ttft_ms: turn.ttftMs,
+  //       ttlt_ms: turn.ttltMs,
+  //       tool_calls: turn.toolCalls,
+  //       tool_duration_ms: turn.toolDurationMs,
+  //     },
+  //     messages: sanitizeHistoryForEvaluation(history),
+  //   })
+  // })
 
   api.post("/loops/:id/distill", async (c) => {
     const id = rawLoopId(c.req.param("id") ?? "")
