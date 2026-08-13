@@ -528,18 +528,30 @@ export function buildAnswerQualityIntegration(
     }
   })
 
-  api.get("/loops/:id", async (c) => {
-    const id = rawLoopId(c.req.param("id") ?? "")
-    const meta = await getLoop(id)
-    if (!meta) return c.json({ error: "not found" }, 404)
-    const session = peekSession(id)
-    const history = await evaluationHistory(id)
-    return c.json({
-      loop: loopView(meta, history),
-      busy: session?.isBusy() ?? false,
-      messages: sanitizeHistoryForEvaluation(history),
-    })
-  })
+  // DISABLED — slow API, do not re-enable as-is.
+  //
+  // GET /loops/:id returned ONE loop's entire sanitized transcript in a single
+  // response: it read the full history (session or disk) and sanitized every
+  // message, so its cost grew with loop length and long reused loops made it
+  // the top entry in the server's slow-request log.
+  //
+  // Answer-quality review only ever needs one question plus its evidence, which
+  // GET /loops/:id/turns/:turnId already returns at bounded cost. Callers now
+  // get 404 here so nobody reaches for the whole-loop variant again. If a
+  // whole-loop view is ever needed, add turn-level paging first.
+  //
+  // api.get("/loops/:id", async (c) => {
+  //   const id = rawLoopId(c.req.param("id") ?? "")
+  //   const meta = await getLoop(id)
+  //   if (!meta) return c.json({ error: "not found" }, 404)
+  //   const session = peekSession(id)
+  //   const history = await evaluationHistory(id)
+  //   return c.json({
+  //     loop: loopView(meta, history),
+  //     busy: session?.isBusy() ?? false,
+  //     messages: sanitizeHistoryForEvaluation(history),
+  //   })
+  // })
 
   api.get("/loops/:id/turns/:turnId", async (c) => {
     const id = rawLoopId(c.req.param("id") ?? "")

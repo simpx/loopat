@@ -13,8 +13,15 @@ Endpoints are mounted below `/api/integrations/answer-quality`:
 - `GET /loops?limit=100&after=<cursor>&created_after=<ISO timestamp>&created_before=<ISO timestamp>`
   lists team loops in reverse creation order. The optional timestamps form a
   half-open incremental window: `created_after <= created_at < created_before`.
-- `GET /loops/:id` returns persisted user/assistant/tool history with system
-  events and private thinking removed.
+- `GET /turns?created_after=<ISO timestamp>&created_before=<ISO timestamp>&limit=100&after=<cursor>`
+  lists individual turns in the window, so a reused loop is reviewed question by
+  question instead of as one transcript.
+- `GET /loops/:id/turns/:turnId` returns one question with its own sanitized
+  evidence history (system events and private thinking removed).
+- `GET /loops/:id` is **disabled**. It returned a loop's entire sanitized
+  history in one response, which made it the slowest endpoint here, so the route
+  is commented out in `server/src/answer-quality-integration.ts` and now
+  answers 404. Use `GET /turns` plus `GET /loops/:id/turns/:turnId` instead.
 - `GET /latency/daily?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD` returns up to
   31 Asia/Shanghai natural days of aggregate turn TTFT and TTLT. Each day
   contains average, P50, P95 and independent valid-sample counts; raw events

@@ -200,15 +200,19 @@ describe("Answer-quality feedback integration", () => {
     expect(await missingCursor.json()).toMatchObject({ cursor_reset: true, has_more: false })
   })
 
-  test("returns persisted evidence history without private thinking", async () => {
-    const response = await app.request("/api/integrations/answer-quality/loops/loop-a")
-    const body = (await response.json()) as any
-    expect(body.loop).toMatchObject({ source_type: "a2a", execution_status: "success" })
-    expect(body.messages).toHaveLength(3)
-    expect(JSON.stringify(body.messages)).not.toContain("private reasoning")
-    expect(JSON.stringify(body.messages)).not.toContain("secret")
-    expect(JSON.stringify(body.messages)).toContain("gateway timed out")
-  })
+  // DISABLED with the route: GET /loops/:id (whole-loop transcript) was turned
+  // off in answer-quality-integration.ts because it was the slowest endpoint on
+  // the server. Sanitization is still covered by the per-turn case below.
+  //
+  // test("returns persisted evidence history without private thinking", async () => {
+  //   const response = await app.request("/api/integrations/answer-quality/loops/loop-a")
+  //   const body = (await response.json()) as any
+  //   expect(body.loop).toMatchObject({ source_type: "a2a", execution_status: "success" })
+  //   expect(body.messages).toHaveLength(3)
+  //   expect(JSON.stringify(body.messages)).not.toContain("private reasoning")
+  //   expect(JSON.stringify(body.messages)).not.toContain("secret")
+  //   expect(JSON.stringify(body.messages)).toContain("gateway timed out")
+  // })
 
   test("pages reused loops by turn and returns only the requested question", async () => {
     const first = await app.request(
