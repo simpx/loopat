@@ -2777,7 +2777,28 @@ export async function ensureContextMounts(id: string, createdBy: string, refs?: 
   }) // end withSpan
 }
 
-export async function listLoops(): Promise<LoopMeta[]> {
+const LIST_LOOPS_CACHE_TTL_MS = (() => {
+  const configured = Number(process.env.LOOPAT_LIST_LOOPS_TTL_MS)
+  return Number.isFinite(configured) && configured > 0 ? configured : 5_000
+})()
+
+let listLoopsCache: { data: LoopMeta[]; expiresAt: number } | null = null
+let listLoopsInFlight: Promise<LoopMeta[]> | null = null
+let listLoopsCacheVersion = 0
+
+/**
+ * Drop both the cached snapshot and the current single-flight handle.
+ * The version prevents an older scan from publishing stale data after a
+ * metadata write. Existing waiters may still finish with their old snapshot;
+ * all callers started after invalidation get a fresh scan.
+ */
+export function invalidateLoopsCache(): void {
+  listLoopsCache = null
+  listLoopsCacheVersion++
+  listLoopsInFlight = null
+}
+
+async function scanLoops(): Promise<LoopMeta[]> {
   try {
     const ids = await readdir(loopsDir())
     const metas = await Promise.all(
@@ -2794,6 +2815,35 @@ export async function listLoops(): Promise<LoopMeta[]> {
   } catch (e: any) {
     if (e?.code === "ENOENT") return []
     throw e
+  }
+}
+
+/**
+ * Return the complete loop list. This deliberately keeps the existing
+ * no-pagination contract while avoiding a full directory scan and meta.json
+ * parse for every poller. Concurrent cold callers share one scan.
+ */
+export async function listLoops(): Promise<LoopMeta[]> {
+  const now = Date.now()
+  if (listLoopsCache && now < listLoopsCache.expiresAt) {
+    return listLoopsCache.data.slice()
+  }
+
+  if (listLoopsInFlight) return (await listLoopsInFlight).slice()
+
+  const cacheVersion = listLoopsCacheVersion
+  const scanPromise = scanLoops().then((data) => {
+    if (cacheVersion === listLoopsCacheVersion) {
+      listLoopsCache = { data, expiresAt: Date.now() + LIST_LOOPS_CACHE_TTL_MS }
+    }
+    return data
+  })
+  listLoopsInFlight = scanPromise
+
+  try {
+    return (await scanPromise).slice()
+  } finally {
+    if (listLoopsInFlight === scanPromise) listLoopsInFlight = null
   }
 }
 
@@ -3066,6 +3116,7 @@ export async function createLoop(opts: {
     }
 
     await writeFile(loopMetaPath(id), JSON.stringify(meta, null, 2))
+    invalidateLoopsCache()
     return meta
   })
 }
@@ -3370,6 +3421,7 @@ export async function patchLoopMeta(id: string, patch: Partial<LoopMeta>): Promi
   // default). Deep-merge config so each patch only touches the keys it sets.
   if (patch.config) updated.config = { ...(meta.config ?? {}), ...patch.config }
   await writeFile(loopMetaPath(id), JSON.stringify(updated, null, 2))
+  invalidateLoopsCache()
   return updated
 }
 

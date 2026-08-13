@@ -4,8 +4,20 @@ export const API_STATS_INTERVAL_MS = 30_000
 export const DEFAULT_SLOW_API_THRESHOLD_MS = 1_000
 const ANSWER_QUALITY_API_PREFIX = "/api/integrations/answer-quality"
 
+export type SlowApiAggregate = {
+  method: string
+  path: string
+  count: number
+  avgDurationMs: number
+}
+
 export type ApiStatsSnapshot = {
-  slowApi: Record<string, number>
+  slowApi: Record<string, SlowApiAggregate>
+  answerQualityApi: Record<string, number>
+}
+
+type MutableApiStatsSnapshot = {
+  slowApi: Record<string, Omit<SlowApiAggregate, "avgDurationMs"> & { totalDurationMs: number }>
   answerQualityApi: Record<string, number>
 }
 
@@ -22,12 +34,41 @@ export type ApiStatsMiddleware = {
   stop: () => void
 }
 
-function emptySnapshot(): ApiStatsSnapshot {
+function emptySnapshot(): MutableApiStatsSnapshot {
   return { slowApi: {}, answerQualityApi: {} }
 }
 
 function incrementPath(paths: Record<string, number>, path: string): void {
   paths[path] = (paths[path] ?? 0) + 1
+}
+
+function recordSlowApi(
+  paths: MutableApiStatsSnapshot["slowApi"],
+  method: string,
+  path: string,
+  durationMs: number,
+): void {
+  const key = `${method} ${path}`
+  const current = paths[key]
+  if (current) {
+    current.count++
+    current.totalDurationMs += durationMs
+    return
+  }
+  paths[key] = { method, path, count: 1, totalDurationMs: durationMs }
+}
+
+function finalizeSnapshot(snapshot: MutableApiStatsSnapshot): ApiStatsSnapshot {
+  const slowApi: Record<string, SlowApiAggregate> = {}
+  for (const [key, aggregate] of Object.entries(snapshot.slowApi)) {
+    slowApi[key] = {
+      method: aggregate.method,
+      path: aggregate.path,
+      count: aggregate.count,
+      avgDurationMs: Math.round((aggregate.totalDurationMs / aggregate.count) * 100) / 100,
+    }
+  }
+  return { slowApi, answerQualityApi: snapshot.answerQualityApi }
 }
 
 function isAnswerQualityPath(path: string): boolean {
@@ -45,9 +86,11 @@ export function createApiStatsMiddleware(options: ApiStatsMiddlewareOptions = {}
   let snapshot = emptySnapshot()
 
   const flush = (): ApiStatsSnapshot => {
-    const flushed = snapshot
+    const flushed = finalizeSnapshot(snapshot)
     snapshot = emptySnapshot()
-    log(`[api]: ${JSON.stringify(flushed)}`)
+    if (Object.keys(flushed.slowApi).length > 0) {
+      log(`[api]: ${JSON.stringify(flushed)}`)
+    }
     return flushed
   }
 
@@ -64,7 +107,9 @@ export function createApiStatsMiddleware(options: ApiStatsMiddlewareOptions = {}
       if (isAnswerQualityPath(path)) incrementPath(snapshot.answerQualityApi, path)
 
       const durationMs = Math.max(0, now() - startedAt)
-      if (durationMs >= slowThresholdMs) incrementPath(snapshot.slowApi, path)
+      if (durationMs >= slowThresholdMs) {
+        recordSlowApi(snapshot.slowApi, c.req.method.toUpperCase(), path, durationMs)
+      }
     }
   }
 

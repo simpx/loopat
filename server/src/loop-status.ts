@@ -24,8 +24,15 @@ export type LoopStatusEntry = {
 export type LoopStatusMap = Record<string, LoopStatusEntry>
 
 const STATUS_FILE = join(LOOPAT_HOME, "loop-status.json")
+export const LOOP_STATUS_DELTA_FLUSH_INTERVAL_MS = (() => {
+  const configured = Number(process.env.LOOPAT_STATUS_DELTA_FLUSH_INTERVAL_MS)
+  return Number.isFinite(configured) && configured > 0 ? configured : 1_000
+})()
+
 let cache: LoopStatusMap = {}
 const watchers = new Set<(curr: LoopStatusMap, prev: LoopStatusMap) => void>()
+const pendingDeltaStatuses = new Map<string, string>()
+let pendingDeltaTimer: ReturnType<typeof setTimeout> | undefined
 
 if (existsSync(STATUS_FILE)) {
   try { cache = JSON.parse(readFileSync(STATUS_FILE, "utf8")) } catch {}
@@ -39,26 +46,87 @@ function save() {
   }
 }
 
-export function updateLoopStatus(loopId: string, status: string) {
-  const prev = { ...cache }
-  // Build a NEW entry object rather than mutating the existing one in place:
-  // `prev` is a shallow copy, so prev[loopId] aliases the live cache entry.
-  // Mutating it would also change prev[loopId].updated, making the WS hub's
-  // `curr.updated !== prev.updated` diff a no-op → connected clients never get
-  // the update (only fresh subscribers, which read lastSnapshot). Preserve
-  // phase + viewed via spread.
-  const old = cache[loopId] || { status: "", updated: "", viewed: false }
-  const entry = { ...old, status, updated: new Date().toISOString() }
-  if (status === "Done") {
-    entry.viewed = false
-  }
-  cache[loopId] = entry
-  save()
-
-  // Immediately notify watchers without waiting for file system event
+function notifyWatchers(prev: LoopStatusMap) {
   for (const fn of watchers) {
     fn(cache, prev)
   }
+}
+
+function applyLoopStatusUpdates(updates: Iterable<readonly [string, string]>): number {
+  const prev = { ...cache }
+  const updated = new Date().toISOString()
+  let count = 0
+
+  for (const [loopId, status] of updates) {
+    // Build a NEW entry object rather than mutating the existing one in place:
+    // `prev` is a shallow copy, so prev[loopId] aliases the live cache entry.
+    // Mutating it would also change prev[loopId].updated, making the WS hub's
+    // `curr.updated !== prev.updated` diff a no-op → connected clients never get
+    // the update (only fresh subscribers, which read lastSnapshot). Preserve
+    // phase + viewed via spread.
+    const old = cache[loopId] || { status: "", updated: "", viewed: false }
+    const entry = { ...old, status, updated }
+    if (status === "Done") entry.viewed = false
+    cache[loopId] = entry
+    count++
+  }
+
+  if (count === 0) return 0
+  save()
+  notifyWatchers(prev)
+  return count
+}
+
+function cancelPendingDelta(loopId: string) {
+  pendingDeltaStatuses.delete(loopId)
+  if (pendingDeltaStatuses.size === 0 && pendingDeltaTimer) {
+    clearTimeout(pendingDeltaTimer)
+    pendingDeltaTimer = undefined
+  }
+}
+
+export function updateLoopStatus(loopId: string, status: string) {
+  // An immediate lifecycle state always wins over an older buffered text
+  // delta. In particular, a trailing delta must never overwrite "Done".
+  cancelPendingDelta(loopId)
+  applyLoopStatusUpdates([[loopId, status]])
+}
+
+/**
+ * Coalesce high-frequency content_block_delta text across every active loop.
+ * A flush copies and serializes the global status map once, rather than once
+ * per token/chunk. This only affects the ephemeral text preview; lifecycle,
+ * tool, user, and completion states continue to update synchronously.
+ */
+export function queueLoopStatusDelta(loopId: string, deltaText: string) {
+  const preview = `${pendingDeltaStatuses.get(loopId) ?? ""}${deltaText}`
+    .replace(/\n/g, " ")
+    .slice(-60)
+  if (!preview.trim()) return
+
+  pendingDeltaStatuses.set(loopId, preview)
+  if (pendingDeltaTimer) return
+
+  pendingDeltaTimer = setTimeout(() => {
+    pendingDeltaTimer = undefined
+    flushLoopStatusDeltas()
+  }, LOOP_STATUS_DELTA_FLUSH_INTERVAL_MS)
+  if (typeof (pendingDeltaTimer as any).unref === "function") {
+    ;(pendingDeltaTimer as any).unref()
+  }
+}
+
+/** Flush buffered text previews now. Exported for graceful shutdown and tests. */
+export function flushLoopStatusDeltas(): number {
+  if (pendingDeltaTimer) {
+    clearTimeout(pendingDeltaTimer)
+    pendingDeltaTimer = undefined
+  }
+  if (pendingDeltaStatuses.size === 0) return 0
+
+  const updates = Array.from(pendingDeltaStatuses.entries())
+  pendingDeltaStatuses.clear()
+  return applyLoopStatusUpdates(updates)
 }
 
 /**
@@ -75,9 +143,7 @@ export function setLoopPhase(loopId: string, phase: "preparing" | "ready" | "wai
   const entry = { ...old, phase, updated: new Date().toISOString() }
   cache[loopId] = entry
   save()
-  for (const fn of watchers) {
-    fn(cache, prev)
-  }
+  notifyWatchers(prev)
 }
 
 /** Read a loop's current phase. Used by waitForIpSlot to remember the
