@@ -261,6 +261,8 @@ export type WorkspaceConfig = {
   knowledge?: RemoteSpec
   providers?: Record<string, ProviderConfig>
   default?: string
+  /** Workspace-level A2A embedding backend; a personal `embedding` wins. */
+  embedding?: EmbeddingConfig
   /** Platform-level git host for personal onboarding. `provider` is a
    *  GitHostProvider id (= the extension filename, e.g. "code"); empty/absent
    *  means GitHub. `baseUrl` is the API host for self-hosted/internal. */
@@ -327,9 +329,26 @@ export type OnboardingState = {
  *     `vault/mounts/home/<rel>/...` is auto-bound at $HOME/<rel>/...
  *     There is no `envs` or `mounts` field — filesystem layout IS the spec.
  */
+/**
+ * A2A intent-classifier embedding backend, configured as a TOP-LEVEL field
+ * (sibling to `providers`) — deliberately NOT inside `providers`, because
+ * `pickProvider` enumerates every provider entry as an LLM candidate and would
+ * happily hand an embeddings endpoint to the CC agent.
+ *
+ * `apiKey` SHOULD be a `${VAR}` reference resolved from the vault: config.json
+ * is NOT git-crypt encrypted, so a literal key here lands in git in plaintext.
+ */
+export type EmbeddingConfig = {
+  baseUrl?: string
+  apiKey?: string
+  model?: string
+}
+
 export type PersonalConfigDisk = {
   /** Mixed: "default" key is a string, all other keys are providers. */
   providers: Record<string, ProviderConfigDisk | string>
+  /** A2A intent-classifier embedding backend (see EmbeddingConfig). */
+  embedding?: EmbeddingConfig
   /** Per-user entry pointer to the knowledge repo (authoritative over the
    *  workspace default). The notes remote lives inside the knowledge repo's
    *  own .loopat/config.json, not here. */
@@ -351,6 +370,8 @@ export type PersonalConfig = {
    * in mcpServers works, and (b) substitute `${VAR}` in provider.apiKey.
    */
   vaultEnvs: Record<string, string>
+  /** A2A embedding backend with `${VAR}` in apiKey already expanded. */
+  embedding?: EmbeddingConfig
   /** Per-user entry pointer to the knowledge repo (notes lives in the
    *  knowledge repo's own .loopat/config.json). */
   knowledge?: RemoteSpec
@@ -464,6 +485,59 @@ export function pickProviderBySource(
   const p = source === "personal" ? pCfg.providers[name] : wCfg.providers?.[name]
   if (!p || p.enabled === false || (requireKey && !p.apiKey)) return null
   return { name, provider: p }
+}
+
+/**
+ * Does the personal `default` selector address the SAME provider that was
+ * resolved (name AND owner)? The personal default may point at a WORKSPACE
+ * provider, so a name match alone is not enough — a same-named personal
+ * provider would donate a modelId the resolved provider never exposes. Owners
+ * must agree whenever both are known; an unknown owner on either side keeps
+ * today's name-only behaviour.
+ */
+export function personalDefaultOwnsProvider(
+  personalDefaultRaw: string,
+  providerName: string,
+  resolvedSource?: ProviderSource | null,
+): boolean {
+  const personalDefault = parseDefault(personalDefaultRaw)
+  return personalDefault.providerName === providerName
+    && (!personalDefault.source || !resolvedSource || personalDefault.source === resolvedSource)
+}
+
+/**
+ * Resolve the single model id a provider should use. SINGLE source of truth
+ * shared by the CC agent spawn (podman.ts buildLoopEnv) and the A2A intent judge
+ * (a2a-intent-loader.ts), so both ALWAYS land on the exact same model.
+ *
+ * Precedence: explicit loop override -> personal default's modelId (only when
+ * that default addresses this exact provider, owner included — see
+ * `personalDefaultOwnsProvider`) -> provider's first enabled model -> models[0].
+ * The candidate is validated against the provider's model list, so a stale or
+ * cross-provider override falls back to the provider's first model.
+ */
+export function resolveProviderModelId(
+  provider: { models: { id: string; enabled?: boolean }[] },
+  providerName: string,
+  personalDefaultRaw: string,
+  loopModelIdOverride?: string,
+  resolvedSource?: ProviderSource | null,
+): string | undefined {
+  const personalDefault = parseDefault(personalDefaultRaw)
+  let candidate = loopModelIdOverride
+  if (
+    !candidate
+    && personalDefault.modelId
+    && personalDefaultOwnsProvider(personalDefaultRaw, providerName, resolvedSource)
+  ) {
+    candidate = personalDefault.modelId
+  }
+  // candidate is an explicit user choice — honor it even if disabled; the
+  // no-selection fallback prefers the first enabled model (never a disabled
+  // models[0]), mirroring getModelByTier.
+  return (candidate ? provider.models.find((m) => m.id === candidate)?.id : undefined)
+    ?? provider.models.find((m) => m.enabled !== false)?.id
+    ?? provider.models[0]?.id
 }
 
 /** Preset providers with Anthropic-compatible endpoints. loopat uses the
@@ -585,6 +659,22 @@ export function expandVars(template: string, envs: Record<string, string>): stri
   return template.replace(VAR_REF_RE, (_, name) => envs[name] ?? "")
 }
 
+/** Normalize a disk `embedding` block: trim, drop empties, and expand `${VAR}`
+ *  in apiKey against the vault so config.json only ever holds a reference. */
+export function resolveEmbeddingConfig(
+  raw: EmbeddingConfig,
+  vaultEnvs: Record<string, string>,
+): EmbeddingConfig {
+  const pick = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined)
+  const apiKeyRaw = pick(raw.apiKey)
+  const apiKey = apiKeyRaw ? expandVars(apiKeyRaw, vaultEnvs) : undefined
+  return {
+    ...(pick(raw.baseUrl) ? { baseUrl: pick(raw.baseUrl)!.replace(/\/+$/, "") } : {}),
+    ...(apiKey ? { apiKey } : {}),
+    ...(pick(raw.model) ? { model: pick(raw.model) } : {}),
+  }
+}
+
 /**
  * Load personal config from personal/<user>/.loopat/config.json. Resolves
  * each provider's apiKey + every env entry against the selected vault.
@@ -694,6 +784,9 @@ export async function loadPersonalConfig(
     repos: Array.isArray(disk.repos) ? disk.repos : [],
     ...(disk.knowledge ? { knowledge: disk.knowledge } : {}),
     ...(disk.onboarding ? { onboarding: disk.onboarding } : {}),
+    ...(disk.embedding && typeof disk.embedding === "object"
+      ? { embedding: resolveEmbeddingConfig(disk.embedding, vaultEnvs) }
+      : {}),
   }
   personalCache.set(cacheKey, { cfg, configMtimeMs, envsDirMtimeMs })
   return cfg
