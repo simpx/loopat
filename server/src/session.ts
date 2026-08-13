@@ -15,7 +15,7 @@ import { effectiveDriver, getLoop, loopEphemeralPorts, patchLoopMeta } from "./l
 import { spawn as nodeSpawn } from "node:child_process"
 import { ensureContainer, buildPodmanExecArgs, buildSdkClaudeCommand, killSdkClaudeInContainer, killStaleSdkClaude, sdkClaudePidfile, sdkClaudePidfilePrefix, buildLoopEnv, markActive, markInactive, registerActivityLivenessCheck, registerBusyChecker, touchActivity, clearLastActivity, V_LOOP_WORKDIR, V_LOOP_CLAUDE } from "./podman"
 import { startLoopGateway, type LoopGateway } from "./egress-gateway"
-import { updateLoopStatus, setLoopPhase, getLoopPhase } from "./loop-status"
+import { updateLoopStatus, queueLoopStatusDelta, setLoopPhase, getLoopPhase } from "./loop-status"
 import { tracer, withSpan } from "./tracer"
 import { recordEvent, classifyToolUse, updateToolResult } from "./tool-events"
 import { SpanStatusCode, type Span } from "@opentelemetry/api"
@@ -1922,8 +1922,8 @@ This sls_query did not use the canonical exact ds-api-req request_id query, so i
       }
       if (evt?.type === "content_block_delta") {
         const delta = evt.delta || evt.data
-        if (delta?.type === "text" && delta.text) {
-          updateLoopStatus(this.id, delta.text.slice(-60).replace(/\n/g, " "))
+        if ((delta?.type === "text_delta" || delta?.type === "text") && typeof delta.text === "string" && delta.text) {
+          queueLoopStatusDelta(this.id, delta.text)
           return
         }
       }
@@ -1945,8 +1945,8 @@ This sls_query did not use the canonical exact ds-api-req request_id query, so i
         updateLoopStatus(this.id, `Using ${delta.name || "tool"}...`)
       } else if (delta?.type === "thinking" || delta?.type === "reasoning") {
         updateLoopStatus(this.id, "Thinking...")
-      } else if (delta?.type === "text" && delta.text) {
-        updateLoopStatus(this.id, delta.text.slice(-60).replace(/\n/g, " "))
+      } else if ((delta?.type === "text_delta" || delta?.type === "text") && typeof delta.text === "string" && delta.text) {
+        queueLoopStatusDelta(this.id, delta.text)
       }
       return
     }
