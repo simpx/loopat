@@ -1,6 +1,6 @@
 import { useState, useEffect, useRef, useCallback, useMemo } from "react";
 import { Cpu, ChevronDown, Search, User, Globe, CornerDownLeft, ArrowUp, ArrowDown } from "lucide-react";
-import { getProviders, stripThinkingBlocks, type ProvidersResponse } from "@/api";
+import { getProviders, stripThinkingBlocks, type ProvidersResponse, type ProviderEntry } from "@/api";
 import { useLoopRuntimeExtra } from "@/useLoopRuntime";
 import { useTranslation } from "react-i18next"
 
@@ -26,6 +26,17 @@ export default function ModelSelector() {
 
   const currentName = provider?.name || "default";
   const currentModel = provider?.model || "";
+  const currentSource = provider?.source;
+
+  // One row per (owner, provider) pair. `entries` keeps a personal and a
+  // workspace provider that share a name; the `providers` map does not (the
+  // personal one overwrites the other), so it's only the fallback for a
+  // server that predates `entries`.
+  const providerEntries = useMemo<ProviderEntry[]>(() => {
+    if (!providers) return [];
+    if (providers.entries) return providers.entries;
+    return Object.entries(providers.providers).map(([name, info]) => ({ ...info, name }));
+  }, [providers]);
 
   // Build a flat list of enabled models from all enabled providers,
   // filtered by the search query. Always include the currently active
@@ -38,35 +49,48 @@ export default function ModelSelector() {
     const matchesQuery = (modelId: string, provName: string) =>
       !q || modelId.toLowerCase().includes(q) || provName.toLowerCase().includes(q);
 
-    if (providers) {
-      for (const [provName, info] of Object.entries(providers.providers)) {
-        if (info.enabled === false || !info.hasKey) continue;
-        for (const m of info.models ?? []) {
-          // Per-model enabled toggle (enterprise flat-toggle override); upstream
-          // models without this field are treated as enabled.
-          if ((m as { enabled?: boolean }).enabled === false) continue;
-          if (!matchesQuery(m.id, provName)) continue;
-          const key = `${provName}::${m.id}`;
-          if (seen.has(key)) continue;
-          seen.add(key);
-          result.push({ provName, modelId: m.id, source: info.source });
-        }
+    for (const info of providerEntries) {
+      if (info.enabled === false || !info.hasKey) continue;
+      for (const m of info.models ?? []) {
+        // Per-model enabled toggle (enterprise flat-toggle override); upstream
+        // models without this field are treated as enabled.
+        if ((m as { enabled?: boolean }).enabled === false) continue;
+        if (!matchesQuery(m.id, info.name)) continue;
+        // Owner is part of the identity: same name + same model id on both
+        // sides are two different endpoints, not a duplicate.
+        const key = `${info.source}::${info.name}::${m.id}`;
+        if (seen.has(key)) continue;
+        seen.add(key);
+        result.push({ provName: info.name, modelId: m.id, source: info.source });
       }
     }
 
     if (currentName && currentModel) {
-      const key = `${currentName}::${currentModel}`;
+      const fallbackSource = currentSource
+        ?? providers?.providers[currentName]?.source
+        ?? "personal";
+      const key = `${fallbackSource}::${currentName}::${currentModel}`;
       if (!seen.has(key) && matchesQuery(currentModel, currentName)) {
-        const infoSource = providers?.providers[currentName]?.source;
         result.unshift({
           provName: currentName,
           modelId: currentModel,
-          source: infoSource ?? "personal",
+          source: fallbackSource,
         });
       }
     }
     return result;
-  }, [providers, search, currentName, currentModel]);
+  }, [providers, providerEntries, search, currentName, currentModel, currentSource]);
+
+  // True for the row the loop is actually running on. The owner only takes
+  // part when both sides know it — an older server sends no source, and then
+  // name + model is the best available match.
+  const isActiveModel = useCallback(
+    (m: { provName: string; modelId: string; source: "personal" | "workspace" }) =>
+      m.provName === currentName
+      && m.modelId === currentModel
+      && (!currentSource || m.source === currentSource),
+    [currentName, currentModel, currentSource],
+  );
 
   // On open / filter change, start the keyboard-highlight on the model the
   // loop is *currently using* (the one marked with the dot), not blindly the
@@ -74,11 +98,9 @@ export default function ModelSelector() {
   // "first model looks selected"). Falls back to the first row when the active
   // model isn't in the (possibly filtered) list.
   useEffect(() => {
-    const activeIdx = flatModels.findIndex(
-      (m) => m.provName === currentName && m.modelId === currentModel,
-    );
+    const activeIdx = flatModels.findIndex(isActiveModel);
     setSelectedIdx(activeIdx >= 0 ? activeIdx : 0);
-  }, [search, open, flatModels, currentName, currentModel]);
+  }, [search, open, flatModels, isActiveModel]);
 
   // Scroll selected item into view.
   useEffect(() => {
@@ -102,13 +124,16 @@ export default function ModelSelector() {
     return () => window.removeEventListener("keydown", onKey);
   }, [open]);
 
-  // Group flat models by provider for display.
+  // Group flat models by (owner, provider) for display. Grouping by name
+  // alone would fold a personal and a workspace provider of the same name
+  // into one section — and silently drop one of them from the list.
   const groups = useMemo(() => {
-    const map = new Map<string, { source: "personal" | "workspace"; models: { modelId: string; idx: number }[] }>();
+    const map = new Map<string, { name: string; source: "personal" | "workspace"; models: { modelId: string; idx: number }[] }>();
     flatModels.forEach((m, i) => {
-      const g = map.get(m.provName) ?? { source: m.source, models: [] };
+      const key = `${m.source}::${m.provName}`;
+      const g = map.get(key) ?? { name: m.provName, source: m.source, models: [] };
       g.models.push({ modelId: m.modelId, idx: i });
-      map.set(m.provName, g);
+      map.set(key, g);
     });
     return map;
   }, [flatModels]);
@@ -116,7 +141,7 @@ export default function ModelSelector() {
   const isClaudeModel = (model: string) => model.toLowerCase().startsWith("claude");
   const onPick = useCallback(async (item: FlatModel) => {
     setOpen(false);
-    if (item.provName === currentName && item.modelId === currentModel) return;
+    if (isActiveModel(item)) return;
     const crossClaudeBoundary = isClaudeModel(currentModel) !== isClaudeModel(item.modelId);
     if (crossClaudeBoundary && thinkingBlockCount > 0 && loopId) {
       const msg = i18nT("modelSelector.switchThinkingWarning", { count: thinkingBlockCount });
@@ -124,7 +149,7 @@ export default function ModelSelector() {
       await stripThinkingBlocks(loopId);
     }
     selectProvider(item.provName, item.source, item.modelId);
-  }, [currentName, currentModel, thinkingBlockCount, loopId, selectProvider]);
+  }, [currentModel, isActiveModel, thinkingBlockCount, loopId, selectProvider, i18nT]);
 
   const handleKeyDown = (e: React.KeyboardEvent) => {
     if (e.key === "ArrowDown") {
@@ -147,7 +172,11 @@ export default function ModelSelector() {
         type="button"
         onClick={() => setOpen(true)}
         className="flex items-center gap-1 rounded-md border border-gray-200 bg-gray-50 px-1.5 py-0.5 text-[10px] text-gray-500 hover:bg-gray-100 transition-colors"
-        title={i18nT("auto.components.chat.ModelSelector.select_model_ctrl_k")}
+        title={
+          currentSource
+            ? `${currentName} (${currentSource}) — ${i18nT("auto.components.chat.ModelSelector.select_model_ctrl_k")}`
+            : i18nT("auto.components.chat.ModelSelector.select_model_ctrl_k")
+        }
         aria-label={i18nT("auto.components.chat.ModelSelector.select_model")}
       >
         <Cpu className="h-3 w-3" />
@@ -195,11 +224,11 @@ export default function ModelSelector() {
 
           {/* Model list */}
           <div ref={listRef} className="flex-1 overflow-y-auto py-2" role="listbox">
-            {Array.from(groups.entries()).map(([provName, g]) => (
-              <div key={provName} className="mb-1">
+            {Array.from(groups.entries()).map(([groupKey, g]) => (
+              <div key={groupKey} className="mb-1">
                 {/* Provider header */}
                 <div className="flex items-center gap-1.5 px-4 py-1">
-                  <span className="text-[11px] font-medium text-gray-500">{provName}</span>
+                  <span className="text-[11px] font-medium text-gray-500">{g.name}</span>
                   <span
                     className={`inline-flex items-center gap-0.5 rounded px-1 py-0 text-[8px] font-medium ${
                       g.source === "personal"
@@ -214,7 +243,7 @@ export default function ModelSelector() {
 
                 {g.models.map((m) => {
                   const isSelected = m.idx === selectedIdx;
-                  const isActive = provName === currentName && m.modelId === currentModel;
+                  const isActive = isActiveModel(flatModels[m.idx]);
                   return (
                     <button
                       key={m.modelId}
@@ -259,17 +288,15 @@ export default function ModelSelector() {
               `missingVar` is an enterprise vault-overlay field; absent in
               upstream payloads, in which case this panel renders nothing. */}
           {(() => {
-            const needsKey = providers
-              ? Object.entries(providers.providers).filter(
-                  ([, p]) => !p.hasKey && (p as { missingVar?: string }).missingVar,
-                )
-              : [];
+            const needsKey = providerEntries.filter(
+              (p) => !p.hasKey && (p as { missingVar?: string }).missingVar,
+            );
             if (needsKey.length === 0) return null;
             return (
               <div className="px-4 py-2 border-t border-amber-100 bg-amber-50/60 text-[11px] text-amber-700 shrink-0 space-y-0.5">
-                {needsKey.map(([name, p]) => (
-                  <div key={name}>
-                    ⚠ <span className="font-medium">{name}</span> hidden — set env var{" "}
+                {needsKey.map((p) => (
+                  <div key={`${p.source}::${p.name}`}>
+                    ⚠ <span className="font-medium">{p.name}</span> hidden — set env var{" "}
                     <code className="font-mono">{(p as { missingVar?: string }).missingVar}</code>{i18nT("auto.components.chat.ModelSelector.in_settings_ai_providers")}</div>
                 ))}
               </div>

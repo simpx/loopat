@@ -7,7 +7,7 @@ import { join } from "node:path"
 import { loopClaudeDir, loopContextKnowledge, loopDir, loopHistoryPath, personalSkillsDir, workspaceTeamSkillsDir } from "./paths"
 import { appendLoopUsage, appendLoopUsageClear, insertUsageDb, type UsageEntry } from "./usage"
 import { resolveSandboxClaudeBinary } from "./claude-binary"
-import { loadConfig, loadPersonalConfig, parseDefault, getModelByTier, pickProvider, type ProviderConfig } from "./config"
+import { loadConfig, loadPersonalConfig, parseDefault, getModelByTier, pickProvider, pickProviderBySource, type ProviderConfig, type ProviderSource } from "./config"
 import { buildLoopatAppend } from "./system-prompt"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
 import { ensureLoopPluginsInstalled, lookupPluginInstallPath, BUILTIN_LOOPAT_PLUGIN_PATH } from "./plugin-installer"
@@ -431,6 +431,10 @@ class LoopSession {
   private pendingPermissions = new Map<string, PermissionPending>()
   private messageListeners = new Set<LoopSessionMessageListener>()
   private providerOverride: string | null = null
+  /** Owner of `providerOverride`, as picked in the composer. Null when the
+   *  client didn't say (older UI) — resolution then falls back to name-only,
+   *  preserving the historical personal-first behavior. */
+  private providerOverrideSource: ProviderSource | null = null
   private currentPermissionMode: SdkPermissionMode = "bypassPermissions"
   private currentExecutionPolicy: TurnExecutionPolicy | undefined
   private currentToolCalls = 0
@@ -561,10 +565,19 @@ class LoopSession {
     }, IDLE_TIMEOUT_MS)
   }
 
-  private async resolveProvider(meta: { createdBy: string; driver?: string; config?: { vault?: string } }, candidateNames: (string | null | undefined)[], requireKey: boolean): Promise<{ name: string; provider: ProviderConfig } | null> {
+  private async resolveProvider(meta: { createdBy: string; driver?: string; config?: { vault?: string } }, candidateNames: (string | null | undefined)[], requireKey: boolean, source?: ProviderSource | null): Promise<{ name: string; provider: ProviderConfig; source?: ProviderSource } | null> {
     const pCfg = await loadPersonalConfig(effectiveDriver(meta), meta.config?.vault)
     const wCfg = await loadConfig()
-    return pickProvider(pCfg, wCfg, candidateNames, requireKey)
+    // `source` names the config file the loop's default was snapshotted from.
+    // Resolve there first; pickProvider below matches on name only and would
+    // hand a same-named personal provider the win regardless of the snapshot.
+    const owned = pickProviderBySource(pCfg, wCfg, candidateNames.find(Boolean), source, requireKey)
+    if (owned) return { ...owned, source: source ?? undefined }
+    const fallback = pickProvider(pCfg, wCfg, candidateNames, requireKey)
+    if (!fallback) return null
+    // Name-only match: report the file it actually came from (identity, not
+    // name) so callers don't have to re-guess personal-vs-workspace.
+    return { ...fallback, source: pCfg.providers[fallback.name] === fallback.provider ? "personal" : "workspace" }
   }
 
   /**
@@ -574,8 +587,9 @@ class LoopSession {
    * interrupt the running turn; the new provider applies naturally when
    * the current response finishes and the next message triggers a new spawn.
    */
-  setProvider(name: string | null) {
+  setProvider(name: string | null, source?: ProviderSource | null) {
     this.providerOverride = name
+    this.providerOverrideSource = name ? source ?? null : null
     this.restartOnNextMessage()
     return true
   }
@@ -693,7 +707,7 @@ class LoopSession {
       return await this.resolveProvider(meta, [
         this.providerOverride,
         meta.config?.default_model,
-      ], true)
+      ], true, this.providerOverride ? this.providerOverrideSource : meta.config?.default_model_source)
     })
     if (!resolved) {
       throw new Error(`no provider with a valid apiKey for vault "${meta.config?.vault ?? "default"}" — set one in personal/${driver}/.loopat/vaults/${meta.config?.vault ?? "default"}/envs/`)
@@ -749,6 +763,7 @@ class LoopSession {
       driver,
       vault: meta.config?.vault,
       providerOverride: this.providerOverride ?? meta.config?.default_model,
+      providerSource: this.providerOverride ? this.providerOverrideSource : meta.config?.default_model_source,
       modelIdOverride: meta.config?.default_model_id,
     })
     const extraEnv = { ...baseLoopEnv, ...runtimeEnv }
@@ -2046,7 +2061,7 @@ This sls_query did not use the canonical exact ds-api-req request_id query, so i
         const resolved = await this.resolveProvider(meta, [
           this.providerOverride,
           meta.config?.default_model,
-        ], false)
+        ], false, this.providerOverride ? this.providerOverrideSource : meta.config?.default_model_source)
         if (resolved) {
           let attachModelId: string | undefined = meta.config?.default_model_id
           if (!attachModelId) {
@@ -2054,7 +2069,12 @@ This sls_query did not use the canonical exact ds-api-req request_id query, so i
               const driver = effectiveDriver(meta)
               const pCfg = await loadPersonalConfig(driver, meta.config?.vault)
               const defaultParsed = parseDefault(pCfg.default)
-              if (defaultParsed.modelId && defaultParsed.providerName === resolved.name) {
+              // Owners must agree — a same-named provider on the other side
+              // would otherwise donate a modelId this one does not expose.
+              const ownerAgrees = !defaultParsed.source
+                || !meta.config?.default_model_source
+                || defaultParsed.source === meta.config.default_model_source
+              if (defaultParsed.modelId && defaultParsed.providerName === resolved.name && ownerAgrees) {
                 attachModelId = defaultParsed.modelId
               }
             } catch {}
@@ -2065,6 +2085,7 @@ This sls_query did not use the canonical exact ds-api-req request_id query, so i
           ws.send(JSON.stringify({
             type: "provider",
             name: resolved.name,
+            source: resolved.source,
             model: activeModelId,
             models: resolved.provider.models,
             contextWindow: resolveContextWindow(resolved.provider, activeModelId),

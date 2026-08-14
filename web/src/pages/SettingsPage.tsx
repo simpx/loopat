@@ -10,7 +10,8 @@
  * The Personal Repo section embeds the existing PersonalRepoPanel so users
  * can complete setup in place.
  */
-import { useCallback, useEffect, useState, type ReactNode } from "react"
+import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
+import { createPortal } from "react-dom"
 import { useTranslation } from "react-i18next"
 import { useNavigate, useParams } from "react-router-dom"
 import {
@@ -395,6 +396,42 @@ export function SettingsPage() {
 // Providers
 // ────────────────────────────────────────────────────────────────────────────
 
+/** Which config file a provider lives in. Personal and team providers may share
+ *  a name, so this is the only thing that tells two same-named cards apart. */
+type ProviderSource = "personal" | "workspace"
+
+/**
+ * The starred default is stored as "<source>:<provider>[/<model>]" in the
+ * personal config. Without the `source:` prefix the server resolves by name
+ * alone and always prefers the personal provider, so starring a same-named team
+ * provider silently has no effect. Mirrors `parseDefault` in server/src/config.ts.
+ *
+ * The prefix is honoured only when it is exactly "personal" or "workspace", so a
+ * provider name containing a colon still parses whole and previously-stored
+ * unprefixed selectors keep their old meaning (source stays undefined).
+ */
+function parseDefaultSelector(raw: string): { source?: ProviderSource; name: string; modelId?: string } {
+  if (!raw) return { name: "" }
+  let rest = raw
+  let source: ProviderSource | undefined
+  const colonIdx = rest.indexOf(":")
+  if (colonIdx > 0) {
+    const head = rest.slice(0, colonIdx)
+    if (head === "personal" || head === "workspace") {
+      source = head
+      rest = rest.slice(colonIdx + 1)
+    }
+  }
+  const slashIdx = rest.indexOf("/")
+  if (slashIdx <= 0) return { ...(source ? { source } : {}), name: rest }
+  return { ...(source ? { source } : {}), name: rest.slice(0, slashIdx), modelId: rest.slice(slashIdx + 1) || undefined }
+}
+
+/** Inverse of `parseDefaultSelector`. */
+function formatDefaultSelector(source: ProviderSource, name: string, modelId?: string): string {
+  return modelId ? `${source}:${name}/${modelId}` : `${source}:${name}`
+}
+
 type ProvidersDraft = {
   default: string
   providers: Record<string, {
@@ -430,6 +467,18 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
   const [providerOrder, setProviderOrder] = useState<string[]>([])
   const [workspaceSettings, setWorkspaceSettings] = useState<WorkspaceSettings | null>(null)
   const [tierHintOpen, setTierHintOpen] = useState(false)
+  /** After the user clicks a ★ to set the default model, this flashes a
+   *  non-blocking reminder that the choice still needs to be saved. Clicking
+   *  ★ only edits the local draft — nothing is written until "save". It never
+   *  interrupts further clicks; the timer just resets on each click. */
+  const [defaultHint, setDefaultHint] = useState(false)
+  const defaultHintTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const flashDefaultHint = useCallback(() => {
+    setDefaultHint(true)
+    if (defaultHintTimer.current) clearTimeout(defaultHintTimer.current)
+    defaultHintTimer.current = setTimeout(() => setDefaultHint(false), 4000)
+  }, [])
+  useEffect(() => () => { if (defaultHintTimer.current) clearTimeout(defaultHintTimer.current) }, [])
   const dndSensors = useSensors(
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
     useSensor(TouchSensor, { activationConstraint: { delay: 150, tolerance: 5 } }),
@@ -491,7 +540,10 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
     setDraft((d) => {
       if (!d) return d
       const { [name]: _, ...rest } = d.providers
-      const clearDefault = d.default === name || d.default.startsWith(`${name}/`)
+      // Clear the star only when it belongs to THIS personal provider. A team
+      // provider that merely shares the name keeps its own star.
+      const parsed = parseDefaultSelector(d.default)
+      const clearDefault = parsed.name === name && parsed.source !== "workspace"
       return { ...d, providers: rest, default: clearDefault ? "" : d.default }
     })
     setProviderOrder((o) => o.filter(n => n !== name))
@@ -504,13 +556,14 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
       if (!d || !d.providers[oldName]) return d
       if (d.providers[newName]) return d
       const { [oldName]: prov, ...rest } = d.providers
-      // Update default: if default starts with "oldName/" or equals oldName, rewrite to newName
-      let newDefault = d.default
-      if (d.default === oldName) {
-        newDefault = newName
-      } else if (d.default.startsWith(`${oldName}/`)) {
-        newDefault = newName + d.default.slice(oldName.length)
-      }
+      // Follow the star through the rename, but only if the personal side owns
+      // it — a workspace-owned star pointing at a same-named team provider is
+      // unaffected by renaming this personal one. This handler only ever
+      // renames personal providers, so re-emit with an explicit owner.
+      const parsed = parseDefaultSelector(d.default)
+      const newDefault = (parsed.name === oldName && parsed.source !== "workspace")
+        ? formatDefaultSelector("personal", newName, parsed.modelId)
+        : d.default
       return { ...d, default: newDefault, providers: { ...rest, [newName]: prov } }
     })
     setProviderOrder((o) => o.map(n => n === oldName ? newName : n))
@@ -546,6 +599,7 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
     }
     setSaving(true)
     setErr(null)
+    setDefaultHint(false)
     // Each provider derives a deterministic env var name: ANTHROPIC → ANTHROPIC_API_KEY etc.
     // If the user typed a new value, write it to vault envs/<VAR>; the apiKey
     // field becomes "${VAR}" so config.json never carries the literal value.
@@ -616,7 +670,18 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
   if (!draft) return null
 
   const workspaceNames = workspaceSettings ? Object.keys(workspaceSettings.providers) : []
-  const effectiveDefault = draft.default || workspaceSettings?.default || ""
+  // Resolve the starred default down to (owner, provider, model). Everything
+  // below asks "does this card own the star?" against `starSource`, which is
+  // what keeps exactly one star lit even when a personal and a team provider
+  // share a name. Legacy selectors carry no prefix, so fall back to the old
+  // personal-first reading and they render exactly as they did before.
+  const starred = parseDefaultSelector(draft.default)
+  const starSource: ProviderSource | undefined = draft.default
+    ? starred.source ?? (starred.name in draft.providers ? "personal" : "workspace")
+    : undefined
+  // The team's own configured default. It lives in the workspace config, so an
+  // absent prefix there always means "workspace".
+  const workspaceStarred = parseDefaultSelector(workspaceSettings?.default ?? "")
 
   return (
     <div className="flex flex-col gap-3">
@@ -692,11 +757,16 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
                   <div className="mt-1 truncate font-mono text-[10px] text-gray-400" title={provider.baseUrl}>{provider.baseUrl}</div>
                   <div className="mt-2 -mx-1">
                     {provider.models.map((model, index) => {
-                      const selector = `${name}/${model.id}`
-                      const targetsModel = (raw: string) => raw === selector || (raw === name && index === 0)
-                      const isDefaultModel = targetsModel(effectiveDefault)
-                      const isExplicitDefault = targetsModel(draft.default)
-                      const isWorkspaceDefault = targetsModel(workspaceSettings.default)
+                      // A selector with no modelId targets the provider's first model.
+                      const targetsThisModel = (parsed: { name: string; modelId?: string }) =>
+                        parsed.name === name && (parsed.modelId ? parsed.modelId === model.id : index === 0)
+                      // Only a workspace-owned star may light a team card. This is
+                      // the structural half of "exactly one star": the personal
+                      // cards below test for `starSource === "personal"`, so the
+                      // two conditions can never both hold.
+                      const isExplicitDefault = starSource === "workspace" && targetsThisModel(starred)
+                      const isWorkspaceDefault = targetsThisModel(workspaceStarred)
+                      const isDefaultModel = draft.default ? isExplicitDefault : isWorkspaceDefault
                       const canSelect = providerReady && model.enabled !== false
                       return (
                         <div key={model.id} className="flex items-center gap-2 rounded px-1 py-1.5">
@@ -704,10 +774,13 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
                             type="button"
                             disabled={!canSelect}
                             aria-pressed={isDefaultModel}
-                            onClick={() => setDraft((current) => current ? {
-                              ...current,
-                              default: isExplicitDefault ? "" : selector,
-                            } : current)}
+                            onClick={() => {
+                              setDraft((current) => current ? {
+                                ...current,
+                                default: isExplicitDefault ? "" : formatDefaultSelector("workspace", name, model.id),
+                              } : current)
+                              flashDefaultHint()
+                            }}
                             className={`shrink-0 text-[13px] leading-none transition-colors disabled:cursor-not-allowed ${
                               isDefaultModel
                                 ? "text-amber-500"
@@ -761,7 +834,10 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
           enabled: p.enabled,
           apiKeyStored: p.apiKeyStored,
           apiKeyInput: p.apiKeyNewValue,
-          defaultModelId: draft.default.startsWith(`${name}/`) ? draft.default.slice(name.length + 1) : undefined,
+          // Light this card's star only when the personal side owns it. Paired
+          // with the team card's `starSource === "workspace"` test, at most one
+          // star can be lit across both sections.
+          defaultModelId: starSource === "personal" && starred.name === name ? starred.modelId : undefined,
         }
         return (
           <SortableProviderCard key={name} id={name}>
@@ -779,10 +855,13 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
                   if (patch.models !== undefined) provPatch.models = patch.models
                   if (Object.keys(provPatch).length > 0) updateProv(name, provPatch)
                   // Fold the card's per-provider default pointer back into the
-                  // global `default` selector ("<provider>/<model>").
+                  // single global `default` selector, tagged with its owner
+                  // ("personal:<provider>/<model>"). Writing the one shared
+                  // field is also what un-stars whichever card held it before.
                   if ("defaultModelId" in patch) {
                     const dm = patch.defaultModelId
-                    setDraft((d) => d ? { ...d, default: dm ? `${name}/${dm}` : "" } : d)
+                    setDraft((d) => d ? { ...d, default: dm ? formatDefaultSelector("personal", name, dm) : "" } : d)
+                    flashDefaultHint()
                   }
                 }}
                 onRename={(nv) => renameProvider(name, nv)}
@@ -868,6 +947,20 @@ function ProvidersSection({ disk, refExists, onSaved, disabled, canManageProvide
         </button>
       )}
       </>)}
+
+      {/* Floating "remember to save" toast. Portal to <body> + fixed at the top
+          of the viewport so it stays visible however far the page is scrolled
+          (the save button lives at the bottom, easy to miss). pointer-events-none
+          keeps it purely informational — clicks pass straight through it. */}
+      {defaultHint && createPortal(
+        <div className="fixed top-4 left-1/2 -translate-x-1/2 z-[100] pointer-events-none">
+          <div className="flex items-center gap-1.5 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-xs text-amber-700 shadow-md">
+            <AlertCircle size={13} className="shrink-0" />
+            {i18nT("settingsPage.providers.defaultSaveHint")}
+          </div>
+        </div>,
+        document.body,
+      )}
 
       <div className="flex items-center justify-end gap-2 px-4 py-3 border-t border-gray-100">
         {err && <span className="text-xs text-red-600">{err}</span>}

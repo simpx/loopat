@@ -44,7 +44,7 @@ import {
 } from "./paths"
 import type { PersonalConfigDisk, RepoSpec } from "./config"
 import { existsSync as existsSyncBase } from "node:fs"
-import { clearPersonalCache, loadConfig, loadPersonalConfig, loadKnowledgeConfig, parseDefault, pickProvider, readPersonalDiskRaw, savePersonalDisk, writeVaultEnv } from "./config"
+import { clearPersonalCache, loadConfig, loadPersonalConfig, loadKnowledgeConfig, parseDefault, pickProvider, pickProviderBySource, readPersonalDiskRaw, savePersonalDisk, writeVaultEnv } from "./config"
 import { findUser, setInitialPassword } from "./auth"
 import { ensurePersonalKeypair } from "./personal-keys"
 import { composeLoopClaudeConfig, writeLoopSettings } from "./compose"
@@ -2911,6 +2911,29 @@ type DefaultModelSnapshot = Pick<
 async function resolveDefaultModelSnapshot(userId: string, vault: string): Promise<DefaultModelSnapshot> {
   const personalConfig = await loadPersonalConfig(userId, vault)
   const workspaceConfig = await loadConfig()
+
+  // Fast path: the starred selector states its owner ("personal:" / "workspace:").
+  // Resolve into that config file only. Going through pickProvider here would
+  // hand a same-named personal provider the win no matter which star the user
+  // clicked, and would then hunt for the chosen model in the wrong model list.
+  const starred = parseDefault(personalConfig.default)
+  const owned = pickProviderBySource(personalConfig, workspaceConfig, starred.providerName, starred.source, true)
+  if (owned && starred.source) {
+    const starredModel = (starred.modelId
+      ? owned.provider.models.find((model) => model.id === starred.modelId)?.id
+      : undefined)
+      ?? owned.provider.models.find((model) => model.enabled !== false)?.id
+      ?? owned.provider.models[0]?.id
+    return {
+      default_model: owned.name,
+      default_model_source: starred.source,
+      ...(starredModel ? { default_model_id: starredModel } : {}),
+    }
+  }
+
+  // No star, a legacy unprefixed star, or the starred side is gone/disabled/keyless:
+  // fall back to the name-only walk, which also implements "nothing chosen →
+  // first usable provider (personal, then workspace)".
   const resolvedDefault = pickProvider(personalConfig, workspaceConfig, [], true)
   if (!resolvedDefault) return {}
 

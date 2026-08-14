@@ -1137,7 +1137,11 @@ export async function listTopics(): Promise<TopicAggregate[]> {
 
 export type ModelEntry = { id: string; enabled?: boolean; maxContextTokens?: number }
 export type ProviderInfo = { model?: string; models: ModelEntry[]; baseUrl: string; source: "personal" | "workspace"; enabled: boolean; hasKey: boolean; missingVar?: string }
-export type ProvidersResponse = { providers: Record<string, ProviderInfo>; default: string }
+/** One provider plus its owner. Unlike the `providers` map — keyed by bare
+ *  name, where a personal provider hides a same-named workspace one — this
+ *  list keeps both. Optional: an older server doesn't send it. */
+export type ProviderEntry = ProviderInfo & { name: string }
+export type ProvidersResponse = { providers: Record<string, ProviderInfo>; entries?: ProviderEntry[]; default: string }
 export async function getProviders(): Promise<ProvidersResponse> {
   const r = await apiFetch("/api/providers")
   if (!r.ok) return { providers: {}, default: "" }

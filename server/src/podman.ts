@@ -59,7 +59,7 @@ import {
   loopDir,
   personalVaultMountsHomeDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, parseDefault, pickProvider } from "./config"
+import { loadConfig, loadPersonalConfig, parseDefault, pickProvider, pickProviderBySource, type ProviderSource } from "./config"
 import { DEFAULT_VAULT, ensureVaultSshPerms, listVaultHomeMounts } from "./vaults"
 import { hostExecDir, writeHostShims } from "./host-exec"
 import { resolveSandboxClaudeBinary } from "./claude-binary"
@@ -481,12 +481,18 @@ export async function buildLoopEnv(opts: {
   driver: string
   vault?: string
   providerOverride?: string | null
+  /** Which config file `providerOverride` came from. Supplied from the loop's
+   *  `meta.config.default_model_source` snapshot. Without it a starred team
+   *  provider loses to a same-named personal one — see pickProviderBySource. */
+  providerSource?: ProviderSource | null
   modelIdOverride?: string
   runtimeEnv?: Record<string, string>
 }): Promise<Record<string, string>> {
   const pCfg = await loadPersonalConfig(opts.driver, opts.vault)
   const wCfg = await loadConfig()
-  const resolved = pickProvider(pCfg, wCfg, [opts.providerOverride], true)
+  const owned = pickProviderBySource(pCfg, wCfg, opts.providerOverride, opts.providerSource, true)
+  const resolved = owned ?? pickProvider(pCfg, wCfg, [opts.providerOverride], true)
+  const resolvedSource: ProviderSource | undefined = owned ? opts.providerSource ?? undefined : undefined
 
   const env: Record<string, string> = {
     ...pCfg.vaultEnvs,
@@ -527,8 +533,14 @@ export async function buildLoopEnv(opts: {
     //      tier env var keeps full control — it wins over the selected model.
     //   2. selected model (resolved below): fills every tier the user left unset.
     const personalDefault = parseDefault(pCfg.default)
+    // The personal `default` may point at a WORKSPACE provider, so a name match
+    // alone is not enough — a same-named personal provider would donate a
+    // modelId the resolved provider never exposes. Require the owners to agree
+    // whenever both are known.
+    const personalDefaultOwnsResolved = personalDefault.providerName === resolved.name
+      && (!personalDefault.source || !resolvedSource || personalDefault.source === resolvedSource)
     let candidate = opts.modelIdOverride
-    if (!candidate && personalDefault.modelId && personalDefault.providerName === resolved.name) {
+    if (!candidate && personalDefault.modelId && personalDefaultOwnsResolved) {
       candidate = personalDefault.modelId
     }
     // candidate is an explicit user choice — honor it even if disabled; the
@@ -541,8 +553,8 @@ export async function buildLoopEnv(opts: {
     const tag = opts.loopId.slice(0, 8)
     console.log(
       `[loop:${tag}] model resolution: selected=${opts.modelIdOverride ?? "(none)"} ` +
-      `personalDefault=${personalDefault.providerName === resolved.name && personalDefault.modelId ? personalDefault.modelId : "(n/a)"} ` +
-      `provider=${resolved.name} → final=${selectedModel ?? "(provider default)"}`,
+      `personalDefault=${personalDefaultOwnsResolved && personalDefault.modelId ? personalDefault.modelId : "(n/a)"} ` +
+      `provider=${resolved.name}[${resolvedSource ?? "by-name"}] → final=${selectedModel ?? "(provider default)"}`,
     )
 
     const MODEL_TIER_VARS = [

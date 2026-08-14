@@ -359,20 +359,51 @@ export type PersonalConfig = {
   repos: RepoSpec[]
 }
 
+/** Which config file a provider lives in. A personal and a workspace provider
+ *  are allowed to share a name, so this is the only thing that disambiguates. */
+export type ProviderSource = "personal" | "workspace"
+
 /**
- * Parse a default selector string. Supports two formats:
- *   - "providerName/modelId" (new) → { providerName, modelId }
- *   - "providerName" (legacy)    → { providerName }
- * Backward-compatible: if no "/" is present, the whole string is the provider name.
+ * Parse a default selector string. Supports three formats:
+ *   - "source:providerName/modelId" (new) → { source, providerName, modelId }
+ *   - "providerName/modelId"              → { providerName, modelId }
+ *   - "providerName" (legacy)             → { providerName }
+ *
+ * The `source:` prefix records WHICH config file the starred provider lives in.
+ * Without it a name that exists in both personal and workspace configs always
+ * resolves to the personal one (see `pickProvider`), so a starred team provider
+ * silently loses to a same-named personal provider.
+ *
+ * Backward-compatible on both axes: the prefix is recognised only when it is
+ * exactly "personal" or "workspace", so a provider name containing a colon is
+ * still parsed whole; and if no "/" is present the remainder is the provider
+ * name. Existing stored selectors therefore parse exactly as they did before
+ * and need no migration.
  */
-export function parseDefault(raw: string): { providerName: string; modelId?: string } {
+export function parseDefault(raw: string): { providerName: string; modelId?: string; source?: ProviderSource } {
   if (!raw) return { providerName: "" }
-  const slashIdx = raw.indexOf("/")
-  if (slashIdx <= 0) return { providerName: raw }
-  return {
-    providerName: raw.slice(0, slashIdx),
-    modelId: raw.slice(slashIdx + 1) || undefined,
+  let rest = raw
+  let source: ProviderSource | undefined
+  const colonIdx = rest.indexOf(":")
+  if (colonIdx > 0) {
+    const head = rest.slice(0, colonIdx)
+    if (head === "personal" || head === "workspace") {
+      source = head
+      rest = rest.slice(colonIdx + 1)
+    }
   }
+  const slashIdx = rest.indexOf("/")
+  if (slashIdx <= 0) return { providerName: rest, ...(source ? { source } : {}) }
+  return {
+    providerName: rest.slice(0, slashIdx),
+    modelId: rest.slice(slashIdx + 1) || undefined,
+    ...(source ? { source } : {}),
+  }
+}
+
+/** Build a default selector that records its owner. Inverse of `parseDefault`. */
+export function formatDefault(source: ProviderSource, providerName: string, modelId?: string): string {
+  return modelId ? `${source}:${providerName}/${modelId}` : `${source}:${providerName}`
 }
 
 /**
@@ -407,6 +438,32 @@ export function pickProvider(
     if (p && p.enabled !== false && (!requireKey || p.apiKey)) return { name, provider: p }
   }
   return null
+}
+
+/**
+ * Exact-address provider lookup that honours a recorded owner.
+ *
+ * `pickProvider` resolves by name alone and always prefers the personal config
+ * (`pCfg.providers[name] ?? wCfg.providers?.[name]`). That is the right default
+ * when nothing states an owner, but it makes a starred *workspace* provider
+ * unreachable whenever a personal provider shares its name. Callers that DO
+ * know the owner — because it was stored alongside the selection — resolve
+ * through here first and only fall back to `pickProvider` when this returns
+ * null (unknown owner, or that side has no usable provider). Keeping the
+ * fallback means an owner that has since been deleted degrades to today's
+ * behaviour instead of leaving the loop with no provider at all.
+ */
+export function pickProviderBySource(
+  pCfg: { providers: Record<string, ProviderConfig> },
+  wCfg: { providers?: Record<string, ProviderConfig> },
+  name: string | null | undefined,
+  source: ProviderSource | null | undefined,
+  requireKey: boolean,
+): { name: string; provider: ProviderConfig } | null {
+  if (!name || !source) return null
+  const p = source === "personal" ? pCfg.providers[name] : wCfg.providers?.[name]
+  if (!p || p.enabled === false || (requireKey && !p.apiKey)) return null
+  return { name, provider: p }
 }
 
 /** Preset providers with Anthropic-compatible endpoints. loopat uses the
@@ -902,12 +959,15 @@ export async function savePersonalDisk(
     }
     const defName = patch.providers.default
     if (typeof defName === "string" && defName) {
-      const { providerName, modelId } = parseDefault(defName)
-      const existsInPersonal = Object.entries(patch.providers).some(([n, v]) => n !== "default" && n === providerName && typeof v === "object")
-      const workspace = existsInPersonal ? null : await loadConfig()
+      const { providerName, modelId, source } = parseDefault(defName)
+      // An explicit "workspace:" prefix must not be satisfied by a same-named
+      // personal provider, and "personal:" must not fall through to workspace.
+      // Unprefixed selectors keep the original personal-first behaviour.
+      const existsInPersonal = source !== "workspace"
+        && Object.entries(patch.providers).some(([n, v]) => n !== "default" && n === providerName && typeof v === "object")
+      const workspace = (!existsInPersonal && source !== "personal") ? await loadConfig() : null
       const workspaceProvider = workspace?.providers?.[providerName]
-      const existsInWorkspace = !!workspaceProvider
-      if (!existsInPersonal && !existsInWorkspace) {
+      if (!existsInPersonal && !workspaceProvider) {
         return { ok: false, error: `default "${defName}" provider "${providerName}" not in personal or workspace providers` }
       }
       if (workspaceProvider && modelId && !workspaceProvider.models.some((model) => model.id === modelId)) {

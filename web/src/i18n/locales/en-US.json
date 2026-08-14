@@ -1789,6 +1789,7 @@
       "unavailable": "Unavailable",
       "workspaceDefault": "Workspace default",
       "saveDefault": "Save default model",
+      "defaultSaveHint": "Default model selected — click Save to apply",
       "shareToTeam": "Share to team",
       "sharedToTeam": "Shared with team",
       "shareToTeamTitle": "Toggle on to expose this provider to your whole workspace (admin only). Your personal apiKey plaintext is copied into team config.",

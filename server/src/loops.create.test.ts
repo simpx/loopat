@@ -120,6 +120,103 @@ describe("createLoop", () => {
     await run([process.execPath, "--eval", script], undefined, { LOOPAT_HOME: home })
   })
 
+  test("honors the starred owner when a personal and a team provider share a name", async () => {
+    const root = await mkdtemp(join(tmpdir(), "loopat-create-same-name-provider-"))
+    const home = join(root, "home")
+    const user = "alice"
+    const personalConfig = join(home, "personal", user, ".loopat", "config.json")
+    const teamBaseUrl = "https://team.example.test"
+    const personalBaseUrl = "https://personal.example.test"
+
+    await mkdir(join(home, "personal", user, ".loopat"), { recursive: true })
+    // Same provider NAME on both sides — the exact collision that makes a
+    // name-only lookup ambiguous. Different baseUrl + model id so the assertions
+    // below can tell which config file actually won.
+    await writeFile(join(home, "config.json"), JSON.stringify({
+      knowledge: { git: "" },
+      providers: {
+        Anthropic: {
+          baseUrl: teamBaseUrl,
+          apiKey: "sk-team",
+          models: [{ id: "claude-team", enabled: true }],
+        },
+      },
+    }, null, 2))
+    const writePersonal = (def: string) => JSON.stringify({
+      providers: {
+        default: def,
+        Anthropic: {
+          baseUrl: personalBaseUrl,
+          apiKey: "sk-personal",
+          models: [{ id: "claude-personal", enabled: true }],
+        },
+      },
+      knowledge: { git: "" },
+      repos: [],
+    }, null, 2)
+    await writeFile(personalConfig, writePersonal("workspace:Anthropic/claude-team"))
+
+    const script = `
+      const { clearPersonalCache } = await import(${JSON.stringify(join(import.meta.dir, "config.ts"))});
+      const { createLoop } = await import(${JSON.stringify(join(import.meta.dir, "loops.ts"))});
+      const { buildLoopEnv } = await import(${JSON.stringify(join(import.meta.dir, "podman.ts"))});
+
+      // ── Starring the TEAM card ────────────────────────────────────────────
+      // Before the ownership prefix, pickProvider's "personal ?? workspace"
+      // handed this to the personal provider and the star did nothing.
+      const teamLoop = await createLoop({ title: "team-starred", createdBy: ${JSON.stringify(user)} });
+      if (teamLoop.config?.default_model_source !== "workspace") {
+        throw new Error(\`expected workspace source, got \${JSON.stringify(teamLoop.config)}\`);
+      }
+      if (teamLoop.config?.default_model_id !== "claude-team") {
+        throw new Error(\`expected claude-team, got \${JSON.stringify(teamLoop.config)}\`);
+      }
+      const teamEnv = await buildLoopEnv({
+        loopId: teamLoop.id,
+        driver: ${JSON.stringify(user)},
+        providerOverride: teamLoop.config?.default_model,
+        providerSource: teamLoop.config?.default_model_source,
+        modelIdOverride: teamLoop.config?.default_model_id,
+      });
+      if (teamEnv.ANTHROPIC_BASE_URL !== ${JSON.stringify(teamBaseUrl)}) {
+        throw new Error(\`container must talk to the team endpoint, got \${teamEnv.ANTHROPIC_BASE_URL}\`);
+      }
+      if (teamEnv.ANTHROPIC_API_KEY !== "sk-team") {
+        throw new Error(\`container must use the team key, got \${teamEnv.ANTHROPIC_API_KEY}\`);
+      }
+      if (teamEnv.ANTHROPIC_DEFAULT_SONNET_MODEL !== "claude-team") {
+        throw new Error(\`expected claude-team at runtime, got \${teamEnv.ANTHROPIC_DEFAULT_SONNET_MODEL}\`);
+      }
+
+      // ── Starring the PERSONAL card ────────────────────────────────────────
+      // Asserted too, so the fix cannot be a blanket priority flip.
+      await Bun.write(${JSON.stringify(personalConfig)}, ${JSON.stringify(writePersonal("personal:Anthropic/claude-personal"))});
+      clearPersonalCache(${JSON.stringify(user)});
+
+      const personalLoop = await createLoop({ title: "personal-starred", createdBy: ${JSON.stringify(user)} });
+      if (personalLoop.config?.default_model_source !== "personal") {
+        throw new Error(\`expected personal source, got \${JSON.stringify(personalLoop.config)}\`);
+      }
+      if (personalLoop.config?.default_model_id !== "claude-personal") {
+        throw new Error(\`expected claude-personal, got \${JSON.stringify(personalLoop.config)}\`);
+      }
+      const personalEnv = await buildLoopEnv({
+        loopId: personalLoop.id,
+        driver: ${JSON.stringify(user)},
+        providerOverride: personalLoop.config?.default_model,
+        providerSource: personalLoop.config?.default_model_source,
+        modelIdOverride: personalLoop.config?.default_model_id,
+      });
+      if (personalEnv.ANTHROPIC_BASE_URL !== ${JSON.stringify(personalBaseUrl)}) {
+        throw new Error(\`container must talk to the personal endpoint, got \${personalEnv.ANTHROPIC_BASE_URL}\`);
+      }
+      if (personalEnv.ANTHROPIC_DEFAULT_SONNET_MODEL !== "claude-personal") {
+        throw new Error(\`expected claude-personal at runtime, got \${personalEnv.ANTHROPIC_DEFAULT_SONNET_MODEL}\`);
+      }
+    `
+    await run([process.execPath, "--eval", script], undefined, { LOOPAT_HOME: home })
+  })
+
   test("refreshes a remotely updated vault env before composing a new loop", async () => {
     const root = await mkdtemp(join(tmpdir(), "loopat-create-vault-refresh-"))
     const home = join(root, "home")
