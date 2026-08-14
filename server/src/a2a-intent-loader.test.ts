@@ -4,6 +4,7 @@ import { join } from "node:path"
 import { tmpdir } from "node:os"
 import type { Embedder } from "./a2a-intent-store"
 import {
+  _intentCacheSizes,
   _resetIntentCaches,
   buildJudgePrompt,
   getIntentClassifier,
@@ -226,6 +227,40 @@ describe("getIntentStore caching", () => {
     ])
     expect(s1).toBe(s2)
     expect(builds).toBe(1)
+  })
+
+  test("★ storeCache is bounded — distinct yaml hashes evict instead of growing forever", async () => {
+    // Each abandoned index is ~1.2 MB, so an unbounded Map leaks on every yaml
+    // edit. Push well past the ceiling and assert occupancy stops growing.
+    _resetIntentCaches()
+    const emb: Embedder = { async embed(texts) { return texts.map(() => new Float64Array([1, 0, 0])) } }
+    const defs = [{ intentId: "general" as const, name: "G", description: "", examples: ["g1"] }]
+    const { maxStores } = _intentCacheSizes()
+    for (let i = 0; i < maxStores + 5; i++) {
+      await getIntentStore(defs, emb, `hash-${i}`)
+    }
+    expect(_intentCacheSizes().stores).toBe(maxStores)
+  })
+
+  test("★ LRU order: a re-read entry survives eviction, an untouched one does not", async () => {
+    _resetIntentCaches()
+    let builds = 0
+    const emb: Embedder = {
+      async embed(texts) { builds += 1; return texts.map(() => new Float64Array([1, 0, 0])) },
+    }
+    const defs = [{ intentId: "general" as const, name: "G", description: "", examples: ["g1"] }]
+    const { maxStores } = _intentCacheSizes()
+    await getIntentStore(defs, emb, "keepme")
+    for (let i = 0; i < maxStores - 1; i++) await getIntentStore(defs, emb, `filler-${i}`)
+    // Touch "keepme" so it becomes most-recently-used, then overflow by one.
+    await getIntentStore(defs, emb, "keepme")
+    const buildsBefore = builds
+    await getIntentStore(defs, emb, "overflow")
+    // "keepme" must still be cached (no rebuild), while filler-0 was evicted.
+    await getIntentStore(defs, emb, "keepme")
+    expect(builds).toBe(buildsBefore + 1) // only "overflow" built
+    await getIntentStore(defs, emb, "filler-0")
+    expect(builds).toBe(buildsBefore + 2) // filler-0 had to rebuild
   })
 })
 

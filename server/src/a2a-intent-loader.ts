@@ -21,6 +21,11 @@ import { A2AIntentClassifier, type ClassifierOptions, type LlmJudge, type LlmJud
 
 const EMBEDDING_MODEL_DEFAULT = "text-embedding-v4"
 const EMBEDDING_BASE_URL_DEFAULT = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+
+/** Per-HTTP-request abort budget for the embedding/judge calls. Mirrors the
+ *  classifier's own `timeoutMs` default so behaviour is unchanged; the point is
+ *  that this one actually CANCELS the request instead of only losing the race. */
+const DEFAULT_REQUEST_TIMEOUT_MS = 12_000
 const EMBEDDING_BATCH_SIZE = 10
 
 /** Kill switch: LOOPAT_A2A_INTENT_MODEL=0 forces every turn to the rule cascade. */
@@ -84,7 +89,11 @@ export async function loadEmbeddingConfig(user: string, vault?: string): Promise
 /** DashScope (OpenAI-compatible) text-embedding backend. Batches to the API's
  *  per-request limit and L2-normalization is left to the store. */
 export class DashScopeEmbedder implements Embedder {
-  constructor(private readonly user: string, private readonly vault?: string) {}
+  constructor(
+    private readonly user: string,
+    private readonly vault?: string,
+    private readonly requestTimeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+  ) {}
 
   async embed(texts: string[]): Promise<Float64Array[]> {
     const settings = resolveEmbeddingSettings(
@@ -106,6 +115,10 @@ export class DashScopeEmbedder implements Embedder {
       method: "POST",
       headers: { "content-type": "application/json", authorization: `Bearer ${s.apiKey}` },
       body: JSON.stringify({ model: s.model, input: batch, encoding_format: "float" }),
+      // The classifier's own budget only RACES the pipeline — it cannot cancel an
+      // in-flight fetch. Without this the socket stays open past the timeout and
+      // leaks a connection per abandoned request.
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
     })
     if (!resp.ok) {
       const t = await resp.text().catch(() => "")
@@ -203,7 +216,11 @@ export function resolveJudgeModelId(
 
 /** Anthropic Messages API judge, using the same provider the CC agent resolves. */
 export class ProviderLlmJudge implements LlmJudge {
-  constructor(private readonly user: string, private readonly vault?: string) {}
+  constructor(
+    private readonly user: string,
+    private readonly vault?: string,
+    private readonly requestTimeoutMs: number = DEFAULT_REQUEST_TIMEOUT_MS,
+  ) {}
 
   async judge(query: string, candidates: IntentCandidate[]): Promise<LlmJudgeResult> {
     const pCfg = await loadPersonalConfig(this.user, this.vault)
@@ -242,6 +259,9 @@ export class ProviderLlmJudge implements LlmJudge {
         system: JUDGE_SYSTEM,
         messages: [{ role: "user", content: buildJudgePrompt(query, candidates) }],
       }),
+      // See DashScopeEmbedder: the classifier budget only races the pipeline, so
+      // without an abort signal a hung judge call keeps its socket open forever.
+      signal: AbortSignal.timeout(this.requestTimeoutMs),
     })
     if (!resp.ok) {
       const t = await resp.text().catch(() => "")
@@ -286,6 +306,44 @@ export async function loadIntentDefs(
   return { defs: parseIntentsYaml(raw), yamlHash: intentYamlHash(raw), libSource: "bundled" }
 }
 
+/**
+ * Bounded LRU over an insertion-ordered Map. Both process-wide caches below are
+ * keyed by content hash / (user, vault, hash), which means an unbounded Map grows
+ * with every yaml edit and every distinct user — a slow leak of ~1.2 MB per
+ * abandoned index. Same delete+set idiom the classifier uses for its own result
+ * cache, so eviction semantics are identical everywhere.
+ */
+function lruGet<V>(cache: Map<string, V>, key: string): V | undefined {
+  const hit = cache.get(key)
+  if (hit === undefined) return undefined
+  cache.delete(key) // re-insert to mark most-recently-used
+  cache.set(key, hit)
+  return hit
+}
+
+function lruSet<V>(cache: Map<string, V>, key: string, value: V, max: number): void {
+  cache.delete(key)
+  cache.set(key, value)
+  while (cache.size > max) {
+    const oldest = cache.keys().next().value
+    if (oldest === undefined) break
+    cache.delete(oldest)
+  }
+}
+
+/**
+ * Cache ceilings. The live working set is normally 1–2 libraries (bundled plus at
+ * most one knowledge override), so these are generous headroom rather than tight
+ * budgets — they exist to bound the worst case, not to shape steady state.
+ *
+ * Evicting a store while a cached classifier still points at it is safe: the
+ * classifier holds a strong reference, so the index stays alive for as long as it
+ * is actually in use. Eviction only drops the ability to SHARE it with a new
+ * classifier, at the cost of one rebuild.
+ */
+const MAX_CACHED_STORES = 8        // ~1.2 MB per index → ~10 MB worst case
+const MAX_CACHED_CLASSIFIERS = 64  // each holds one result LRU (≤ 512 entries)
+
 // Shared store cache keyed by content hash; in-flight Promise dedups concurrent
 // first builds. The intent library is user-independent, so distinct users on the
 // same yaml share one index.
@@ -297,7 +355,7 @@ export function getIntentStore(
   yamlHash: string,
   libSource: IntentLibrarySource = "bundled",
 ): Promise<A2AIntentStore> {
-  const existing = storeCache.get(yamlHash)
+  const existing = lruGet(storeCache, yamlHash)
   if (existing) return existing
   const startedAt = Date.now()
   const built = A2AIntentStore.build(defs, embedder, yamlHash, libSource).then((store) => {
@@ -313,7 +371,7 @@ export function getIntentStore(
     storeCache.delete(yamlHash) // don't cache a failed build
     throw e
   })
-  storeCache.set(yamlHash, built)
+  lruSet(storeCache, yamlHash, built, MAX_CACHED_STORES)
   return built
 }
 
@@ -325,6 +383,16 @@ const classifierCache = new Map<string, A2AIntentClassifier>()
 export function _resetIntentCaches(): void {
   storeCache.clear()
   classifierCache.clear()
+}
+
+/** For tests: observe cache occupancy so eviction can be asserted. */
+export function _intentCacheSizes(): { stores: number; classifiers: number; maxStores: number; maxClassifiers: number } {
+  return {
+    stores: storeCache.size,
+    classifiers: classifierCache.size,
+    maxStores: MAX_CACHED_STORES,
+    maxClassifiers: MAX_CACHED_CLASSIFIERS,
+  }
 }
 
 /**
@@ -340,14 +408,18 @@ export async function getIntentClassifier(user: string, vault?: string): Promise
 
     const { defs, yamlHash, libSource } = await loadIntentDefs(user)
     const cacheKey = `${user}\u0000${vault ?? "default"}\u0000${yamlHash}`
-    const cached = classifierCache.get(cacheKey)
+    const cached = lruGet(classifierCache, cacheKey)
     if (cached) return cached
 
-    const embedder = new DashScopeEmbedder(user, vault)
-    const judge = new ProviderLlmJudge(user, vault)
+    const opts = intentClassifierOptionsFromEnv()
+    // Give each HTTP call the same budget the classifier races against, so an
+    // abandoned request is actually aborted rather than left holding a socket.
+    const requestTimeoutMs = opts.timeoutMs ?? DEFAULT_REQUEST_TIMEOUT_MS
+    const embedder = new DashScopeEmbedder(user, vault, requestTimeoutMs)
+    const judge = new ProviderLlmJudge(user, vault, requestTimeoutMs)
     const store = await getIntentStore(defs, embedder, yamlHash, libSource)
-    const classifier = new A2AIntentClassifier(store, embedder, judge, intentClassifierOptionsFromEnv())
-    classifierCache.set(cacheKey, classifier)
+    const classifier = new A2AIntentClassifier(store, embedder, judge, opts)
+    lruSet(classifierCache, cacheKey, classifier, MAX_CACHED_CLASSIFIERS)
     return classifier
   } catch (e: any) {
     // MUST NOT propagate. Index building lives outside the classifier's own

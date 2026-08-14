@@ -74,6 +74,21 @@ function withTimeout<T>(p: Promise<T>, ms: number): Promise<T> {
   })
 }
 
+/**
+ * Map a thrown pipeline error onto a failure code.
+ *
+ * Two different timeout shapes reach here and BOTH must report `timeout`:
+ *   - `withTimeout` above rejects with "intent-classifier timeout"
+ *   - a per-request `AbortSignal.timeout()` rejects with a `TimeoutError` whose
+ *     message is "The operation timed out." — note the space, so a naive
+ *     /timeout/ test misses it and would mislabel an abort as `http_error`.
+ */
+function classifyThrown(e: unknown): IntentFailure {
+  const err = e as { name?: unknown; message?: unknown } | null | undefined
+  const text = `${String(err?.name ?? "")} ${String(err?.message ?? e)}`
+  return /timeout|timed out|abort/i.test(text) ? "timeout" : "http_error"
+}
+
 function normalizeQuery(text: string): string {
   return text.trim().replace(/\s+/g, " ")
 }
@@ -168,8 +183,7 @@ export class A2AIntentClassifier {
       candidates = result.candidates
     } catch (e: any) {
       this.recordFailure()
-      const failure: IntentFailure = /timeout/i.test(String(e?.message ?? e)) ? "timeout" : "http_error"
-      return { ok: false, failure }
+      return { ok: false, failure: classifyThrown(e) }
     }
 
     // "No match" convention: JUDGE_SYSTEM instructs the model to signal "nothing

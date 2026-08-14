@@ -98,6 +98,39 @@ describe("A2AIntentClassifier.classify", () => {
     expect(out).toEqual({ ok: false, failure: "http_error" })
   })
 
+  test("★ an aborted request (AbortSignal.timeout) reports timeout, not http_error", async () => {
+    // `AbortSignal.timeout()` rejects with a TimeoutError whose message is
+    // "The operation timed out." — the space means a naive /timeout/ test misses
+    // it. Guard against regressing the failure classification, since the
+    // rollout playbook keys off `intentFailure` to tell timeouts from HTTP errors.
+    const emb = embedder()
+    const store = await buildStore(emb)
+    const judge: LlmJudge = {
+      async judge() {
+        const e = new Error("The operation timed out.")
+        e.name = "TimeoutError"
+        throw e
+      },
+    }
+    const clf = new A2AIntentClassifier(store, emb, judge)
+    expect(await clf.classify("q")).toEqual({ ok: false, failure: "timeout" })
+  })
+
+  test("embedder aborting also reports timeout", async () => {
+    const emb = embedder()
+    const store = await buildStore(emb)
+    const aborting: Embedder = {
+      async embed() {
+        const e = new Error("The operation timed out.")
+        e.name = "TimeoutError"
+        throw e
+      },
+    }
+    const judge: LlmJudge = { async judge() { return { intentId: "general", confidence: 1, reason: "n/a" } } }
+    const clf = new A2AIntentClassifier(store, aborting, judge)
+    expect(await clf.classify("q")).toEqual({ ok: false, failure: "timeout" })
+  })
+
   test("a slow pipeline times out and falls back", async () => {
     const emb = embedder()
     const store = await buildStore(emb)
