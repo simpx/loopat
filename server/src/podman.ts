@@ -59,7 +59,7 @@ import {
   loopDir,
   personalVaultMountsHomeDir,
 } from "./paths"
-import { loadConfig, loadPersonalConfig, parseDefault, pickProvider, pickProviderBySource, type ProviderSource } from "./config"
+import { loadConfig, loadPersonalConfig, parseDefault, personalDefaultOwnsProvider, pickProvider, pickProviderBySource, resolveProviderModelId, type ProviderSource } from "./config"
 import { DEFAULT_VAULT, ensureVaultSshPerms, listVaultHomeMounts } from "./vaults"
 import { hostExecDir, writeHostShims } from "./host-exec"
 import { resolveSandboxClaudeBinary } from "./claude-binary"
@@ -533,22 +533,13 @@ export async function buildLoopEnv(opts: {
     //      tier env var keeps full control — it wins over the selected model.
     //   2. selected model (resolved below): fills every tier the user left unset.
     const personalDefault = parseDefault(pCfg.default)
-    // The personal `default` may point at a WORKSPACE provider, so a name match
-    // alone is not enough — a same-named personal provider would donate a
-    // modelId the resolved provider never exposes. Require the owners to agree
-    // whenever both are known.
-    const personalDefaultOwnsResolved = personalDefault.providerName === resolved.name
-      && (!personalDefault.source || !resolvedSource || personalDefault.source === resolvedSource)
-    let candidate = opts.modelIdOverride
-    if (!candidate && personalDefault.modelId && personalDefaultOwnsResolved) {
-      candidate = personalDefault.modelId
-    }
-    // candidate is an explicit user choice — honor it even if disabled; the
-    // no-selection fallback prefers the first enabled model (never a disabled
-    // models[0]), mirroring getModelByTier.
-    const selectedModel = (candidate ? pv.models.find(m => m.id === candidate)?.id : undefined)
-      ?? pv.models.find(m => m.enabled !== false)?.id
-      ?? pv.models[0]?.id
+    // Shared resolver — identical logic to the A2A intent judge, so CC and the
+    // classifier always pick the same model. Owner-aware: the personal default
+    // only donates its modelId when it addresses THIS provider (name + owner),
+    // otherwise a same-named personal provider would hand over a modelId the
+    // resolved provider never exposes.
+    const personalDefaultOwnsResolved = personalDefaultOwnsProvider(pCfg.default, resolved.name, resolvedSource)
+    const selectedModel = resolveProviderModelId(pv, resolved.name, pCfg.default, opts.modelIdOverride, resolvedSource)
 
     const tag = opts.loopId.slice(0, 8)
     console.log(

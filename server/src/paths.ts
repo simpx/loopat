@@ -63,6 +63,15 @@ export const personalRepoCacheDir = (user: string, name: string) => join(persona
 // repo roster). Workspace-default equivalent is workspaceLoopatRoot().
 export const personalKnowledgeLoopatRoot = (user: string) => join(personalKnowledgeDir(user), ".loopat")
 
+// A2A intent library (embedding+LLM classifier). Bundled default ships with the
+// server; an optional per-user knowledge override wins when present and valid.
+// The override lives under the knowledge repo's structured A2A asset layout
+// (`a2a-content/intents/`), grouping it with other A2A assets rather than the
+// generic `.loopat/` config dir.
+export const bundledA2AIntentsPath = () => join(TEMPLATES_DIR, "a2a-intents.yaml")
+export const knowledgeA2AIntentsPath = (user: string) =>
+  join(personalKnowledgeDir(user), "a2a-content", "intents", "a2a-intents.yaml")
+
 export const loopDir = (id: string) => join(loopsDir(), id)
 export const loopWorkdir = (id: string) => join(loopDir(id), "workdir")
 // imports/ subdir holds files uploaded by external clients (e.g. loopatctl

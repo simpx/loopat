@@ -25,7 +25,7 @@ import { getLoop, patchLoopMeta } from "./loops"
 import type { A2AExecutionRoute } from "./a2a-execution-router"
 import {
   isolateCiReportTurn,
-  prepareA2ATurn,
+  prepareA2ATurnAsync,
   type PreparedA2ATurn,
 } from "./a2a-turn-routing"
 export { a2aRouterRolloutBucket, isolateCiReportTurn, prepareA2ATurn } from "./a2a-turn-routing"
@@ -950,12 +950,12 @@ function recordA2AFirstResponse(
   })
 }
 
-async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig, tokenId: string) {
+async function handleStream(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig, tokenId: string, user: string) {
   const requestStartedAt = Date.now()
   const traceTurnId = randomUUID()
   const a2aCallerId = callerIdFromA2AMetadata(parsed.rawMetadata)
   console.log(`[a2a] message/stream metadata_keys=${Object.keys(parsed.rawMetadata ?? {}).join(",") || "(empty)"} source=${parsed.source ?? "-"} session=${parsed.sessionId?.slice(0, 8) ?? "?"} caller_staff_id=${a2aCallerId ? "present" : "missing"}`)
-  const prepared = prepareA2ATurn(parsed, cfg)
+  const prepared = await prepareA2ATurnAsync(parsed, cfg, user)
   const executionParsed = isolateCiReportTurn(parsed, prepared, traceTurnId)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   return streamSSE(c, async (stream) => {
@@ -1175,7 +1175,7 @@ async function runSendTurnIntoStore(
   rec.updatedAt = Date.now()
 }
 
-async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig, tokenId: string) {
+async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerAuth: string, cfg: A2AUserConfig, tokenId: string, user: string) {
   const requestStartedAt = Date.now()
   const traceTurnId = randomUUID()
   const a2aCallerId = callerIdFromA2AMetadata(parsed.rawMetadata)
@@ -1183,7 +1183,7 @@ async function handleSend(c: Context, reqId: unknown, parsed: ParsedMsg, callerA
   const artifactId = `artifact_${randomBytes(8).toString("hex")}`
   const taskId = parsed.taskId || `task_${randomBytes(8).toString("hex")}`
   const fromAoneAi = parsed.source === "aone-ai"
-  const prepared = prepareA2ATurn(parsed, cfg)
+  const prepared = await prepareA2ATurnAsync(parsed, cfg, user)
   const executionParsed = isolateCiReportTurn(parsed, prepared, traceTurnId)
   const outputPolicy = redactionPolicyFor(cfg, prepared)
   try {
@@ -1361,8 +1361,8 @@ export function buildA2A() {
     if (!parsed.text && parsed.importParts.length === 0) {
       return c.json({ jsonrpc: "2.0", id: reqId, error: { code: -32602, message: "empty message" } }, 400)
     }
-    if (rpc.method === "message/stream") return handleStream(c, reqId, parsed, auth!, cfg, tok.tokenId)
-    return handleSend(c, reqId, parsed, auth!, cfg, tok.tokenId)
+    if (rpc.method === "message/stream") return handleStream(c, reqId, parsed, auth!, cfg, tok.tokenId, user)
+    return handleSend(c, reqId, parsed, auth!, cfg, tok.tokenId, user)
   })
 
   return a

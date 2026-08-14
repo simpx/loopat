@@ -4,6 +4,7 @@ import {
   type A2AExecutionIntent,
   type A2AScenarioId,
 } from "./a2a-scenarios"
+import type { IntentClassifyOutcome, IntentFailure } from "./a2a-intent-classifier"
 
 export type { A2AExecutionIntent, A2AScenarioId } from "./a2a-scenarios"
 
@@ -1080,11 +1081,32 @@ function executionPolicyFor(
   }
 }
 
-export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2AExecutionRoute {
+/**
+ * Deterministic, IO-free facts extracted from the turn text + routing context.
+ * These are the inputs to route assembly that do NOT depend on the intent
+ * classifier — every field is regex/structured extraction, never a guess.
+ * Shared by the sync (`routeA2ATurn`) and async (`routeA2ATurnAsync`) paths so
+ * the intent source can vary (rule cascade vs embedding+LLM) while extraction
+ * and assembly stay a single source of truth.
+ */
+type RouteFacts = {
+  skillId?: string
+  cardName?: string
+  ciReport?: CiReportReference
+  models: string[]
+  requestIds: string[]
+  regions: string[]
+  workspaceId?: string
+  requestedFields: string[]
+  timeRange?: string
+  gatewayAccount?: ModelGatewayAccount
+  audience: A2AExecutionAudience
+}
+
+/** Extract all intent-independent routing facts. Pure, no IO. */
+function extractRouteFacts(text: string, context: A2ARoutingContext): RouteFacts {
   const skillId = normalizeSkillId(context.skillId)
   const ciReport = extractCiReportReference(text)
-  const models = extractModels(text)
-  const requestIds = extractRequestIds(text)
   const gatewayAccount = extractModelGatewayAccount(text)
   const extractedRegions = extractRegions(text)
   const regions = extractedRegions.length > 0
@@ -1094,26 +1116,51 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     : gatewayAccount === "daschscope-intl"
     ? ["ap-southeast-1"]
     : []
-  const workspaceId = ciReport?.workspaceId ?? extractWorkspaceId(text)
-  const requestedFields = extractRequestedFields(text)
-  const timeRange = extractTimeRange(text)
-  const audience = inferAudience(context)
-  let { intent, confidence } = classify(text, requestIds, skillId, ciReport)
+  return {
+    skillId,
+    cardName: context.cardName,
+    ciReport,
+    models: extractModels(text),
+    requestIds: extractRequestIds(text),
+    regions,
+    workspaceId: ciReport?.workspaceId ?? extractWorkspaceId(text),
+    requestedFields: extractRequestedFields(text),
+    timeRange: extractTimeRange(text),
+    gatewayAccount,
+    audience: inferAudience(context),
+  }
+}
+
+/**
+ * Assemble the final route from extracted facts + a resolved intent. The intent
+ * may come from the rule cascade (`classify`) or the embedding+LLM classifier;
+ * everything after this point — the requiresModelAnchor guard, the boundary
+ * overrides (us / bailian / apig), scenarioId, template and executionPolicy —
+ * is applied identically regardless of intent source. Boundary overrides sit
+ * HERE (outside the classifier), so a model-chosen intent can never escape a
+ * security boundary.
+ */
+function assembleRoute(
+  text: string,
+  facts: RouteFacts,
+  intentInput: A2AExecutionIntent,
+  confidenceInput: number,
+): A2AExecutionRoute {
+  const { skillId, cardName, ciReport, models, requestIds, regions, workspaceId, requestedFields, timeRange, gatewayAccount, audience } = facts
+  let intent = intentInput
+  let confidence = confidenceInput
   if (requiresModelAnchor(intent) && models.length === 0) {
     intent = "general"
     confidence = 0
   }
   const usUnitraceOnly = isUsRequest(requestIds, regions)
-  // Some Agent Card clients select the unified skill but omit skillId from the
-  // A2A message. Fail closed to the same contract when the dedicated internal
-  // card plus its structured category/component semantics identify that route.
-  const bailianUnifiedDiagnosisRequested = isBailianUnifiedDiagnosis(text, requestIds, {
-    skillId,
-    cardName: context.cardName,
-  })
   // The dedicated Bailian route is an explicit Agent Card contract. Keep its
   // intent aligned with the UniTrace evidence policy even when the question
   // contains PTU/overflow terms that would otherwise select quota triage.
+  const bailianUnifiedDiagnosisRequested = isBailianUnifiedDiagnosis(text, requestIds, {
+    skillId,
+    cardName,
+  })
   if (bailianUnifiedDiagnosisRequested) {
     intent = "request_diagnosis"
     confidence = 0.99
@@ -1154,7 +1201,7 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
       ...(ciReport?.reportFile ? { ciReportFile: ciReport.reportFile } : {}),
       ...(gatewayAccount ? { gatewayAccount } : {}),
       ...(skillId ? { skillId } : {}),
-      ...(context.cardName ? { cardName: context.cardName } : {}),
+      ...(cardName ? { cardName } : {}),
       timeRange,
     },
     missingParams,
@@ -1166,4 +1213,84 @@ export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2A
     ),
   }
   return { ...base, prompt: buildPrompt(text, base) }
+}
+
+export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2AExecutionRoute {
+  const facts = extractRouteFacts(text, context)
+  const { intent, confidence } = classify(text, facts.requestIds, facts.skillId, facts.ciReport)
+  return assembleRoute(text, facts, intent, confidence)
+}
+
+/** How the final intent was resolved for a turn — the observability record that
+ *  lets us compare model vs rule from the first day of rollout (see design §7). */
+export type IntentDecision = {
+  source: "model" | "rule_deterministic" | "rule_fallback" | "rule_disabled"
+  intent: A2AExecutionIntent
+  ruleIntent: A2AExecutionIntent
+  modelIntent?: A2AExecutionIntent
+  confidence: number
+  latencyMs?: number
+  failure?: IntentFailure
+}
+
+/** Injected model classifier. Returns an outcome; never throws (see
+ *  a2a-intent-classifier). Absent = feature inert → pure rule cascade. */
+export type IntentClassifierFn = (text: string) => Promise<IntentClassifyOutcome>
+
+/**
+ * Model-first async routing. The rule cascade always runs first (cheap, 0 IO)
+ * to provide `ruleIntent` and a deterministic fallback. The model is consulted
+ * ONLY when it is supplied AND no structured-certain signal already fixes the
+ * intent (CI report URL / US request / Bailian unified) — those are regex/
+ * structured facts, not fuzzy guesses, so a probabilistic model must not
+ * second-guess them. Boundary overrides still apply inside assembleRoute, so a
+ * model-chosen intent can never escape a security boundary.
+ */
+export async function routeA2ATurnAsync(
+  text: string,
+  context: A2ARoutingContext = {},
+  classifyIntent?: IntentClassifierFn,
+): Promise<{ route: A2AExecutionRoute; decision: IntentDecision }> {
+  const facts = extractRouteFacts(text, context)
+  const rule = classify(text, facts.requestIds, facts.skillId, facts.ciReport)
+  const ruleIntent = rule.intent
+
+  const structuralSignal = Boolean(facts.ciReport)
+    || isUsRequest(facts.requestIds, facts.regions)
+    || isBailianUnifiedDiagnosis(text, facts.requestIds, { skillId: facts.skillId, cardName: facts.cardName })
+
+  if (!classifyIntent || structuralSignal) {
+    const route = assembleRoute(text, facts, rule.intent, rule.confidence)
+    return {
+      route,
+      decision: {
+        source: classifyIntent ? "rule_deterministic" : "rule_disabled",
+        intent: route.intent,
+        ruleIntent,
+        confidence: rule.confidence,
+      },
+    }
+  }
+
+  const outcome = await classifyIntent(text)
+  if (!outcome.ok) {
+    const route = assembleRoute(text, facts, rule.intent, rule.confidence)
+    return {
+      route,
+      decision: { source: "rule_fallback", intent: route.intent, ruleIntent, confidence: rule.confidence, failure: outcome.failure },
+    }
+  }
+  const c = outcome.classification
+  const route = assembleRoute(text, facts, c.intentId, c.confidence)
+  return {
+    route,
+    decision: {
+      source: "model",
+      intent: route.intent,
+      ruleIntent,
+      modelIntent: c.intentId,
+      confidence: c.confidence,
+      latencyMs: c.latencyMs,
+    },
+  }
 }
