@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { mkdtemp, mkdir, readFile, readdir, writeFile } from "node:fs/promises"
+import { chmod, mkdtemp, mkdir, readFile, readdir, rm, writeFile } from "node:fs/promises"
 import { join } from "node:path"
 import { tmpdir } from "node:os"
 
@@ -22,6 +22,104 @@ async function run(command: string[], cwd?: string, env?: Record<string, string>
 }
 
 describe("createLoop", () => {
+  test("coalesces concurrent personal refreshes without bypassing queued repo work", async () => {
+    const root = await mkdtemp(join(tmpdir(), "loopat-create-refresh-coalesce-"))
+    const home = join(root, "home")
+    const seed = join(root, "seed")
+    const origin = join(root, "personal-origin.git")
+    const personal = join(home, "personal", "alice")
+    const bin = join(root, "bin")
+    const trace = join(root, "git-trace.log")
+    const refreshStarted = join(root, "refresh-started")
+    const releaseRefresh = join(root, "release-refresh")
+    const refreshGateClaimed = join(root, "refresh-gate-claimed")
+    const git = Bun.which("git")
+    if (!git) throw new Error("git executable not found")
+
+    await mkdir(join(seed, ".loopat"), { recursive: true })
+    await writeFile(
+      join(seed, ".loopat", "config.json"),
+      JSON.stringify({ providers: { default: "" }, knowledge: { git: "" }, repos: [] }, null, 2),
+    )
+    await run([git, "init", "-b", "main"], seed)
+    await run([git, "add", "."], seed)
+    await run(
+      [git, "-c", "user.name=Loopat Test", "-c", "user.email=loopat-test@example.com", "commit", "-m", "seed personal"],
+      seed,
+    )
+    await run([git, "clone", "--bare", seed, origin])
+    await mkdir(join(home, "personal"), { recursive: true })
+    await run([git, "clone", origin, personal])
+    await mkdir(bin, { recursive: true })
+    await writeFile(
+      join(bin, "git"),
+      `#!/bin/sh
+printf '%s\\037' "$@" >> "$LOOPAT_GIT_TRACE_FILE"
+printf '\\n' >> "$LOOPAT_GIT_TRACE_FILE"
+if [ "$1" = "-C" ] && [ "$2" = "$LOOPAT_PERSONAL_DIR" ] && [ "$3" = "fetch" ] && [ "$4" = "--quiet" ] && [ ! -e "$LOOPAT_REFRESH_GATE_CLAIMED" ]; then
+  : > "$LOOPAT_REFRESH_GATE_CLAIMED"
+  : > "$LOOPAT_REFRESH_STARTED"
+  while [ ! -e "$LOOPAT_RELEASE_REFRESH" ]; do sleep 0.01; done
+fi
+exec ${JSON.stringify(git)} "$@"
+`,
+    )
+    await chmod(join(bin, "git"), 0o755)
+
+    const script = `
+      const { createLoop, withPersonalRepoLock } = await import(${JSON.stringify(join(import.meta.dir, "loops.ts"))});
+      const first = createLoop({ title: "concurrent-0", createdBy: "alice" });
+      while (!(await Bun.file(${JSON.stringify(refreshStarted)}).exists())) await Bun.sleep(5);
+
+      let markQueuedStarted;
+      let releaseQueued;
+      const queuedStarted = new Promise((resolve) => { markQueuedStarted = resolve; });
+      const queuedRelease = new Promise((resolve) => { releaseQueued = resolve; });
+      const queued = withPersonalRepoLock("alice", async () => {
+        markQueuedStarted();
+        await queuedRelease;
+      });
+      const rest = Array.from({ length: 23 }, (_, index) => createLoop({
+        title: \`concurrent-\${index + 1}\`,
+        createdBy: "alice",
+      }));
+
+      await Bun.write(${JSON.stringify(releaseRefresh)}, "release\\n");
+      await queuedStarted;
+      const bypassedQueuedWork = await Promise.race([
+        Promise.race(rest).then(() => true),
+        Bun.sleep(2_000).then(() => false),
+      ]);
+      releaseQueued();
+
+      const loops = await Promise.all([first, ...rest]);
+      await queued;
+      if (bypassedQueuedWork) {
+        throw new Error("a coalesced refresh bypassed queued personal repo work");
+      }
+      if (new Set(loops.map((loop) => loop.id)).size !== 24) {
+        throw new Error("expected 24 distinct loops");
+      }
+    `
+
+    try {
+      await run([process.execPath, "--eval", script], undefined, {
+        LOOPAT_HOME: home,
+        LOOPAT_GIT_TRACE_FILE: trace,
+        LOOPAT_PERSONAL_DIR: personal,
+        LOOPAT_REFRESH_STARTED: refreshStarted,
+        LOOPAT_RELEASE_REFRESH: releaseRefresh,
+        LOOPAT_REFRESH_GATE_CLAIMED: refreshGateClaimed,
+        PATH: `${bin}:${process.env.PATH ?? ""}`,
+      })
+      const entries = (await readFile(trace, "utf8")).trim().split("\n")
+      const prepareFetch = `-C\u001f${personal}\u001ffetch\u001f--quiet\u001forigin\u001f`
+      expect(entries.filter((entry) => entry === prepareFetch)).toHaveLength(1)
+    } finally {
+      await rm(root, { recursive: true, force: true })
+    }
+  }, 60_000)
+
   test("snapshots the default model so only new loops follow later settings changes", async () => {
     const root = await mkdtemp(join(tmpdir(), "loopat-create-model-snapshot-"))
     const home = join(root, "home")
