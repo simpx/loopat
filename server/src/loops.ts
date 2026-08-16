@@ -1924,8 +1924,13 @@ export async function pullPersonalFromRemote(
  * Clean checkouts fast-forward. Dirty checkouts preserve their edits in a
  * local commit and rebase onto the remote; real conflicts remain untouched.
  */
+const personalRefreshInFlight = new Map<string, Promise<string | null>>()
+
 async function refreshPersonalForLoop(userId: string): Promise<string | null> {
-  return withPersonalRepoLock(userId, async () => {
+  const inFlight = personalRefreshInFlight.get(userId)
+  if (inFlight) return withPersonalRepoLock(userId, () => inFlight)
+
+  const refresh = withPersonalRepoLock(userId, async () => {
     try {
       const prepared = await preparePersonalConfigFromRemote(userId)
       if (!prepared.ok) return `personal refresh failed: ${prepared.error}`
@@ -1946,6 +1951,12 @@ async function refreshPersonalForLoop(userId: string): Promise<string | null> {
       clearPersonalCache(userId)
     }
   })
+  personalRefreshInFlight.set(userId, refresh)
+  try {
+    return await refresh
+  } finally {
+    if (personalRefreshInFlight.get(userId) === refresh) personalRefreshInFlight.delete(userId)
+  }
 }
 
 /**
@@ -2783,19 +2794,17 @@ const LIST_LOOPS_CACHE_TTL_MS = (() => {
 })()
 
 let listLoopsCache: { data: LoopMeta[]; expiresAt: number } | null = null
-let listLoopsInFlight: Promise<LoopMeta[]> | null = null
+let listLoopsInFlight: { version: number; promise: Promise<LoopMeta[]> } | null = null
 let listLoopsCacheVersion = 0
 
 /**
- * Drop both the cached snapshot and the current single-flight handle.
- * The version prevents an older scan from publishing stale data after a
- * metadata write. Existing waiters may still finish with their old snapshot;
- * all callers started after invalidation get a fresh scan.
+ * Drop the cached snapshot and advance its generation. The active scan keeps
+ * ownership of the single-flight handle; callers that start after this
+ * invalidation wait for the next scan generation.
  */
 export function invalidateLoopsCache(): void {
   listLoopsCache = null
   listLoopsCacheVersion++
-  listLoopsInFlight = null
 }
 
 async function scanLoops(): Promise<LoopMeta[]> {
@@ -2824,26 +2833,37 @@ async function scanLoops(): Promise<LoopMeta[]> {
  * parse for every poller. Concurrent cold callers share one scan.
  */
 export async function listLoops(): Promise<LoopMeta[]> {
-  const now = Date.now()
-  if (listLoopsCache && now < listLoopsCache.expiresAt) {
-    return listLoopsCache.data.slice()
-  }
+  const requiredVersion = listLoopsCacheVersion
 
-  if (listLoopsInFlight) return (await listLoopsInFlight).slice()
-
-  const cacheVersion = listLoopsCacheVersion
-  const scanPromise = scanLoops().then((data) => {
-    if (cacheVersion === listLoopsCacheVersion) {
-      listLoopsCache = { data, expiresAt: Date.now() + LIST_LOOPS_CACHE_TTL_MS }
+  while (true) {
+    const now = Date.now()
+    if (listLoopsCache && now < listLoopsCache.expiresAt) {
+      return listLoopsCache.data.slice()
     }
-    return data
-  })
-  listLoopsInFlight = scanPromise
 
-  try {
-    return (await scanPromise).slice()
-  } finally {
-    if (listLoopsInFlight === scanPromise) listLoopsInFlight = null
+    let scan = listLoopsInFlight
+    if (!scan) {
+      const version = listLoopsCacheVersion
+      const promise = scanLoops().then((data) => {
+        if (version === listLoopsCacheVersion) {
+          listLoopsCache = { data, expiresAt: Date.now() + LIST_LOOPS_CACHE_TTL_MS }
+        }
+        return data
+      })
+      scan = { version, promise }
+      listLoopsInFlight = scan
+    }
+
+    let data: LoopMeta[]
+    try {
+      data = await scan.promise
+    } finally {
+      if (listLoopsInFlight === scan) listLoopsInFlight = null
+    }
+
+    // A read only needs to include writes completed before it started. Later
+    // invalidations are handed to callers that capture a newer generation.
+    if (scan.version >= requiredVersion) return data.slice()
   }
 }
 

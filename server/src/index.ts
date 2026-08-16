@@ -104,6 +104,7 @@ import { getExternalAuth } from "./git-host"
 import { migrateDeprecatedSpectrumMcpServer } from "./mcp-server-migrations"
 import { getCookie } from "hono/cookie"
 import { createApiStatsMiddleware } from "./api-stats"
+import { selectSubscribedStatusUpdates, StatusWatcherRegistry } from "./loop-status-subscriptions"
 
 const execFileP = promisify(execFile)
 
@@ -4164,18 +4165,13 @@ import { getLoopStatus, watchStatusFile, markLoopViewed, type LoopStatusMap } fr
 // ── Loop status real-time hub ──
 
 let lastSnapshot: LoopStatusMap = getLoopStatus()
-const statusWatchers = new Map<any, Set<string>>()
+const statusWatchers = new StatusWatcherRegistry()
 
-watchStatusFile((curr, prev) => {
+watchStatusFile((curr, changedIds) => {
   lastSnapshot = curr
   for (const [ws, ids] of statusWatchers) {
-    const updates: LoopStatusMap = {}
-    for (const id of ids) {
-      if (curr[id]?.updated !== prev[id]?.updated) {
-        updates[id] = curr[id]
-      }
-    }
-    if (Object.keys(updates).length) {
+    const updates = selectSubscribedStatusUpdates(curr, changedIds, ids)
+    if (updates) {
       try { ws.send(JSON.stringify({ type: "update", data: updates })) } catch {}
     }
   }
@@ -4184,7 +4180,7 @@ watchStatusFile((curr, prev) => {
 app.get("/ws/loop-status", upgradeWebSocket((c) => {
   return {
     onOpen: (_ev, ws) => {
-      statusWatchers.set(ws, new Set())
+      statusWatchers.open(ws)
     },
     onMessage: (ev, ws) => {
       try {
@@ -4192,7 +4188,7 @@ app.get("/ws/loop-status", upgradeWebSocket((c) => {
         const msg = JSON.parse(text)
         if (msg.type === "subscribe") {
           const ids = new Set(msg.ids as string[])
-          statusWatchers.set(ws, ids)
+          statusWatchers.subscribe(ws, ids)
           const init: LoopStatusMap = {}
           for (const id of ids) {
             if (lastSnapshot[id]) init[id] = lastSnapshot[id]
@@ -4204,7 +4200,7 @@ app.get("/ws/loop-status", upgradeWebSocket((c) => {
       }
     },
     onClose: (_ev, ws) => {
-      statusWatchers.delete(ws)
+      statusWatchers.close(ws)
     }
   }
 }))

@@ -7,6 +7,7 @@ import { tmpdir } from "node:os"
 import { createRequire } from "node:module"
 
 const execFileP = promisify(execFile)
+let cachedClaudeBinary: string | undefined
 
 /** Recursively find a file named `claude` under `dir`. */
 function findClaudeBinary(dir: string): string | null {
@@ -54,6 +55,8 @@ function findWorkspaceRoot(start: string): string[] {
 }
 
 export function resolveClaudeBinary(): string {
+  if (cachedClaudeBinary) return cachedClaudeBinary
+
   const platform = process.platform
   const arch = process.arch
   const ext = platform === "win32" ? ".exe" : ""
@@ -90,7 +93,10 @@ export function resolveClaudeBinary(): string {
   }
 
   for (const c of candidates) {
-    if (existsSync(c)) return c
+    if (existsSync(c)) {
+      cachedClaudeBinary = c
+      return c
+    }
   }
   throw new Error(`claude binary not found; tried:\n${candidates.join("\n")}`)
 }

@@ -1,5 +1,5 @@
 import { join } from "node:path"
-import { existsSync, readFileSync, writeFileSync, watch } from "node:fs"
+import { existsSync, readFileSync, statSync, writeFileSync, watch, type FSWatcher } from "node:fs"
 import { LOOPAT_HOME } from "./paths"
 
 export type LoopStatusEntry = {
@@ -30,50 +30,115 @@ export const LOOP_STATUS_DELTA_FLUSH_INTERVAL_MS = (() => {
 })()
 
 let cache: LoopStatusMap = {}
-const watchers = new Set<(curr: LoopStatusMap, prev: LoopStatusMap) => void>()
+export type LoopStatusWatcher = (curr: LoopStatusMap, changedIds: ReadonlySet<string>) => void
+
+const watchers = new Set<LoopStatusWatcher>()
 const pendingDeltaStatuses = new Map<string, string>()
 let pendingDeltaTimer: ReturnType<typeof setTimeout> | undefined
+let statusFileWatcher: FSWatcher | undefined
+let lastObservedStatusFileSignature: string | undefined
+
+function statusFileSignature(): string | undefined {
+  try {
+    const stat = statSync(STATUS_FILE, { bigint: true })
+    return `${stat.dev}:${stat.ino}:${stat.size}:${stat.mtimeNs}:${stat.ctimeNs}`
+  } catch {
+    return undefined
+  }
+}
 
 if (existsSync(STATUS_FILE)) {
-  try { cache = JSON.parse(readFileSync(STATUS_FILE, "utf8")) } catch {}
+  try {
+    cache = JSON.parse(readFileSync(STATUS_FILE, "utf8"))
+    lastObservedStatusFileSignature = statusFileSignature()
+  } catch {}
 }
 
 function save() {
   try {
     writeFileSync(STATUS_FILE, JSON.stringify(cache, null, 2))
+    lastObservedStatusFileSignature = statusFileSignature()
+    // A fresh workspace may not have had a status file when the first watcher
+    // subscribed. Retry after the first successful write so later external
+    // changes remain observable.
+    if (watchers.size > 0) ensureStatusFileWatcher()
   } catch (e) {
     console.error("[loop-status] Failed to write file:", e)
   }
 }
 
-function notifyWatchers(prev: LoopStatusMap) {
+function notifyWatchers(changedIds: ReadonlySet<string>) {
+  if (changedIds.size === 0) return
   for (const fn of watchers) {
-    fn(cache, prev)
+    fn(cache, changedIds)
   }
 }
 
+function entryChanged(before: LoopStatusEntry | undefined, after: LoopStatusEntry | undefined): boolean {
+  if (before === after) return false
+  if (!before || !after) return true
+  return before.status !== after.status
+    || before.updated !== after.updated
+    || before.viewed !== after.viewed
+    || before.phase !== after.phase
+}
+
+function changedLoopIds(before: LoopStatusMap, after: LoopStatusMap): Set<string> {
+  const changed = new Set<string>()
+  for (const id of Object.keys(before)) {
+    if (entryChanged(before[id], after[id])) changed.add(id)
+  }
+  for (const id of Object.keys(after)) {
+    if (!(id in before)) changed.add(id)
+  }
+  return changed
+}
+
+function syncExternalStatusFile() {
+  try {
+    const signature = statusFileSignature()
+    if (signature && signature === lastObservedStatusFileSignature) return
+    const curr = JSON.parse(readFileSync(STATUS_FILE, "utf8")) as LoopStatusMap
+    const changedIds = changedLoopIds(cache, curr)
+    lastObservedStatusFileSignature = signature
+    if (changedIds.size === 0) return
+    cache = curr
+    notifyWatchers(changedIds)
+  } catch {
+    // A concurrent writer may briefly expose an incomplete file. A later
+    // filesystem event will retry without disturbing the in-memory snapshot.
+  }
+}
+
+function ensureStatusFileWatcher() {
+  if (statusFileWatcher) return
+  try {
+    statusFileWatcher = watch(STATUS_FILE, (eventType) => {
+      if (eventType === "change") syncExternalStatusFile()
+    })
+    statusFileWatcher.unref?.()
+  } catch {}
+}
+
 function applyLoopStatusUpdates(updates: Iterable<readonly [string, string]>): number {
-  const prev = { ...cache }
   const updated = new Date().toISOString()
+  const changedIds = new Set<string>()
   let count = 0
 
   for (const [loopId, status] of updates) {
-    // Build a NEW entry object rather than mutating the existing one in place:
-    // `prev` is a shallow copy, so prev[loopId] aliases the live cache entry.
-    // Mutating it would also change prev[loopId].updated, making the WS hub's
-    // `curr.updated !== prev.updated` diff a no-op → connected clients never get
-    // the update (only fresh subscribers, which read lastSnapshot). Preserve
-    // phase + viewed via spread.
+    // Build a new entry so every published snapshot observes one coherent
+    // value. Preserve phase + viewed while replacing the transient status.
     const old = cache[loopId] || { status: "", updated: "", viewed: false }
     const entry = { ...old, status, updated }
     if (status === "Done") entry.viewed = false
     cache[loopId] = entry
+    changedIds.add(loopId)
     count++
   }
 
   if (count === 0) return 0
   save()
-  notifyWatchers(prev)
+  notifyWatchers(changedIds)
   return count
 }
 
@@ -136,14 +201,12 @@ export function flushLoopStatusDeltas(): number {
  * string (used by the kanban + the overlay) and the gate flag move independently.
  */
 export function setLoopPhase(loopId: string, phase: "preparing" | "ready" | "waiting") {
-  const prev = { ...cache }
-  // New object, not in-place mutation — see updateLoopStatus for why (the
-  // prev-aliasing that silently drops the WS broadcast).
+  // Publish a new entry for the same snapshot consistency as status updates.
   const old = cache[loopId] || { status: "", updated: "", viewed: false }
   const entry = { ...old, phase, updated: new Date().toISOString() }
   cache[loopId] = entry
   save()
-  notifyWatchers(prev)
+  notifyWatchers(new Set([loopId]))
 }
 
 /** Read a loop's current phase. Used by waitForIpSlot to remember the
@@ -165,19 +228,14 @@ export function getLoopStatus(): LoopStatusMap {
   return cache
 }
 
-export function watchStatusFile(fn: (curr: LoopStatusMap, prev: LoopStatusMap) => void) {
+export function watchStatusFile(fn: LoopStatusWatcher): () => void {
   watchers.add(fn)
-  let prev = { ...cache }
-  try {
-    watch(STATUS_FILE, (eventType) => {
-      if (eventType === "change") {
-        try {
-          const raw = readFileSync(STATUS_FILE, "utf8")
-          const curr = JSON.parse(raw)
-          fn(curr, prev)
-          prev = curr
-        } catch {}
-      }
-    })
-  } catch {}
+  ensureStatusFileWatcher()
+  return () => {
+    watchers.delete(fn)
+    if (watchers.size === 0 && statusFileWatcher) {
+      statusFileWatcher.close()
+      statusFileWatcher = undefined
+    }
+  }
 }
