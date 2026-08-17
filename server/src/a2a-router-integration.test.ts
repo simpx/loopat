@@ -2,6 +2,26 @@ import { describe, expect, test } from "bun:test"
 import { isolateCiReportTurn, prepareA2ATurn } from "./a2a"
 
 describe("prepareA2ATurn", () => {
+  test("routes Bailian-SRE Batch status requests to the dedicated skill", () => {
+    const batchId = "batch_acdfabf9-6209-46fd-b7b0-2f51dedc0963"
+    const prepared = prepareA2ATurn({
+      text: `查询batch任务${batchId}执行情况`,
+      source: "aone-ai",
+      cardName: "Bailian-SRE",
+      importParts: [],
+    }, {
+      a2aRouterEnabled: true,
+      a2aRouterRolloutPercent: 100,
+      profiles: ["sre"],
+    })
+
+    expect(prepared.routing).toMatchObject({ routed: true, intent: "batch_task_status" })
+    expect(prepared.route?.params.batchIds).toEqual([batchId])
+    expect(prepared.route?.executionPolicy?.allowedSkills).toEqual(["batch-task-query"])
+    expect(prepared.route?.executionPolicy?.protectBatchQuery).toBe(true)
+    expect(prepared.text).toContain("exact Batch task status query")
+  })
+
   test("injects the complete CI failed-case contract for 研小喵", () => {
     const report = "unici_chimp_nightly_chat-ms_unici-v2-glm-5.2-ci-for-modelcicd_20260804_202608031600-ed31.yaml"
     const prepared = prepareA2ATurn({

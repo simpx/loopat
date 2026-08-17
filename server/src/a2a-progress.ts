@@ -16,6 +16,8 @@ const TOOL_LABELS: Array<[RegExp, string]> = [
 function diagnosisSubject(route?: A2AExecutionRoute): string {
   const requestCount = route?.params.requestIds.length ?? 0
   switch (route?.intent) {
+    case "batch_task_status":
+      return (route.params.batchIds.length > 1 ? `${route.params.batchIds.length} 个 Batch 任务` : "这个 Batch 任务")
     case "request_diagnosis":
       return requestCount > 1 ? `${requestCount} 个请求的异常情况` : "这个请求的异常情况"
     case "ci_report_diagnosis":
@@ -47,6 +49,8 @@ function initialDirection(route?: A2AExecutionRoute): string {
     return "会先查看该区域请求的调用情况。"
   }
   switch (route?.intent) {
+    case "batch_task_status":
+      return "会通过 Batch 专用状态接口核对实时进度和失败信息。"
     case "request_diagnosis":
       return "会先查看请求的调用链路和返回状态。"
     case "ci_report_diagnosis":

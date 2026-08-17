@@ -96,6 +96,16 @@ describe("executionPolicyDenial", () => {
     expect(executionPolicyDenial(policy, "mcp__spectrum__sls_query", {}, 2)).toBeNull()
   })
 
+  test("an exact Skill tool allowlist still validates the skill id", () => {
+    const skillOnly: TurnExecutionPolicy = {
+      allowedSkills: ["batch-task-query"],
+      allowedTools: ["Skill"],
+    }
+    expect(executionPolicyDenial(skillOnly, "Skill", { skill: "batch-task-query" }, 1)).toBeNull()
+    expect(executionPolicyDenial(skillOnly, "Skill", { skill: "sls-logs" }, 1)).toContain("not allowed")
+    expect(executionPolicyDenial(skillOnly, "mcp__spectrum__sls_query", {}, 1)).toContain("allowlist")
+  })
+
   test("blocks unrelated skills and tools", () => {
     expect(executionPolicyDenial(policy, "Skill", { skill: "alert-assistant" }, 1)).toContain("not allowed")
     expect(executionPolicyDenial(policy, "Agent", {}, 1)).toContain("not allowed")

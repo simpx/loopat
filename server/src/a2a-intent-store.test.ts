@@ -95,12 +95,13 @@ describe("isValidIntentId", () => {
 })
 
 describe("bundled a2a-intents.yaml", () => {
-  test("parses and exactly matches the 10 A2AExecutionIntent members", () => {
+  test("parses and exactly matches the 11 A2AExecutionIntent members", () => {
     const raw = readFileSync(join(import.meta.dir, "..", "templates", "a2a-intents.yaml"), "utf8")
     const defs = parseIntentsYaml(raw)
     const ids = defs.map((d) => String(d.intentId)).sort()
     expect(ids).toEqual(
       [
+        "batch_task_status",
         "ci_report_diagnosis",
         "general",
         "integration_config",

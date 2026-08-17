@@ -13,6 +13,7 @@ import type { A2AExecutionIntent } from "./a2a-scenarios"
 /** Compile-time exhaustiveness guard: adding an A2AExecutionIntent member
  *  without listing it here is a type error. Its keys are the whitelist. */
 const INTENT_ID_PRESENCE: Record<A2AExecutionIntent, true> = {
+  batch_task_status: true,
   model_availability: true,
   ci_report_diagnosis: true,
   request_diagnosis: true,

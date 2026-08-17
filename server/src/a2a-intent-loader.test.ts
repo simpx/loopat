@@ -204,9 +204,9 @@ describe("env gating", () => {
 })
 
 describe("loadIntentDefs (bundled default)", () => {
-  test("loads the bundled 10-intent library for a user with no override", async () => {
+  test("loads the bundled 11-intent library for a user with no override", async () => {
     const { defs, yamlHash } = await loadIntentDefs("no-such-user-xyz")
-    expect(defs.length).toBe(10)
+    expect(defs.length).toBe(11)
     expect(yamlHash).toMatch(/^[0-9a-f]{16}$/)
   })
 })

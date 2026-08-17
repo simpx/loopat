@@ -1,4 +1,5 @@
 export type A2AExecutionIntent =
+  | "batch_task_status"
   | "model_availability"
   | "ci_report_diagnosis"
   | "request_diagnosis"
@@ -15,6 +16,7 @@ export type A2AExecutionIntent =
  * the server contract and must not encode multiple fields in one string. */
 export type A2AScenarioId =
   | "general"
+  | "batch_task_status"
   | "ci_report"
   | "us_request"
   | "bailian_unified"
@@ -38,6 +40,7 @@ export type A2AScenarioSpec = {
  * remain in their scenario modules so this does not grow into a routing DSL. */
 export const A2A_SCENARIOS = {
   general: { id: "general", forcedBoundary: false, decisionMode: "agent" },
+  batch_task_status: { id: "batch_task_status", forcedBoundary: true, decisionMode: "evidence_priority" },
   ci_report: { id: "ci_report", forcedBoundary: true, decisionMode: "evidence_priority" },
   us_request: { id: "us_request", forcedBoundary: true, decisionMode: "evidence_priority" },
   bailian_unified: { id: "bailian_unified", forcedBoundary: true, decisionMode: "agent" },

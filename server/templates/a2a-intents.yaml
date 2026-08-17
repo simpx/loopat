@@ -15,6 +15,25 @@
 #       与 examples 同等重要，防止相邻意图（尤其是请求族与指标族）互相串味。
 # =============================================================================
 intents:
+  - intent_id: batch_task_status
+    name: Batch 任务状态查询
+    description: >
+      查询一个或多个明确 Batch 批次的实时状态、进度、请求数分布或失败原因。
+      强锚点是 batch_ 前缀 ID；也包括明确标注为 batchId / batchTaskId / 批次任务 ID
+      的 UUID。命中后必须调用 batch-task-query，使用内部 Batch admin API 的实时结果。
+      不得用普通 request_id 链路诊断、SLS 全文搜索、/api/v1/tasks、公开 Batch API、
+      Mock 示例或历史回答替代。接口不可用、超时或未找到时应原样报告证据缺口。
+      不属于本意图：未标注用途的裸 UUID（→ request_diagnosis）；
+      按 uid 查询名下所有批次的汇总（由 user-batch-task-summary 处理）；
+      询问 Batch API 的接入参数或概念（→ integration_config / general）。
+    examples:
+      - 查询batch任务batch_acdfabf9-6209-46fd-b7b0-2f51dedc0963执行情况
+      - batch_001 现在是什么状态
+      - 帮我看下 batch_abc123 的失败原因
+      - 这几个批次 batch_a batch_b 跑完了吗
+      - batchId=4e611759-7d4b-4185-aca7-b69232190735 状态
+      - 批次任务 ID：f47ac10b-58cc-4372-a567-0e02b2c3d479 的进度
+
   # ---- 请求链路诊断族 ----------------------------------------------------
   - intent_id: request_diagnosis
     name: 请求链路诊断

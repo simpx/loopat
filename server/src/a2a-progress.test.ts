@@ -10,13 +10,30 @@ function route(requestIds: string[] = ["request-1"]): A2AExecutionRoute {
     intent: "request_diagnosis",
     mode: "fast_path",
     confidence: 0.96,
-    params: { models: [], requestIds, regions: [] },
+    params: { batchIds: [], models: [], requestIds, regions: [] },
     missingParams: [],
     prompt: "",
   }
 }
 
 describe("A2A semantic progress", () => {
+  test("announces the dedicated Batch status path", () => {
+    const batchRoute: A2AExecutionRoute = {
+      ...route([]),
+      scenarioId: "batch_task_status",
+      intent: "batch_task_status",
+      params: {
+        batchIds: ["batch_acdfabf9-6209-46fd-b7b0-2f51dedc0963"],
+        models: [],
+        requestIds: [],
+        regions: [],
+      },
+    }
+    const message = buildA2AStartProgress(batchRoute)
+    expect(message).toContain("正在查看这个 Batch 任务")
+    expect(message).toContain("Batch 专用状态接口")
+  })
+
   test("builds a deterministic start message from routing metadata", () => {
     const message = buildA2AStartProgress(route(["a", "b"]))
     expect(message).toContain("正在查看2 个请求的异常情况")
