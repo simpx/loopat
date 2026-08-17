@@ -103,7 +103,7 @@ import {
 import { getExternalAuth } from "./git-host"
 import { migrateDeprecatedSpectrumMcpServer } from "./mcp-server-migrations"
 import { getCookie } from "hono/cookie"
-import { createApiStatsMiddleware } from "./api-stats"
+import { createPerfStats } from "./perf-stats"
 import { selectSubscribedStatusUpdates, StatusWatcherRegistry } from "./loop-status-subscriptions"
 
 const execFileP = promisify(execFile)
@@ -140,8 +140,16 @@ app.use("/api/*", async (c, next) => {
     c.res.headers.set("cache-control", "no-store")
   }
 })
-const apiStats = createApiStatsMiddleware()
-app.use("/api/*", apiStats.middleware)
+const perfStats = createPerfStats({
+  getLoadSnapshot: () => {
+    const sessions = getActivitySnapshot()
+    return {
+      sessions: sessions.length,
+      generating: sessions.filter((session) => session.generating).length,
+    }
+  },
+})
+app.use("/api/*", perfStats.middleware)
 app.use("/api/*", traceMiddleware())
 
 // public routes
@@ -4379,6 +4387,7 @@ const server = Bun.serve({
   fetch: app.fetch,
   websocket,
 })
+perfStats.start()
 console.log(`[loopat] server listening on http://${hostname}:${port}`)
 // The serve container (share / external-port proxy) needs the serve-rs Rust
 // binary, which the npm package doesn't ship — so it's unavailable under npx.
@@ -4454,6 +4463,7 @@ if (podmanProbe.ok) {
 // On graceful shutdown, stop every loopat-managed container so the host
 // isn't left with orphaned sandbox processes after the server dies.
 const stopAllOnExit = async () => {
+  perfStats.stop()
   try {
     const { flushToolEvents } = await import("./tool-events")
     flushToolEvents()
