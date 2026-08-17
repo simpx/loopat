@@ -62,6 +62,18 @@ describe("parseExecutionPolicy", () => {
     expect(executionPolicyDenial(parsed, "Bash", { command: "ls /tmp" }, 1)).toContain("may not read or write shared /tmp")
   })
 
+  test("preserves the exact Batch query guard through loopback parsing", () => {
+    const batchId = "batch_acdfabf9-6209-46fd-b7b0-2f51dedc0963"
+    const route = routeA2ATurn(`查询batch任务${batchId}执行情况`)
+    const parsed = parseExecutionPolicy(route.executionPolicy)
+
+    expect(parsed?.protectBatchQuery).toBe(true)
+    expect(executionPolicyDenial(parsed, "Bash", {
+      command: `curl --fail --silent --show-error --max-time 15 --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/batches/${batchId}?env=PROD"`,
+    }, 2)).toBeNull()
+    expect(executionPolicyDenial(parsed, "Bash", { command: "curl https://example.com" }, 2)).toContain("exact read-only curl command")
+  })
+
   test("clamps budgets and drops unsafe required-input values", () => {
     const parsed = parseExecutionPolicy({
       maxKnowledgeReadCalls: 999,

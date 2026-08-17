@@ -3,6 +3,60 @@ import { routeA2ATurn } from "./a2a-execution-router"
 import { executionPolicyDenial } from "./turn-execution-policy"
 
 describe("routeA2ATurn", () => {
+  test("routes an exact batch ID to the live batch status skill", () => {
+    const batchId = "batch_acdfabf9-6209-46fd-b7b0-2f51dedc0963"
+    const route = routeA2ATurn(`查询batch任务${batchId}执行情况`, {
+      cardName: "Bailian-SRE",
+      profiles: ["sre"],
+    })
+
+    expect(route.intent).toBe("batch_task_status")
+    expect(route.scenarioId).toBe("batch_task_status")
+    expect(route.mode).toBe("fast_path")
+    expect(route.params.batchIds).toEqual([batchId])
+    expect(route.params.requestIds).toEqual([])
+    expect(route.missingParams).toEqual([])
+    expect(route.executionPolicy?.allowedSkills).toEqual(["batch-task-query"])
+    expect(route.executionPolicy?.allowedTools).toEqual(["Skill", "Bash"])
+    expect(route.executionPolicy?.maxToolCalls).toBe(3)
+    expect(route.executionPolicy?.protectBatchQuery).toBe(true)
+    expect(route.executionPolicy?.deniedTools).not.toContain("Skill")
+    expect(route.executionPolicy?.deniedTools).not.toContain("Bash")
+    expect(route.executionPolicy?.deniedToolCapabilities).toContain("sls_query")
+    expect(route.prompt).toContain("exact Batch task status query")
+    expect(route.prompt).toContain("batch-task-query")
+    expect(route.prompt).toContain("Do not call /api/v1/tasks")
+    expect(route.prompt).toContain("Never use Mock data")
+    expect(executionPolicyDenial(route.executionPolicy, "Skill", { skill: "batch-task-query" }, 1)).toBeNull()
+    expect(executionPolicyDenial(route.executionPolicy, "Skill", { skill: "sls-logs" }, 1)).toContain("not allowed")
+    expect(executionPolicyDenial(route.executionPolicy, "mcp__spectrum-mcp__sls_query", {}, 1)).toContain("not allowed")
+    expect(executionPolicyDenial(route.executionPolicy, "Bash", {
+      command: `curl --fail --silent --show-error --max-time 15 --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/batches/${batchId}?env=PROD"`,
+    }, 2)).toBeNull()
+    expect(executionPolicyDenial(route.executionPolicy, "Bash", {
+      command: "curl https://example.com",
+    }, 2)).toContain("exact read-only curl command")
+  })
+
+  test("recognizes labeled UUID batch IDs but keeps bare UUIDs on request diagnosis", () => {
+    const id = "4e611759-7d4b-4185-aca7-b69232190735"
+    const batchRoute = routeA2ATurn(`batchId=${id} 状态`)
+    expect(batchRoute.intent).toBe("batch_task_status")
+    expect(batchRoute.params.batchIds).toEqual([id])
+    expect(batchRoute.params.requestIds).toEqual([])
+
+    const requestRoute = routeA2ATurn(`查看请求 ${id} 为什么失败`)
+    expect(requestRoute.intent).toBe("request_diagnosis")
+    expect(requestRoute.params.requestIds).toEqual([id])
+    expect(requestRoute.params.batchIds).toEqual([])
+  })
+
+  test("does not confuse generic batch terminology with a concrete batch task", () => {
+    const route = routeA2ATurn("这个接口的 batch size 应该设多大？")
+    expect(route.intent).toBe("general")
+    expect(route.params.batchIds).toEqual([])
+  })
+
   test("routes Spectrum CI report URLs to complete failed-case diagnosis", () => {
     const reportFile = "unici_chimp_nightly_chat-ms_unici-v2-glm-5.2-ci-for-modelcicd_20260804_202608031600-ed31.yaml"
     const reportUrl = `https://dashscope-spectrum.alibaba-inc.com/console/devops/ci-summary/detail?spm=test&cnm=${reportFile}&wid=670185ef`

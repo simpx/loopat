@@ -138,6 +138,7 @@ export function parseExecutionPolicy(value: unknown): TurnExecutionPolicy | unde
     stopDocumentationLookupAfterMiss: raw.stopDocumentationLookupAfterMiss === true,
     protectBashSecrets: raw.protectBashSecrets === true,
     protectCiArtifacts: raw.protectCiArtifacts === true,
+    protectBatchQuery: raw.protectBatchQuery === true,
     maxToolResultReadCalls: Number.isInteger(raw.maxToolResultReadCalls)
       ? Math.max(
         EXECUTION_POLICY_TOOL_RESULT_READ_CALLS_MIN,

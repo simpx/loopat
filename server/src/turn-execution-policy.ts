@@ -27,6 +27,9 @@ export type TurnExecutionPolicy = {
    * reject shared /tmp reuse, credential-vault discovery and ad-hoc modelctl
    * installation/configuration. */
   protectCiArtifacts?: boolean
+  /** Restrict Bash to the read-only internal Batch status endpoint. This is
+   * used after the routed batch-task-query skill has loaded its instructions. */
+  protectBatchQuery?: boolean
   maxToolCalls?: number
   maxConsecutivePolicyDenials?: number
   effort?: "low" | "medium" | "high"
@@ -141,6 +144,16 @@ function ciArtifactAccessDenial(toolName: string, input: unknown): string | null
     return "CI report diagnosis must pass the report's exact workspace explicitly on every modelctl data query; global workspace aliases are not trusted."
   }
   return null
+}
+
+const BATCH_QUERY_COMMAND_RE = /^curl --fail --silent --show-error --max-time 15 --location --request GET "https:\/\/dashscope-admin\.aliyun-inc\.com\/api\/robot\/batches\/(?:batch_[A-Za-z0-9][A-Za-z0-9._-]*|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\?env=PROD"$/
+
+function batchQueryBashDenial(toolName: string, input: unknown): string | null {
+  if (toolName !== "Bash") return null
+  const command = inputStringField(input, "command")
+  return BATCH_QUERY_COMMAND_RE.test(command)
+    ? null
+    : "Batch status routing only permits the exact read-only curl command produced by batch-task-query for dashscope-admin /api/robot/batches/{batch_id}?env=PROD."
 }
 
 export function toolCapability(toolName: string): string {
@@ -457,6 +470,10 @@ export function executionPolicyDenial(
     const denial = ciArtifactAccessDenial(toolName, input)
     if (denial) return denial
   }
+  if (policy.protectBatchQuery) {
+    const denial = batchQueryBashDenial(toolName, input)
+    if (denial) return denial
+  }
   if (policy.knowledgeReadOnly && isKnowledgeAccessAttempt(toolName, input)) {
     if (policy.maxKnowledgeReadCalls !== undefined && policy.maxKnowledgeReadCalls <= 0) {
       return `Invalid maxKnowledgeReadCalls value (${policy.maxKnowledgeReadCalls}). Stop reading knowledge and answer from collected evidence.`
@@ -486,8 +503,6 @@ export function executionPolicyDenial(
   }
   const hasExactToolAllowlist = (policy.allowedTools?.length ?? 0) > 0
   const hasCapabilityAllowlist = (policy.allowedToolCapabilities?.length ?? 0) > 0
-  if (policy.allowedTools?.includes(toolName)) return null
-  if (toolName.startsWith("mcp__") && policy.allowedToolCapabilities?.includes(capability)) return null
   if (toolName === "Skill" && policy.allowedSkills?.length) {
     const skill = inputStringField(input, "skill")
     if (!policy.allowedSkills.includes(skill)) {
@@ -498,6 +513,8 @@ export function executionPolicyDenial(
   if (toolName === "Skill") {
     return "Skill is not allowed by the current A2A execution policy. Use the routed tool and existing evidence."
   }
+  if (policy.allowedTools?.includes(toolName)) return null
+  if (toolName.startsWith("mcp__") && policy.allowedToolCapabilities?.includes(capability)) return null
   if (toolName.startsWith("mcp__")) {
     if (hasExactToolAllowlist || hasCapabilityAllowlist) {
       return `${toolName} is outside the diagnostic capability allowlist for this routed turn.`

@@ -35,6 +35,19 @@ describe("routeA2ATurnAsync", () => {
     expect(route.intent).toBe("ci_report_diagnosis")
   })
 
+  test("structured batch ID short-circuits the model classifier", async () => {
+    const counter = { n: 0 }
+    const clf = fakeClassifier(ok("general"), counter)
+    const { route, decision } = await routeA2ATurnAsync(
+      "查询batch任务batch_acdfabf9-6209-46fd-b7b0-2f51dedc0963执行情况",
+      {},
+      clf,
+    )
+    expect(counter.n).toBe(0)
+    expect(decision.source).toBe("rule_deterministic")
+    expect(route.intent).toBe("batch_task_status")
+  })
+
   test("model success wins for a plain-text turn (source model)", async () => {
     const counter = { n: 0 }
     const clf = fakeClassifier(ok("request_diagnosis"), counter)
