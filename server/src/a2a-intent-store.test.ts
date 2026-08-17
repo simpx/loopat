@@ -95,7 +95,7 @@ describe("isValidIntentId", () => {
 })
 
 describe("bundled a2a-intents.yaml", () => {
-  test("parses and exactly matches the 11 A2AExecutionIntent members", () => {
+  test("parses and exactly matches the 12 A2AExecutionIntent members", () => {
     const raw = readFileSync(join(import.meta.dir, "..", "templates", "a2a-intents.yaml"), "utf8")
     const defs = parseIntentsYaml(raw)
     const ids = defs.map((d) => String(d.intentId)).sort()
@@ -112,6 +112,7 @@ describe("bundled a2a-intents.yaml", () => {
         "request_diagnosis",
         "throttling_analysis",
         "ttft_comparison",
+        "user_batch_task_summary",
       ].sort(),
     )
     // every intent carries at least a description or examples so it is recallable

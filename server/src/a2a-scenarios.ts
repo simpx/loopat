@@ -1,5 +1,6 @@
 export type A2AExecutionIntent =
   | "batch_task_status"
+  | "user_batch_task_summary"
   | "model_availability"
   | "ci_report_diagnosis"
   | "request_diagnosis"
@@ -17,6 +18,7 @@ export type A2AExecutionIntent =
 export type A2AScenarioId =
   | "general"
   | "batch_task_status"
+  | "user_batch_task_summary"
   | "ci_report"
   | "us_request"
   | "bailian_unified"
@@ -41,6 +43,7 @@ export type A2AScenarioSpec = {
 export const A2A_SCENARIOS = {
   general: { id: "general", forcedBoundary: false, decisionMode: "agent" },
   batch_task_status: { id: "batch_task_status", forcedBoundary: true, decisionMode: "evidence_priority" },
+  user_batch_task_summary: { id: "user_batch_task_summary", forcedBoundary: true, decisionMode: "evidence_priority" },
   ci_report: { id: "ci_report", forcedBoundary: true, decisionMode: "evidence_priority" },
   us_request: { id: "us_request", forcedBoundary: true, decisionMode: "evidence_priority" },
   bailian_unified: { id: "bailian_unified", forcedBoundary: true, decisionMode: "agent" },

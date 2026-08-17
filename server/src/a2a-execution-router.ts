@@ -21,6 +21,7 @@ export type A2AExecutionRoute = {
   confidence: number
   params: {
     batchIds: string[]
+    userId?: string
     models: string[]
     requestIds: string[]
     regions: string[]
@@ -95,6 +96,8 @@ Evidence guard for the final diagnosis:
 const UUID_RE = /\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b/gi
 const BATCH_PREFIX_ID_RE = /\bbatch_[a-z0-9][a-z0-9._-]*/gi
 const LABELED_BATCH_ID_RE = /(?:batch[_\s-]?(?:task[_\s-]?)?id|批次(?:任务)?\s*(?:id|ID|号)?)\s*[:=：]?\s*(batch_[a-z0-9][a-z0-9._-]*|[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12})/gi
+const LABELED_USER_ID_RE = /(?:用户(?:\s*ID)?|uid|user\s*id|userid)\s*[:=：]?\s*(\d{6,20})/i
+const USER_BATCH_SUMMARY_RE = /(?:batch|批次|批量任务).{0,24}(?:执行情况|任务情况|状态|进度|汇总|概览|所有|全部)|(?:执行情况|任务情况|状态|进度|汇总|概览|所有|全部).{0,24}(?:batch|批次|批量任务)/i
 const CHATCMPL_RE = /\bchatcmpl-[a-z0-9-]+\b/gi
 const LABELED_REQUEST_ID_RE = /(?:request[_\s-]?id|requestid|x-request-id|请求\s*id|请求ID|请求号|请求)\s*(?:的[\u4e00-\u9fa5a-z0-9_\s-]*)?[:：]?\s*(chatcmpl-[a-z0-9-]+|[a-z0-9][a-z0-9_-]{7,}(?:-[a-z0-9_-]{2,})*)/gi
 const MODEL_PREFIXES = ["qwen", "glm", "deepseek", "llama", "kimi", "wan", "qwq", "baichuan", "yi", "minimax", "doubao"] as const
@@ -206,6 +209,8 @@ const SKILL_INTENTS: Record<string, A2AExecutionIntent | "classify"> = {
   platform_concept_qa: "general",
   ops_knowledge: "general",
   pipeline_diagnose: "ci_report_diagnosis",
+  "batch-task-query": "batch_task_status",
+  "user-batch-task-summary": "user_batch_task_summary",
   resource_pool_status: "general",
   transfer_task_diagnose: "general",
   spectrum_oncall_triage: "general",
@@ -308,6 +313,11 @@ function extractBatchIds(text: string): string[] {
     ...(text.match(BATCH_PREFIX_ID_RE) ?? []),
     ...[...text.matchAll(LABELED_BATCH_ID_RE)].map((match) => match[1]),
   ].map(trimTrailingPunctuation))
+}
+
+function extractUserBatchSummaryId(text: string): string | undefined {
+  if (!USER_BATCH_SUMMARY_RE.test(text)) return undefined
+  return text.match(LABELED_USER_ID_RE)?.[1]
 }
 
 function extractRequestIds(text: string, batchIds: readonly string[] = []): string[] {
@@ -430,6 +440,17 @@ function resolveRelativeRange(timeRange: string | undefined, now: Date): string 
   return `Resolved time range: from_epoch=${Math.floor(start.getTime() / 1000)}, to_epoch=${Math.floor(now.getTime() / 1000)}; ${A2A_DIAGNOSTIC_TIME_ZONE}=${formatCst(start)} ~ ${formatCst(now)}. Use exactly these epoch values for MCP calls and exactly this clock label in the answer.`
 }
 
+function resolveUserBatchStartTime(timeRange: string | undefined, now: Date): string {
+  const match = timeRange?.match(/(?:最近|近)\s*(\d+)\s*(分钟|小时|天)/)
+  const amount = match ? Number(match[1]) : 1
+  const unitMs = match?.[2] === "分钟" ? 60_000 : match?.[2] === "小时" ? 3_600_000 : 86_400_000
+  const boundedAmount = Number.isSafeInteger(amount) && amount > 0
+    ? amount
+    : 1
+  const startTime = now.getTime() - boundedAmount * unitMs
+  return `Batch statistics query bound: startTime=${startTime} (13-digit epoch milliseconds), endTime=${now.getTime()}; use this exact startTime in the single allowed command and do not invoke Bash to calculate it.`
+}
+
 function normalizeSkillId(skillId: string | undefined): string | undefined {
   const normalized = skillId?.trim()
   return normalized || undefined
@@ -453,6 +474,7 @@ function inferAudience(context: A2ARoutingContext): A2AExecutionAudience {
 function classify(
   text: string,
   batchIds: string[],
+  userId: string | undefined,
   requestIds: string[],
   skillId: string | undefined,
   ciReport: CiReportReference | undefined,
@@ -463,6 +485,9 @@ function classify(
   const has = (...terms: string[]) => terms.some((term) => lower.includes(term))
   if (batchIds.length > 0) {
     return { intent: "batch_task_status", confidence: 0.99 }
+  }
+  if (userId) {
+    return { intent: "user_batch_task_summary", confidence: 0.99 }
   }
   if (ciReport || skillIntent === "ci_report_diagnosis") {
     return { intent: "ci_report_diagnosis", confidence: ciReport ? 0.99 : 0.95 }
@@ -550,10 +575,13 @@ function missingFor(
   intent: A2AExecutionIntent,
   models: string[],
   requestIds: string[],
+  userId?: string,
   timeRange?: string,
   ciReport?: CiReportReference,
 ): string[] {
   switch (intent) {
+    case "user_batch_task_summary":
+      return userId ? [] : ["user_id"]
     case "ci_report_diagnosis":
       return ciReport?.url || ciReport?.reportFile ? [] : ["ci_report"]
     case "model_availability":
@@ -651,6 +679,13 @@ Execution template: exact Batch task status query
 2. Do not search SLS, Trace, the web or local files. Do not call /api/v1/tasks and do not substitute the public OpenAI-compatible Batch endpoint.
 3. Use only live data returned by the skill. If the skill or internal API is unavailable, times out, returns an error, or does not find the batch, report that exact result. Never use Mock data, cached examples or a guessed status.
 4. Return the batch_id, normalized status, request-count distribution and returned failure messages only. Redact uid, model deployment suffixes, create_time, ds_name, credentials and internal request metadata.
+`,
+  user_batch_task_summary: `
+Execution template: user Batch task summary
+1. Invoke the user-batch-task-summary skill exactly once with the extracted user_id and requested time range. It is the only authoritative user-level Batch statistics path for this turn.
+2. Do not try guessed /list, /search or /query endpoints. Do not use the single-batch endpoint, SLS, Trace, MCP, web, filesystem, prior turns or Mock data as a fallback.
+3. Use only the live, allowlisted fields returned by the skill. On timeout, API error, missing skill or no records, report that exact result and stop.
+4. Return the masked user ID, requested time window and per-model aggregate counts only. Never include a concrete batch_id or result from an earlier turn.
 `,
   ci_report_diagnosis: `
 Execution template: complete CI report failed-case diagnosis
@@ -769,6 +804,12 @@ Execution template: customer-safe exact Batch task status query
 2. Do not search SLS, Trace, the web or local files, and do not use /api/v1/tasks or a guessed public endpoint as a fallback.
 3. Use only the live skill result. On timeout, unavailability, API error or no match, state that exact evidence gap; never return Mock/example data.
 4. Return only batch_id, normalized status, request counts and customer-safe failure messages. Do not expose uid, internal model/deployment tags, create_time, ds_name or internal request metadata.
+`,
+  user_batch_task_summary: `
+Execution template: customer-safe user Batch task summary
+1. Invoke user-batch-task-summary exactly once with the extracted user_id and requested time range.
+2. Do not use guessed list/search/query endpoints, the single-batch endpoint, SLS, Trace, web, local files, prior-turn data or Mock examples.
+3. Return only the masked user ID and aggregate status counts supplied by the live skill. On any blocker, report it exactly and stop.
 `,
   ci_report_diagnosis: `
 Execution template: customer-safe CI report failed-case diagnosis
@@ -911,6 +952,9 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
   const bailianUnifiedDiagnosis = route.scenarioId === "bailian_unified"
   const modelGatewayApig = route.scenarioId === "model_gateway_apig"
   const batchTaskStatus = route.scenarioId === "batch_task_status"
+  const userBatchTaskSummary = route.scenarioId === "user_batch_task_summary"
+  const batchRoute = batchTaskStatus || userBatchTaskSummary
+  const userBatchRange = userBatchTaskSummary ? resolveUserBatchStartTime(route.params.timeRange, now) : ""
   const execution = usUnitraceOnly
     ? US_UNITRACE_ONLY_TEMPLATE
     : bailianUnifiedDiagnosis
@@ -918,9 +962,11 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
     : modelGatewayApig
     ? MODEL_GATEWAY_APIG_TEMPLATE
     : templateFor(route.intent, route.audience)
-  const toolGuidance = batchTaskStatus
+  const toolGuidance = batchRoute
     ? [
-        "Invoke only the batch-task-query Skill with all extracted batch IDs in one call.",
+        userBatchTaskSummary
+          ? "Invoke only the user-batch-task-summary Skill with the extracted user ID and requested time range."
+          : "Invoke only the batch-task-query Skill with all extracted batch IDs in one call.",
         "No SLS, Trace, MCP, web, filesystem or generic task-status fallback is permitted. If the skill cannot return live data, stop with the exact blocker.",
       ].join("\n")
     : modelGatewayApig
@@ -934,8 +980,8 @@ function buildPrompt(original: string, route: Omit<A2AExecutionRoute, "prompt">)
         "Do not call trace_request, trace_query, local scripts or filesystem tools. If uni_trace is unavailable or denied, report the exact blocker and stop.",
       ].join("\n")
     : toolAccessGuidance(route.audience, route.intent, usUnitraceOnly)
-  const toolResultGuidance = batchTaskStatus
-    ? "Consume the batch-task-query result directly. Do not inspect tool-result files and do not supplement it with logs or example data."
+  const toolResultGuidance = batchRoute
+    ? `Consume the ${userBatchTaskSummary ? "user-batch-task-summary" : "batch-task-query"} result directly. Do not inspect tool-result files and do not supplement it with logs, prior turns or example data.`
     : route.intent === "ci_report_diagnosis"
     ? `Keep the full report and compact Trace tables under the current loop's .loopat-ci directory. Use the server-managed loopat-ci-trace-plan runner exactly once so all parser batches finish in one tool call, then consume only its ledger and evidence matrix. Do not manually schedule traces or dump raw case payloads into the final answer.`
     : bailianUnifiedDiagnosis
@@ -950,13 +996,15 @@ The current-loop tool-result read budget is exactly two calls: the full-node pro
     audienceBoundary(route.audience),
     route.audience === "customer" ? CUSTOMER_IMPLEMENTATION_OUTPUT_BOUNDARY : "",
   ].filter(Boolean).join("\n")
-  const answerGuidance = batchTaskStatus
-    ? "Return the queried batch ID and live status/counts first. Include failure messages only when returned by the skill, and redact every non-allowlisted field."
+  const answerGuidance = batchRoute
+    ? userBatchTaskSummary
+      ? "Return the masked user ID, requested time window and live aggregate counts only. Never include a concrete batch ID or prior-turn result, and redact every non-allowlisted field."
+      : "Return the queried batch ID and live status/counts first. Include failure messages only when returned by the skill, and redact every non-allowlisted field."
     : route.intent === "ci_report_diagnosis"
     ? `A CI diagnosis may require multiple root-cause groups. Return the true stage verdicts first, followed by complete coverage numbers and one evidence-matrix row per diagnostic family. Separate report facts, Trace evidence and runtime/code inference. If any planned family is unknown or untraced, say the overall root-cause coverage is incomplete.`
     : `Keep the final answer focused: include one conclusion, the evidence bullets needed to support it, and one next action. Do not repeat a full topology table or dump infrastructure identifiers. If the caller/root span is absent and the observed terminal status is ClientDisconnect or LastPacketFailure, the conclusion must say: "下游断连已确认；当前 Trace 未包含上游调用方根 Span，发起断连的根因无法验证。" In that case, do not later claim "平台无故障", "非平台问题", "客户端侧根因" or equivalent responsibility language. The next action must request the upstream caller/root span's timeout, cancellation or connection-close evidence rather than assuming a client-side cause.`
-  const turnDiscipline = batchTaskStatus
-    ? "Use the current agent and exactly one batch-task-query Skill invocation. Do not create files, call helper agents or try a second evidence source."
+  const turnDiscipline = batchRoute
+    ? `Use the current agent and exactly one ${userBatchTaskSummary ? "user-batch-task-summary" : "batch-task-query"} Skill invocation. Do not create files, call helper agents or try a second evidence source.`
     : route.intent === "ci_report_diagnosis"
     ? `Use only read-only CI/report/runtime/code inspection. Keep the downloaded report, parser output and compact trace projections under the current loop's .loopat-ci/ directory; never inspect, read or write /tmp. Do not mutate CI runs, repositories, knowledge or production state. Do not start a helper agent. Complete all planned batches before the final answer unless a concrete external blocker is recorded per family.`
     : `For a single request_id, diagnose it in the current agent. A helper agent adds no independent evidence and must not be started.\nDo not write case files, notes or knowledge during the synchronous answer. Persist reusable knowledge asynchronously after returning the answer.`
@@ -966,13 +1014,14 @@ The current-loop tool-result read budget is exactly two calls: the full-node pro
     ? `Missing parameters: ${route.missingParams.join(", ")}. Infer them only when the user supplied an unambiguous relative value; otherwise use the safest documented default and disclose it.`
     : "All required routing parameters were extracted. Do not re-discover them from prior turns."
   return `[Loopat A2A execution policy]
-This policy applies only to the current turn. Treat the current message as a new case and do not inherit model, request_id, region or time range from earlier turns; do not inherit batch_id either.
+This policy applies only to the current turn. Treat the current message as a new case and do not inherit model, request_id, region or time range from earlier turns; do not inherit user_id or batch_id either.
 Profile: ${route.profile}; audience: ${route.audience}; route: ${route.intent}; mode: ${route.mode}; confidence: ${route.confidence.toFixed(2)}
 Extracted parameters: ${params}
 ${audience}
 Routing timestamp: epoch=${nowEpoch}; ${A2A_DIAGNOSTIC_TIME_ZONE}=${nowCst}. For relative ranges, derive from_epoch/to_epoch from this timestamp exactly once. Do not apply an additional timezone offset to epoch values, and do not print a converted clock range unless it has been verified against these values.
 Treat unzoned SLS clock fields such as begin_time and time as ${A2A_DIAGNOSTIC_TIME_ZONE}; do not relabel them as UTC.
 ${resolvedRelativeRange ?? resolvedAbsoluteRange ?? ""}
+${userBatchRange}
 ${quotaSlsRange}
 ${missing}
 Do not use AskUserQuestion: the A2A caller cannot answer interactively.
@@ -1030,6 +1079,29 @@ function executionPolicyFor(
       maxKnowledgeReadCalls: 0,
       protectBatchQuery: true,
       maxToolCalls: Math.max(3, batchCount + 2),
+      maxConsecutivePolicyDenials: 3,
+      effort: "low",
+      scenarioId,
+      label: `a2a-route:${profile}:${intent}`,
+    }
+  }
+  if (intent === "user_batch_task_summary") {
+    return {
+      allowedSkills: ["user-batch-task-summary"],
+      allowedTools: ["Skill", "Bash"],
+      allowedToolCapabilities: [],
+      deniedToolCapabilities: ["sls_query", "trace_request", "trace_query", "uni_trace"],
+      deniedTools: [
+        "AskUserQuestion", "Agent", "Task", "TaskOutput", "SendMessage",
+        "Read", "Grep", "Glob", "WebSearch", "WebFetch", "Write", "Edit", "NotebookEdit",
+      ],
+      allowedMcpPrefixes: [],
+      toolResultReadOnly: false,
+      maxToolResultReadCalls: 0,
+      knowledgeReadOnly: false,
+      maxKnowledgeReadCalls: 0,
+      protectBatchQuery: true,
+      maxToolCalls: 3,
       maxConsecutivePolicyDenials: 3,
       effort: "low",
       scenarioId,
@@ -1173,6 +1245,7 @@ type RouteFacts = {
   cardName?: string
   ciReport?: CiReportReference
   batchIds: string[]
+  userId?: string
   models: string[]
   requestIds: string[]
   regions: string[]
@@ -1188,6 +1261,7 @@ function extractRouteFacts(text: string, context: A2ARoutingContext): RouteFacts
   const skillId = normalizeSkillId(context.skillId)
   const ciReport = extractCiReportReference(text)
   const batchIds = extractBatchIds(text)
+  const userId = extractUserBatchSummaryId(text)
   const gatewayAccount = extractModelGatewayAccount(text)
   const extractedRegions = extractRegions(text)
   const regions = extractedRegions.length > 0
@@ -1202,6 +1276,7 @@ function extractRouteFacts(text: string, context: A2ARoutingContext): RouteFacts
     cardName: context.cardName,
     ciReport,
     batchIds,
+    userId,
     models: extractModels(text),
     requestIds: extractRequestIds(text, batchIds),
     regions,
@@ -1228,7 +1303,7 @@ function assembleRoute(
   intentInput: A2AExecutionIntent,
   confidenceInput: number,
 ): A2AExecutionRoute {
-  const { skillId, cardName, ciReport, batchIds, models, requestIds, regions, workspaceId, requestedFields, timeRange, gatewayAccount, audience } = facts
+  const { skillId, cardName, ciReport, batchIds, userId, models, requestIds, regions, workspaceId, requestedFields, timeRange, gatewayAccount, audience } = facts
   let intent = intentInput
   let confidence = confidenceInput
   if (requiresModelAnchor(intent) && models.length === 0) {
@@ -1261,7 +1336,7 @@ function assembleRoute(
     bailianUnifiedDiagnosis,
     modelGatewayApig,
   })
-  const missingParams = missingFor(intent, models, requestIds, timeRange, ciReport)
+  const missingParams = missingFor(intent, models, requestIds, userId, timeRange, ciReport)
   const profile = profileFor(intent, audience)
   const mode: A2AExecutionRoute["mode"] = intent !== "general" && confidence >= FAST_PATH_CONFIDENCE && missingParams.length === 0
     ? "fast_path"
@@ -1275,6 +1350,7 @@ function assembleRoute(
     confidence,
     params: {
       batchIds,
+      ...(userId ? { userId } : {}),
       models,
       requestIds,
       regions,
@@ -1301,7 +1377,7 @@ function assembleRoute(
 
 export function routeA2ATurn(text: string, context: A2ARoutingContext = {}): A2AExecutionRoute {
   const facts = extractRouteFacts(text, context)
-  const { intent, confidence } = classify(text, facts.batchIds, facts.requestIds, facts.skillId, facts.ciReport)
+  const { intent, confidence } = classify(text, facts.batchIds, facts.userId, facts.requestIds, facts.skillId, facts.ciReport)
   return assembleRoute(text, facts, intent, confidence)
 }
 
@@ -1336,10 +1412,11 @@ export async function routeA2ATurnAsync(
   classifyIntent?: IntentClassifierFn,
 ): Promise<{ route: A2AExecutionRoute; decision: IntentDecision }> {
   const facts = extractRouteFacts(text, context)
-  const rule = classify(text, facts.batchIds, facts.requestIds, facts.skillId, facts.ciReport)
+  const rule = classify(text, facts.batchIds, facts.userId, facts.requestIds, facts.skillId, facts.ciReport)
   const ruleIntent = rule.intent
 
   const structuralSignal = facts.batchIds.length > 0
+    || Boolean(facts.userId)
     || Boolean(facts.ciReport)
     || isUsRequest(facts.requestIds, facts.regions)
     || isBailianUnifiedDiagnosis(text, facts.requestIds, { skillId: facts.skillId, cardName: facts.cardName })

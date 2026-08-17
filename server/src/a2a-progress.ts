@@ -18,6 +18,8 @@ function diagnosisSubject(route?: A2AExecutionRoute): string {
   switch (route?.intent) {
     case "batch_task_status":
       return (route.params.batchIds.length > 1 ? `${route.params.batchIds.length} 个 Batch 任务` : "这个 Batch 任务")
+    case "user_batch_task_summary":
+      return "该用户的 Batch 任务汇总"
     case "request_diagnosis":
       return requestCount > 1 ? `${requestCount} 个请求的异常情况` : "这个请求的异常情况"
     case "ci_report_diagnosis":
@@ -51,6 +53,8 @@ function initialDirection(route?: A2AExecutionRoute): string {
   switch (route?.intent) {
     case "batch_task_status":
       return "会通过 Batch 专用状态接口核对实时进度和失败信息。"
+    case "user_batch_task_summary":
+      return "会通过 Batch 专用汇总接口核对该用户的实时任务分布。"
     case "request_diagnosis":
       return "会先查看请求的调用链路和返回状态。"
     case "ci_report_diagnosis":

@@ -69,9 +69,9 @@ describe("parseExecutionPolicy", () => {
 
     expect(parsed?.protectBatchQuery).toBe(true)
     expect(executionPolicyDenial(parsed, "Bash", {
-      command: `curl --fail --silent --show-error --max-time 15 --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/batches/${batchId}?env=PROD"`,
+      command: `curl --fail --silent --show-error --max-time 15 --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/batches/${batchId}?env=PROD" | jq -c '{success, data: (.data | {status, requestCounts, errors, batchTaskId})}'`,
     }, 2)).toBeNull()
-    expect(executionPolicyDenial(parsed, "Bash", { command: "curl https://example.com" }, 2)).toContain("exact read-only curl command")
+    expect(executionPolicyDenial(parsed, "Bash", { command: "curl https://example.com" }, 2)).toContain("jq-projected")
   })
 
   test("clamps budgets and drops unsafe required-input values", () => {
