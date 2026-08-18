@@ -22,40 +22,6 @@ describe("prepareA2ATurn", () => {
     expect(prepared.text).toContain("exact Batch task status query")
   })
 
-  test("routes user-level Batch summaries to the dedicated skill and isolates prior context", () => {
-    const parsed = {
-      text: "查询用户1808342417264262 batch任务执行情况",
-      source: "aone-ai",
-      cardName: "Bailian-SRE",
-      contextId: "shared-batch-context",
-      sessionId: "old-batch-loop",
-      rawMetadata: { source: "aone-ai" },
-      importParts: [],
-    }
-    const prepared = prepareA2ATurn(parsed, { profiles: ["sre"] })
-
-    expect(prepared.routing).toMatchObject({ routed: true, intent: "user_batch_task_summary" })
-    expect(prepared.route?.params.userId).toBe("1808342417264262")
-    expect(prepared.route?.executionPolicy?.allowedSkills).toEqual(["user-batch-task-summary"])
-    expect(prepared.route?.executionPolicy?.protectBatchQuery).toBe(true)
-    expect(prepared.text).toContain("Do not try guessed /list, /search or /query endpoints")
-
-    const isolated = isolateCiReportTurn(parsed, prepared, "summary-turn")
-    expect(isolated.contextId).toBe("ctx_user_batch_summary-turn")
-    expect(isolated.sessionId).toBeUndefined()
-    expect(isolated.rawMetadata).toMatchObject({
-      parentContextId: "shared-batch-context",
-      parentSessionId: "old-batch-loop",
-    })
-  })
-
-  test("does not route a bare numeric user id without Batch summary semantics", () => {
-    const text = "查询用户1808342417264262的信息"
-    const prepared = prepareA2ATurn({ text, source: "aone-ai", importParts: [] }, { profiles: ["sre"] })
-    expect(prepared.route).toBeUndefined()
-    expect(prepared.text).toBe(text)
-  })
-
   test("injects the complete CI failed-case contract for 研小喵", () => {
     const report = "unici_chimp_nightly_chat-ms_unici-v2-glm-5.2-ci-for-modelcicd_20260804_202608031600-ed31.yaml"
     const prepared = prepareA2ATurn({

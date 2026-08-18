@@ -34,22 +34,6 @@ intents:
       - batchId=4e611759-7d4b-4185-aca7-b69232190735 状态
       - 批次任务 ID：f47ac10b-58cc-4372-a567-0e02b2c3d479 的进度
 
-  - intent_id: user_batch_task_summary
-    name: 用户 Batch 任务汇总
-    description: >
-      按明确 UID/userId 汇总该用户名下 Batch 任务的实时执行情况。必须同时包含
-      用户维度标识和 Batch/批次/批量任务的状态、进度、汇总或概览诉求。命中后
-      必须调用 user-batch-task-summary，并且只使用内部 Batch Statistics API 的
-      实时聚合结果。不得猜测 /list、/search 或 /query 路径，不得复用上一轮具体
-      batch_id，不得以 SLS、Trace、Mock 或单批次接口代替。
-      不属于本意图：batch_ 前缀或明确标注为 Batch ID 的 UUID（→ batch_task_status）；
-      没有用户维度的 Batch 接入咨询（→ integration_config / general）。
-    examples:
-      - 查询用户1808342417264262 batch任务执行情况
-      - 汇总 uid=1808342417264262 最近三天的批量任务
-      - 查看 userId 1808342417264262 名下所有批次状态
-      - 用户 1808342417264262 的 Batch 任务概览
-
   # ---- 请求链路诊断族 ----------------------------------------------------
   - intent_id: request_diagnosis
     name: 请求链路诊断

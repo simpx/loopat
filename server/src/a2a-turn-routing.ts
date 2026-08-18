@@ -139,8 +139,6 @@ export function prepareA2ATurn(parsed: A2ARoutableMessage, cfg: A2AUserConfig): 
   const enforceBailianUnifiedBoundary = candidateRoute?.scenarioId === "bailian_unified"
   const enforceCiReportBoundary = candidateRoute?.scenarioId === "ci_report"
     && !!(candidateRoute.params.ciReportUrl || candidateRoute.params.ciReportFile)
-  const enforceBatchBoundary = candidateRoute?.scenarioId === "batch_task_status"
-    || candidateRoute?.scenarioId === "user_batch_task_summary"
 
   // These are fail-closed policies, not experimental router behavior. Never
   // let feature opt-outs, rollout buckets, or optional caller-source metadata
@@ -149,7 +147,7 @@ export function prepareA2ATurn(parsed: A2ARoutableMessage, cfg: A2AUserConfig): 
   if (
     candidateRoute
     && isForcedA2AScenario(candidateRoute.scenarioId)
-    && (enforceUsUnitraceBoundary || enforceBailianUnifiedBoundary || enforceCiReportBoundary || enforceBatchBoundary)
+    && (enforceUsUnitraceBoundary || enforceBailianUnifiedBoundary || enforceCiReportBoundary)
   ) {
     const bucket = a2aRouterRolloutBucket(rolloutKey(parsed) || parsed.text)
     debugA2ARouter(`[a2a:router] forced-${candidateRoute.scenarioId}-boundary profile=${candidateRoute.profile} intent=${candidateRoute.intent} mode=${candidateRoute.mode} bucket=${bucket}`)
@@ -231,14 +229,12 @@ export async function prepareA2ATurnAsync(
   const enforceBailianUnifiedBoundary = candidateRoute?.scenarioId === "bailian_unified"
   const enforceCiReportBoundary = candidateRoute?.scenarioId === "ci_report"
     && !!(candidateRoute.params.ciReportUrl || candidateRoute.params.ciReportFile)
-  const enforceBatchBoundary = candidateRoute?.scenarioId === "batch_task_status"
-    || candidateRoute?.scenarioId === "user_batch_task_summary"
 
   // Fail-closed forced boundaries pre-empt everything, including the model.
   if (
     candidateRoute
     && isForcedA2AScenario(candidateRoute.scenarioId)
-    && (enforceUsUnitraceBoundary || enforceBailianUnifiedBoundary || enforceCiReportBoundary || enforceBatchBoundary)
+    && (enforceUsUnitraceBoundary || enforceBailianUnifiedBoundary || enforceCiReportBoundary)
   ) {
     const bucket = a2aRouterRolloutBucket(rolloutKey(parsed) || parsed.text)
     return {
@@ -296,9 +292,8 @@ export async function prepareA2ATurnAsync(
   }
 }
 
-/** CI reports and Batch lookups are self-contained investigations and must not
- * inherit unrelated identifiers or results from the A2A conversation. Keep
- * this case-isolation policy beside routing. */
+/** CI reports are self-contained investigations and must not inherit unrelated
+ * conversation evidence. Keep this case-isolation policy beside routing. */
 export function isolateCiReportTurn<T extends A2ARoutableMessage>(
   parsed: T,
   prepared: PreparedA2ATurn,
@@ -306,15 +301,10 @@ export function isolateCiReportTurn<T extends A2ARoutableMessage>(
 ): T {
   const explicitReport = prepared.route?.scenarioId === "ci_report"
     && !!(prepared.route.params.ciReportUrl || prepared.route.params.ciReportFile)
-  const exactBatch = prepared.route?.scenarioId === "batch_task_status"
-    && prepared.route.params.batchIds.length > 0
-  const userBatchSummary = prepared.route?.scenarioId === "user_batch_task_summary"
-    && !!prepared.route.params.userId
-  if (!explicitReport && !exactBatch && !userBatchSummary) return parsed
-  const contextPrefix = explicitReport ? "ci" : userBatchSummary ? "user_batch" : "batch"
+  if (!explicitReport) return parsed
   return {
     ...parsed,
-    contextId: `ctx_${contextPrefix}_${turnId}`,
+    contextId: `ctx_ci_${turnId}`,
     sessionId: undefined,
     rawMetadata: {
       ...(parsed.rawMetadata ?? {}),

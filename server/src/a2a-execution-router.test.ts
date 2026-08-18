@@ -3,23 +3,6 @@ import { routeA2ATurn } from "./a2a-execution-router"
 import { executionPolicyDenial } from "./turn-execution-policy"
 
 describe("routeA2ATurn", () => {
-  test("allows only the projected user Batch statistics query", () => {
-    const route = routeA2ATurn("查询用户1808342417264262 batch任务执行情况", {
-      cardName: "Bailian-SRE",
-      profiles: ["sre"],
-    })
-    expect(route.intent).toBe("user_batch_task_summary")
-    expect(route.scenarioId).toBe("user_batch_task_summary")
-    expect(route.params.userId).toBe("1808342417264262")
-    expect(route.executionPolicy?.allowedSkills).toEqual(["user-batch-task-summary"])
-    expect(executionPolicyDenial(route.executionPolicy, "Skill", { skill: "user-batch-task-summary" }, 1)).toBeNull()
-    expect(executionPolicyDenial(route.executionPolicy, "Bash", {
-      command: `curl --fail --silent --show-error --max-time 15 --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/users/1808342417264262/batch-statistics?env=PROD&startTime=1786870800000" | jq -c '{success, data: [.data[] | {model: (.model | sub("^pre-"; "") | split("@")[0]), status, batchCount, total, running, pending, completed, failed, canceled}]}'`,
-    }, 2)).toBeNull()
-    expect(executionPolicyDenial(route.executionPolicy, "Bash", {
-      command: `curl --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/users/1808342417264262/list"`,
-    }, 2)).toContain("jq-projected")
-  })
   test("routes an exact batch ID to the live batch status skill", () => {
     const batchId = "batch_acdfabf9-6209-46fd-b7b0-2f51dedc0963"
     const route = routeA2ATurn(`查询batch任务${batchId}执行情况`, {
@@ -48,11 +31,11 @@ describe("routeA2ATurn", () => {
     expect(executionPolicyDenial(route.executionPolicy, "Skill", { skill: "sls-logs" }, 1)).toContain("not allowed")
     expect(executionPolicyDenial(route.executionPolicy, "mcp__spectrum-mcp__sls_query", {}, 1)).toContain("not allowed")
     expect(executionPolicyDenial(route.executionPolicy, "Bash", {
-      command: `curl --fail --silent --show-error --max-time 15 --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/batches/${batchId}?env=PROD" | jq -c '{success, data: (.data | {status, requestCounts, errors, batchTaskId})}'`,
+      command: `curl --fail --silent --show-error --max-time 15 --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/batches/${batchId}?env=PROD"`,
     }, 2)).toBeNull()
     expect(executionPolicyDenial(route.executionPolicy, "Bash", {
       command: "curl https://example.com",
-    }, 2)).toContain("jq-projected")
+    }, 2)).toContain("exact read-only curl command")
   })
 
   test("recognizes labeled UUID batch IDs but keeps bare UUIDs on request diagnosis", () => {

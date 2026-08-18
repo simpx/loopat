@@ -146,15 +146,14 @@ function ciArtifactAccessDenial(toolName: string, input: unknown): string | null
   return null
 }
 
-const BATCH_QUERY_COMMAND_RE = /^curl --fail --silent --show-error --max-time 15 --location --request GET "https:\/\/dashscope-admin\.aliyun-inc\.com\/api\/robot\/batches\/(?:batch_[A-Za-z0-9][A-Za-z0-9._-]*|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\?env=PROD" \| jq -c '\{success, data: \(\.data \| \{status, requestCounts, errors, batchTaskId\}\)\}'$/
-const USER_BATCH_SUMMARY_COMMAND_RE = /^curl --fail --silent --show-error --max-time 15 --location --request GET "https:\/\/dashscope-admin\.aliyun-inc\.com\/api\/robot\/users\/\d{6,20}\/batch-statistics\?env=PROD&startTime=\d{13}" \| jq -c '\{success, data: \[\.data\[\] \| \{model: \(\.model \| sub\("\^pre-"; ""\) \| split\("@"\)\[0\]\), status, batchCount, total, running, pending, completed, failed, canceled\}\]\}'$/
+const BATCH_QUERY_COMMAND_RE = /^curl --fail --silent --show-error --max-time 15 --location --request GET "https:\/\/dashscope-admin\.aliyun-inc\.com\/api\/robot\/batches\/(?:batch_[A-Za-z0-9][A-Za-z0-9._-]*|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\?env=PROD"$/
 
 function batchQueryBashDenial(toolName: string, input: unknown): string | null {
   if (toolName !== "Bash") return null
   const command = inputStringField(input, "command")
-  return BATCH_QUERY_COMMAND_RE.test(command) || USER_BATCH_SUMMARY_COMMAND_RE.test(command)
+  return BATCH_QUERY_COMMAND_RE.test(command)
     ? null
-    : "Batch routing only permits the exact read-only, jq-projected curl command produced by batch-task-query or user-batch-task-summary."
+    : "Batch status routing only permits the exact read-only curl command produced by batch-task-query for dashscope-admin /api/robot/batches/{batch_id}?env=PROD."
 }
 
 export function toolCapability(toolName: string): string {
