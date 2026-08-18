@@ -69,7 +69,7 @@ describe("parseExecutionPolicy", () => {
 
     expect(parsed?.protectBatchQuery).toBe(true)
     expect(executionPolicyDenial(parsed, "Bash", {
-      command: `curl --fail --silent --show-error --max-time 15 --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/batches/${batchId}?env=PROD"`,
+      command: `curl --fail --silent --show-error --max-time 15 --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/batches/${batchId}?env=PROD" | jq -c '{success, data: (.data | {status, requestCounts, errors, batchTaskId})}'`,
     }, 2)).toBeNull()
     expect(executionPolicyDenial(parsed, "Bash", {
       command: `curl --fail --silent --show-error --max-time 15 --location --request GET "https://dashscope-admin.aliyun-inc.com/api/robot/users/1808342417264262/batch-statistics?env=PROD&startTime=1784428787000" | jq -c '{success, data: [(.data // [])[] | {model: (.model | sub("^pre-"; "") | split("@")[0]), status, batchCount, total, running, pending, completed, failed, canceled}]}'`,
