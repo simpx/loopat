@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test"
-import { a2aRouterRolloutBucket, agentCard, buildA2ALoopCreateBody, getOrCreateLoop, normalizeA2AExecutionError, parseMessage, prepareA2ATurn } from "./a2a"
+import { a2aRouterRolloutBucket, agentCard, buildA2ALoopCreateBody, getOrCreateLoop, normalizeA2AExecutionError, parseMessage, prepareA2ATurn, resultError } from "./a2a"
 import type { A2AUserConfig } from "./config"
 
 const BASE = "https://example.test"
@@ -444,5 +444,15 @@ describe("A2A execution blockers", () => {
     expect(message).toContain("CI 诊断能力暂不可用")
     expect(message).toContain("modelctl")
     expect(message).not.toContain("reason=")
+  })
+
+  test("surfaces a policy breaker even when an old SDK omits is_error", () => {
+    const message = resultError({
+      type: "result",
+      is_error: false,
+      result: "A2A_POLICY_NO_PROGRESS:after_evidence",
+    })
+
+    expect(message).toBe("诊断执行异常：连续工具调用未能推进排查，本次不输出未经证据支持的技术根因。问题已记录，请重试或转人工处理。")
   })
 })

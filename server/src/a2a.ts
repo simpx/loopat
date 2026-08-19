@@ -859,15 +859,19 @@ export function normalizeA2AExecutionError(message: string): string {
   }
   if (!message.includes(A2A_POLICY_NO_PROGRESS_CODE)) return message
   if (message.includes(`${A2A_POLICY_NO_PROGRESS_CODE}:before_evidence`)) {
-    return "诊断执行异常：未成功取得 Trace 证据，本次不输出技术根因。问题已记录，请重试或转研发处理。"
+    return "诊断执行异常：未成功取得 Trace 证据，本次不输出技术根因。问题已记录，请重试或转人工处理。"
   }
-  return "诊断执行异常：连续工具调用未能推进排查，本次不输出未经证据支持的技术根因。问题已记录，请重试或转研发处理。"
+  return "诊断执行异常：连续工具调用未能推进排查，本次不输出未经证据支持的技术根因。问题已记录，请重试或转人工处理。"
 }
 
-function resultError(d: any): string | null {
+export function resultError(d: any): string | null {
   if (!d || d.type !== "result") return null
-  if (d.is_error === true) {
-    const message = typeof d.result === "string" && d.result ? d.result : "agent error"
+  const result = typeof d.result === "string" ? d.result : ""
+  // The SDK normally marks policy-breaker results as is_error=true, but older
+  // loop processes can forward the stop code with is_error=false. Treat the
+  // code itself as authoritative so A2A never completes with an empty answer.
+  if (d.is_error === true || result.includes(A2A_POLICY_NO_PROGRESS_CODE)) {
+    const message = result || "agent error"
     return normalizeA2AExecutionError(message)
   }
   return null

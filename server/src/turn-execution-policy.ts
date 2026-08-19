@@ -146,7 +146,11 @@ function ciArtifactAccessDenial(toolName: string, input: unknown): string | null
   return null
 }
 
-const BATCH_QUERY_COMMAND_RE = /^curl --fail --silent --show-error --max-time 15 --location --request GET "https:\/\/dashscope-admin\.aliyun-inc\.com\/api\/robot\/batches\/(?:batch_[A-Za-z0-9][A-Za-z0-9._-]*|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\?env=PROD" \| jq -c '\{success, data: \(\.data \| \{status, requestCounts, errors, batchTaskId\}\)\}'$/
+// Keep this matcher in sync with the batch-task-query skill. curl defaults to
+// GET, so both the explicit and the redundant `--request GET` spellings are
+// safe. `gmtCreate` is an allowed internal field used only for age checks and
+// must remain inside the jq projection; no unprojected response is permitted.
+const BATCH_QUERY_COMMAND_RE = /^curl --fail --silent --show-error --max-time 15 --location(?: --request GET)? "https:\/\/dashscope-admin\.aliyun-inc\.com\/api\/robot\/batches\/(?:batch_[A-Za-z0-9][A-Za-z0-9._-]*|[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12})\?env=PROD" \| jq -c '\{success, data: \(\.data \| \{status, requestCounts, errors, batchTaskId(?:, gmtCreate)?\}\)\}'$/
 const BATCH_USER_SUMMARY_COMMAND_RE = /^curl --fail --silent --show-error --max-time 15 --location --request GET "https:\/\/dashscope-admin\.aliyun-inc\.com\/api\/robot\/users\/\d{6,20}\/batch-statistics\?env=PROD&startTime=\d{13}" \| jq -c '\{success, data: \[\(\.data \/\/ \[\]\)\[\] \| \{model: \(\.model \| sub\("\^pre-"; ""\) \| split\("@"\)\[0\]\), status, batchCount, total, running, pending, completed, failed, canceled\}\]\}'$/
 
 function batchQueryBashDenial(toolName: string, input: unknown): string | null {
